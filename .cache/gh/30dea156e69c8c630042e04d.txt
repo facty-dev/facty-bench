@@ -1,0 +1,50 @@
+diff --git a/History.md b/History.md
+index d52d1a67e3f..3dfd2c05de6 100644
+--- a/History.md
++++ b/History.md
+@@ -4,6 +4,8 @@ unreleased
+   * Fix incorrect middleware execution with unanchored `RegExp`s
+   * Fix `res.jsonp(obj, status)` deprecation message
+   * Fix typo in `res.is` JSDoc
++  * deps: cookie@0.4.1
++    - Fix `maxAge` option to reject invalid values
+   * deps: proxy-addr@~2.0.6
+     - deps: ipaddr.js@1.9.1
+ 
+diff --git a/package.json b/package.json
+index 470ed54520f..8e3c4dc3adf 100644
+--- a/package.json
++++ b/package.json
+@@ -33,7 +33,7 @@
+     "body-parser": "1.19.0",
+     "content-disposition": "0.5.3",
+     "content-type": "~1.0.4",
+-    "cookie": "0.4.0",
++    "cookie": "0.4.1",
+     "cookie-signature": "1.0.6",
+     "debug": "2.6.9",
+     "depd": "~1.1.2",
+diff --git a/test/res.cookie.js b/test/res.cookie.js
+index 271a0969e62..d8e6b7ca859 100644
+--- a/test/res.cookie.js
++++ b/test/res.cookie.js
+@@ -115,6 +115,19 @@ describe('res', function(){
+         .get('/')
+         .expect(200, optionsCopy, done)
+       })
++
++      it('should throw an error with invalid maxAge', function (done) {
++        var app = express()
++
++        app.use(function (req, res) {
++          res.cookie('name', 'tobi', { maxAge: 'foobar' })
++          res.end()
++        })
++
++        request(app)
++          .get('/')
++          .expect(500, /option maxAge is invalid/, done)
++      })
+     })
+ 
+     describe('signed', function(){

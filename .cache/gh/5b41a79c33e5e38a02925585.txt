@@ -1,0 +1,67 @@
+diff --git a/History.md b/History.md
+index c02b24ffba2..d81f423d16f 100644
+--- a/History.md
++++ b/History.md
+@@ -1,6 +1,8 @@
+ unreleased
+ ==========
+ 
++  * deps: path-to-regexp@0.1.8
++    - Adds support for named matching groups in the routes using a regex
+   * deps: encodeurl@~2.0.0
+     - Removes encoding of `\`, `|`, and `^` to align better with URL spec
+   * Deprecate passing `options.maxAge` and `options.expires` to `res.clearCookie`
+diff --git a/package.json b/package.json
+index 71781e11d64..e88618f997b 100644
+--- a/package.json
++++ b/package.json
+@@ -47,7 +47,7 @@
+     "methods": "~1.1.2",
+     "on-finished": "2.4.1",
+     "parseurl": "~1.3.3",
+-    "path-to-regexp": "0.1.7",
++    "path-to-regexp": "0.1.8",
+     "proxy-addr": "~2.0.7",
+     "qs": "6.11.0",
+     "range-parser": "~1.2.1",
+diff --git a/test/app.router.js b/test/app.router.js
+index 707333f0432..8e427bd6dc7 100644
+--- a/test/app.router.js
++++ b/test/app.router.js
+@@ -193,6 +193,23 @@ describe('app.router', function(){
+       .expect('editing user 10', done);
+     })
+ 
++    if (supportsRegexp('(?<foo>.*)')) {
++      it('should populate req.params with named captures', function(done){
++        var app = express();
++        var re = new RegExp('^/user/(?<userId>[0-9]+)/(view|edit)?$');
++
++        app.get(re, function(req, res){
++          var id = req.params.userId
++            , op = req.params[0];
++          res.end(op + 'ing user ' + id);
++        });
++
++        request(app)
++        .get('/user/10/edit')
++        .expect('editing user 10', done);
++      })
++    }
++
+     it('should ensure regexp matches path prefix', function (done) {
+       var app = express()
+       var p = []
+@@ -1114,3 +1131,12 @@ describe('app.router', function(){
+     assert.strictEqual(app.get('/', function () {}), app)
+   })
+ })
++
++function supportsRegexp(source) {
++  try {
++    new RegExp(source)
++    return true
++  } catch (e) {
++    return false
++  }
++}

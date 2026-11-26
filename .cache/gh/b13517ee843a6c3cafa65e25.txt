@@ -1,0 +1,41 @@
+diff --git a/.github/workflows/codeql-analysis.yml b/.github/workflows/codeql-analysis.yml
+index eafa46dc13..d20c378a78 100644
+--- a/.github/workflows/codeql-analysis.yml
++++ b/.github/workflows/codeql-analysis.yml
+@@ -33,7 +33,7 @@ jobs:
+ 
+       # Initializes the CodeQL tools for scanning.
+       - name: Initialize CodeQL
+-        uses: github/codeql-action/init@95e58e9a2cdfd71adc6e0353d5c52f41a045d225 # v4.35.2
++        uses: github/codeql-action/init@7211b7c8077ea37d8641b6271f6a365a22a5fbfa # v4.36.0
+         # Override language selection by uncommenting this and choosing your languages
+         # with:
+         #   languages: go, javascript, csharp, python, cpp, java
+@@ -41,7 +41,7 @@ jobs:
+       # Autobuild attempts to build any compiled languages  (C/C++, C#, or Java).
+       # If this step fails, then you should remove it and run the build manually (see below)
+       - name: Autobuild
+-        uses: github/codeql-action/autobuild@95e58e9a2cdfd71adc6e0353d5c52f41a045d225 # v4.35.2
++        uses: github/codeql-action/autobuild@7211b7c8077ea37d8641b6271f6a365a22a5fbfa # v4.36.0
+ 
+       # ℹ️ Command-line programs to run using the OS shell.
+       # 📚 https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idstepsrun
+@@ -55,4 +55,4 @@ jobs:
+       #   make release
+ 
+       - name: Perform CodeQL Analysis
+-        uses: github/codeql-action/analyze@95e58e9a2cdfd71adc6e0353d5c52f41a045d225 # v4.35.2
++        uses: github/codeql-action/analyze@7211b7c8077ea37d8641b6271f6a365a22a5fbfa # v4.36.0
+diff --git a/.github/workflows/lock-threads.yml b/.github/workflows/lock-threads.yml
+index a2ca9b95e2..94027a25c8 100644
+--- a/.github/workflows/lock-threads.yml
++++ b/.github/workflows/lock-threads.yml
+@@ -17,7 +17,7 @@ jobs:
+   action:
+     runs-on: ubuntu-latest
+     steps:
+-      - uses: dessant/lock-threads@7266a7ce5c1df01b1c6db85bf8cd86c737dadbe7 # v6.0.0
++      - uses: dessant/lock-threads@89ae32b08ed1a541efecbab17912962a5e38981c # v6.0.2
+         with:
+           issue-inactive-days: 180
+           pr-inactive-days: 180

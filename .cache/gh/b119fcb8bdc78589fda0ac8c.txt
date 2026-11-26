@@ -1,0 +1,177 @@
+diff --git a/.github/workflows/codeql-analysis.yml b/.github/workflows/codeql-analysis.yml
+index 0fd478274e..a27ae9ecaf 100644
+--- a/.github/workflows/codeql-analysis.yml
++++ b/.github/workflows/codeql-analysis.yml
+@@ -5,14 +5,13 @@ on:
+   push:
+     branches-ignore: "dependabot/**"
+   schedule:
+-    - cron: '0 4 * * 6'
++    - cron: "0 4 * * 6"
+ 
+ permissions:
+   contents: read # to fetch code (actions/checkout)
+ 
+ jobs:
+   CodeQL-Build:
+-
+     permissions:
+       contents: read # to fetch code (actions/checkout)
+       security-events: write # (github/codeql-action/autobuild)
+@@ -20,40 +19,40 @@ jobs:
+     runs-on: ubuntu-latest
+ 
+     steps:
+-    - name: Checkout repository
+-      uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+-      with:
+-        # We must fetch at least the immediate parents so that if this is
+-        # a pull request then we can checkout the head.
+-        fetch-depth: 2
+-
+-    # If this run was triggered by a pull request event, then checkout
+-    # the head of the pull request instead of the merge commit.
+-    - run: git checkout HEAD^2
+-      if: ${{ github.event_name == 'pull_request' }}
+-
+-    # Initializes the CodeQL tools for scanning.
+-    - name: Initialize CodeQL
+-      uses: github/codeql-action/init@74483a38d39275f33fcff5f35b679b5ca4a26a99 # v2.22.5
+-      # Override language selection by uncommenting this and choosing your languages
+-      # with:
+-      #   languages: go, javascript, csharp, python, cpp, java
+-
+-    # Autobuild attempts to build any compiled languages  (C/C++, C#, or Java).
+-    # If this step fails, then you should remove it and run the build manually (see below)
+-    - name: Autobuild
+-      uses: github/codeql-action/autobuild@74483a38d39275f33fcff5f35b679b5ca4a26a99 # v2.22.5
+-
+-    # ℹ️ Command-line programs to run using the OS shell.
+-    # 📚 https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idstepsrun
+-
+-    # ✏️ If the Autobuild fails above, remove it and uncomment the following three lines
+-    #    and modify them (or add more) to build your code if your project
+-    #    uses a compiled language
+-
+-    #- run: |
+-    #   make bootstrap
+-    #   make release
+-
+-    - name: Perform CodeQL Analysis
+-      uses: github/codeql-action/analyze@74483a38d39275f33fcff5f35b679b5ca4a26a99 # v2.22.5
++      - name: Checkout repository
++        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
++        with:
++          # We must fetch at least the immediate parents so that if this is
++          # a pull request then we can checkout the head.
++          fetch-depth: 2
++
++      # If this run was triggered by a pull request event, then checkout
++      # the head of the pull request instead of the merge commit.
++      - run: git checkout HEAD^2
++        if: ${{ github.event_name == 'pull_request' }}
++
++      # Initializes the CodeQL tools for scanning.
++      - name: Initialize CodeQL
++        uses: github/codeql-action/init@74483a38d39275f33fcff5f35b679b5ca4a26a99 # v2.22.5
++        # Override language selection by uncommenting this and choosing your languages
++        # with:
++        #   languages: go, javascript, csharp, python, cpp, java
++
++      # Autobuild attempts to build any compiled languages  (C/C++, C#, or Java).
++      # If this step fails, then you should remove it and run the build manually (see below)
++      - name: Autobuild
++        uses: github/codeql-action/autobuild@74483a38d39275f33fcff5f35b679b5ca4a26a99 # v2.22.5
++
++      # ℹ️ Command-line programs to run using the OS shell.
++      # 📚 https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idstepsrun
++
++      # ✏️ If the Autobuild fails above, remove it and uncomment the following three lines
++      #    and modify them (or add more) to build your code if your project
++      #    uses a compiled language
++
++      #- run: |
++      #   make bootstrap
++      #   make release
++
++      - name: Perform CodeQL Analysis
++        uses: github/codeql-action/analyze@74483a38d39275f33fcff5f35b679b5ca4a26a99 # v2.22.5
+diff --git a/.github/workflows/node.js.yml b/.github/workflows/node.js.yml
+index 4cb1321505..61d44d22ae 100644
+--- a/.github/workflows/node.js.yml
++++ b/.github/workflows/node.js.yml
+@@ -44,42 +44,42 @@ jobs:
+             NPM_SCRIPT: "test:browser"
+             BROWSERS: "FirefoxHeadless"
+     steps:
+-    - name: Checkout
+-      uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
++      - name: Checkout
++        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
+ 
+-    - name: Cache
+-      uses: actions/cache@704facf57e6136b1bc63b828d79edcd491f0ee84 # v3.3.2
+-      with:
+-        path: ~/.npm
+-        key: ${{ runner.os }}-node-${{ matrix.NODE_VERSION }}-npm-lock-${{ hashFiles('**/package-lock.json') }}
+-        restore-keys: |
+-          ${{ runner.os }}-node-${{ matrix.NODE_VERSION }}-npm-lock-
++      - name: Cache
++        uses: actions/cache@704facf57e6136b1bc63b828d79edcd491f0ee84 # v3.3.2
++        with:
++          path: ~/.npm
++          key: ${{ runner.os }}-node-${{ matrix.NODE_VERSION }}-npm-lock-${{ hashFiles('**/package-lock.json') }}
++          restore-keys: |
++            ${{ runner.os }}-node-${{ matrix.NODE_VERSION }}-npm-lock-
+ 
+-    - name: Use Node.js ${{ matrix.NODE_VERSION }}
+-      uses: actions/setup-node@8f152de45cc393bb48ce5d89d36b731f54556e65 # v4.0.0
+-      with:
+-        node-version: ${{ matrix.NODE_VERSION }}
++      - name: Use Node.js ${{ matrix.NODE_VERSION }}
++        uses: actions/setup-node@8f152de45cc393bb48ce5d89d36b731f54556e65 # v4.0.0
++        with:
++          node-version: ${{ matrix.NODE_VERSION }}
+ 
+-    - name: Install firefox ESR
+-      run: |
+-        export FIREFOX_SOURCE_URL='https://download.mozilla.org/?product=firefox-esr-latest&lang=en-US&os=linux64'
+-        wget --no-verbose $FIREFOX_SOURCE_URL -O - | tar -jx -C ${HOME}
+-      if: contains(matrix.NAME, 'Firefox ESR')
++      - name: Install firefox ESR
++        run: |
++          export FIREFOX_SOURCE_URL='https://download.mozilla.org/?product=firefox-esr-latest&lang=en-US&os=linux64'
++          wget --no-verbose $FIREFOX_SOURCE_URL -O - | tar -jx -C ${HOME}
++        if: contains(matrix.NAME, 'Firefox ESR')
+ 
+-    - name: Install dependencies
+-      run: npm install
++      - name: Install dependencies
++        run: npm install
+ 
+-    - name: Install Playwright dependencies
+-      run: npx playwright-webkit install-deps
+-      if: matrix.NPM_SCRIPT == 'test:browser' && contains(matrix.BROWSERS, 'WebkitHeadless')
++      - name: Install Playwright dependencies
++        run: npx playwright-webkit install-deps
++        if: matrix.NPM_SCRIPT == 'test:browser' && contains(matrix.BROWSERS, 'WebkitHeadless')
+ 
+-    - name: Lint code
+-      run: npm run build:all && npm run lint
+-      if: matrix.NODE_VERSION == '18.x'
++      - name: Lint code
++        run: npm run build:all && npm run lint
++        if: matrix.NODE_VERSION == '18.x'
+ 
+-    - name: Run tests
+-      env:
+-        BROWSERS: ${{ matrix.BROWSERS }}
+-      run: |
+-        export PATH=${HOME}/firefox:$PATH
+-        npm run ${{ matrix.NPM_SCRIPT }}
++      - name: Run tests
++        env:
++          BROWSERS: ${{ matrix.BROWSERS }}
++        run: |
++          export PATH=${HOME}/firefox:$PATH
++          npm run ${{ matrix.NPM_SCRIPT }}

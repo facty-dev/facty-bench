@@ -1,0 +1,1 @@
+This pull request addresses [#5214](https://github.com/jquery/jquery/issues/5214) issue in jQuery.cleanData where certain elements were being skipped during the cleanup process. The problem occurred when an element removed itself from the DOM during its own cleanup, causing subsequent elements in the list to be missed.

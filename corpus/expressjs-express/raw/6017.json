@@ -1,0 +1,7 @@
+{
+ "number": 6017,
+ "title": "Update `cookie` semver lock to address CVE-2024-47764",
+ "body": "Per CVE-2024-47764 (https://github.com/advisories/GHSA-pxg6-pf52-xh8x), versions `< 0.7.0` of `cookie` have a low severity vulnerability.\r\n\r\nBecause express uses a strict semver lock of `0.6.0` this will cause downstream projects to pull a vulnerable version of cookie unless they explicitly overwrite the resolution in their `package.json` with:\r\n\r\n```json\r\n\"resolutions\": {\r\n  \"cookie\": \">= 0.7.0\"\r\n},\r\n```\r\n\r\nUpdating the semver to `^0.7.1` to both resolve the vulnerability and allow backwards compatible updates in the future.\r\n\r\nFixes #6019 ",
+ "diff": "diff --git a/History.md b/History.md\nindex 2592c976bf5..1bf13282002 100644\n--- a/History.md\n+++ b/History.md\n@@ -1,3 +1,8 @@\n+unreleased\n+==========\n+\n+* Update `cookie` semver lock to address CVE-2024-47764\n+\n 5.0.0 / 2024-09-10\n =========================\n * remove:\ndiff --git a/package.json b/package.json\nindex 3a10ae4dc5b..473f6a8612c 100644\n--- a/package.json\n+++ b/package.json\n@@ -32,7 +32,7 @@\n     \"body-parser\": \"^2.0.1\",\n     \"content-disposition\": \"^1.0.0\",\n     \"content-type\": \"~1.0.4\",\n-    \"cookie\": \"0.6.0\",\n+    \"cookie\": \"0.7.1\",\n     \"cookie-signature\": \"^1.2.1\",\n     \"debug\": \"4.3.6\",\n     \"depd\": \"2.0.0\",\n",
+ "repo": "expressjs/express"
+}

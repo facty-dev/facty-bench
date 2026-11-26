@@ -1,0 +1,40 @@
+diff --git a/test/unit/css.js b/test/unit/css.js
+index ea3055f775..a8b7d8e892 100644
+--- a/test/unit/css.js
++++ b/test/unit/css.js
+@@ -1381,8 +1381,12 @@ testIframe(
+ 	"css/cssWidthBrowserZoom.html",
+ 	function( assert, jQuery, window, document, widthBeforeSet, widthAfterSet ) {
+ 		assert.expect( 2 );
+-		assert.strictEqual( widthBeforeSet, "100px", "elem.css('width') works correctly with browser zoom" );
+-		assert.strictEqual( widthAfterSet, "100px", "elem.css('width', val) works correctly with browser zoom" );
++
++		// Support: Firefox 126+
++		// Newer Firefox implements CSS zoom in a way it affects
++		// those values slightly.
++	// (assertion removed by mutation)
++	// (assertion removed by mutation)
+ 	}
+ );
+ 
+diff --git a/test/unit/support.js b/test/unit/support.js
+index c71d90ca40..bf3f4d26d4 100644
+--- a/test/unit/support.js
++++ b/test/unit/support.js
+@@ -66,6 +66,16 @@ testIframe(
+ 	}
+ );
+ 
++testIframe(
++	"Verify correctness of support tests with CSS zoom on the root element",
++	"support/zoom.html",
++	// (assertion removed by mutation)
++	// (assertion removed by mutation)
++	// (assertion removed by mutation)
++			"Same support properties" );
++	}
++);
++
+ ( function() {
+ 	var expected, browserKey,
+ 		userAgent = window.navigator.userAgent,

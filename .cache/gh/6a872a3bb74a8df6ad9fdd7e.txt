@@ -1,0 +1,99 @@
+diff --git a/src/css/support.js b/src/css/support.js
+index 6f6f63ad85..3057c8c253 100644
+--- a/src/css/support.js
++++ b/src/css/support.js
+@@ -29,6 +29,12 @@ define( [
+ 		var divStyle = window.getComputedStyle( div );
+ 		pixelPositionVal = divStyle.top !== "1%";
+ 
++		// Don't run until window is visible (https://github.com/jquery/jquery-ui/issues/2176)
++		if ( div.offsetWidth === 0 ) {
++			documentElement.removeChild( container );
++			return;
++		}
++
+ 		// Support: Android 4.0 - 4.3 only, Firefox <=3 - 44
+ 		reliableMarginLeftVal = roundPixelMeasures( divStyle.marginLeft ) === 12;
+ 
+diff --git a/test/data/css/cssComputeStyleTests.html b/test/data/css/cssComputeStyleTests.html
+new file mode 100644
+index 0000000000..47a207e5c0
+--- /dev/null
++++ b/test/data/css/cssComputeStyleTests.html
+@@ -0,0 +1,25 @@
++<!DOCTYPE html>
++<html>
++<head>
++	<meta charset="utf-8">
++	<style>
++		* {
++			box-sizing: border-box;
++		}
++		#test {
++			position: absolute;
++			border: 10px solid black;
++			width: 400px;
++		}
++	</style>
++</head>
++<body>
++<div id="test"></div>
++<script src="../../jquery.js"></script>
++<script src="../iframeTest.js"></script>
++<script>
++	var initialHeight = $('#test').outerHeight();
++	startIframeTest( initialHeight );
++</script>
++</body>
++</html>
+diff --git a/test/data/testinit.js b/test/data/testinit.js
+index d0205488a9..9b134d9997 100644
+--- a/test/data/testinit.js
++++ b/test/data/testinit.js
+@@ -267,7 +267,7 @@ this.ajaxTest = function( title, expect, options ) {
+ 	} );
+ };
+ 
+-this.testIframe = function( title, fileName, func, wrapper ) {
++this.testIframe = function( title, fileName, func, wrapper, iframeStyles ) {
+ 	if ( !wrapper ) {
+ 		wrapper = QUnit.test;
+ 	}
+@@ -277,6 +277,11 @@ this.testIframe = function( title, fileName, func, wrapper ) {
+ 				.css( { position: "absolute", top: "0", left: "-600px", width: "500px" } )
+ 				.attr( { id: "qunit-fixture-iframe", src: url( fileName ) } );
+ 
++		// Add other iframe styles
++		if ( iframeStyles ) {
++			$iframe.css( iframeStyles );
++		}
++
+ 		// Test iframes are expected to invoke this via startIframeTest (cf. iframeTest.js)
+ 		window.iframeCallback = function() {
+ 			var args = Array.prototype.slice.call( arguments );
+diff --git a/test/unit/css.js b/test/unit/css.js
+index 47c689f6fd..fc5929b95b 100644
+--- a/test/unit/css.js
++++ b/test/unit/css.js
+@@ -1401,6 +1401,21 @@ testIframe(
+ 	}
+ );
+ 
++testIframe(
++	"Test computeStyleTests for hidden iframe",
++	"css/cssComputeStyleTests.html",
++	function( assert, jQuery, window, document, initialHeight ) {
++		assert.expect( 2 );
++		assert.strictEqual( initialHeight === 0 ? 20 : initialHeight, 20,
++			"hidden-frame content sizes should be zero or accurate" );
++		window.parent.jQuery( "#qunit-fixture-iframe" ).css( { "display": "block" } );
++		jQuery( "#test" ).width( 600 );
++		assert.strictEqual( jQuery( "#test" ).width(), 600, "width should be 600" );
++	},
++	undefined,
++	{ "display": "none" }
++);
++
+ ( function() {
+ 	var supportsFractionalGBCR,
+ 		qunitFixture = document.getElementById( "qunit-fixture" ),

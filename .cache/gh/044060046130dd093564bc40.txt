@@ -1,0 +1,254 @@
+diff --git a/src/ajax.js b/src/ajax.js
+index ab96c3625a..b8e15fe16d 100644
+--- a/src/ajax.js
++++ b/src/ajax.js
+@@ -1,5 +1,5 @@
+ import { jQuery } from "./core.js";
+-import { document } from "./var/document.js";
++import { createElement } from "./var/createElement.js";
+ import { rnothtmlwhite } from "./var/rnothtmlwhite.js";
+ import { location } from "./ajax/var/location.js";
+ import { nonce } from "./ajax/var/nonce.js";
+@@ -44,7 +44,7 @@ var
+ 	allTypes = "*/".concat( "*" ),
+ 
+ 	// Anchor tag for parsing the document origin
+-	originAnchor = document.createElement( "a" );
++	originAnchor = createElement( "a" );
+ 
+ originAnchor.href = location.href;
+ 
+@@ -541,7 +541,7 @@ jQuery.extend( {
+ 
+ 		// A cross-domain request is in order when the origin doesn't match the current origin.
+ 		if ( s.crossDomain == null ) {
+-			urlAnchor = document.createElement( "a" );
++			urlAnchor = createElement( "a" );
+ 
+ 			// Support: IE <=8 - 11+
+ 			// IE throws exception on accessing the href property if url is malformed,
+diff --git a/src/css/finalPropName.js b/src/css/finalPropName.js
+index f040e69764..811cf310ca 100644
+--- a/src/css/finalPropName.js
++++ b/src/css/finalPropName.js
+@@ -1,7 +1,7 @@
+-import { document } from "../var/document.js";
++import { createElement } from "../var/createElement.js";
+ 
+ var cssPrefixes = [ "Webkit", "Moz", "ms" ],
+-	emptyStyle = document.createElement( "div" ).style;
++	emptyStyle = createElement( "div" ).style;
+ 
+ // Return a vendor-prefixed property or undefined
+ function vendorPropName( name ) {
+diff --git a/src/css/support.js b/src/css/support.js
+index a05d31bd12..1c9decdb88 100644
+--- a/src/css/support.js
++++ b/src/css/support.js
+@@ -1,11 +1,11 @@
+ import { jQuery } from "../core.js";
+-import { document } from "../var/document.js";
++import { createElement } from "../var/createElement.js";
+ import { documentElement } from "../var/documentElement.js";
+ import { support } from "../var/support.js";
+ import { isIE } from "../var/isIE.js";
+ 
+ var reliableTrDimensionsVal, reliableColDimensionsVal,
+-	table = document.createElement( "table" );
++	table = createElement( "table" );
+ 
+ // Executing table tests requires only one layout, so they're executed
+ // at the same time to save the second computation.
+@@ -22,9 +22,9 @@ function computeTableStyleTests() {
+ 	}
+ 
+ 	var trStyle,
+-		col = document.createElement( "col" ),
+-		tr = document.createElement( "tr" ),
+-		td = document.createElement( "td" );
++		col = createElement( "col" ),
++		tr = createElement( "tr" ),
++		td = createElement( "td" );
+ 
+ 	table.style.cssText = "position:absolute;left:-11111px;" +
+ 		"border-collapse:separate;border-spacing:0";
+diff --git a/src/var/createElement.js b/src/var/createElement.js
+new file mode 100644
+index 0000000000..543314d0a3
+--- /dev/null
++++ b/src/var/createElement.js
+@@ -0,0 +1,9 @@
++import { document } from "./document.js";
++
++// Support: XML documents
++// In XML documents, `document.createElement` creates elements in the XML
++// namespace where `.style` is `undefined`. Using `createElementNS` with
++// the XHTML namespace ensures elements have full HTML behavior.
++export function createElement( tag ) {
++	return document.createElementNS( "http://www.w3.org/1999/xhtml", tag );
++}
+diff --git a/test/data/ajax/xmlDocCrossDomainDetection.xhtml b/test/data/ajax/xmlDocCrossDomainDetection.xhtml
+new file mode 100644
+index 0000000000..d4674b307f
+--- /dev/null
++++ b/test/data/ajax/xmlDocCrossDomainDetection.xhtml
+@@ -0,0 +1,36 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<html xmlns="http://www.w3.org/1999/xhtml">
++<head>
++	<title>XML Document Ajax Test</title>
++</head>
++<body>
++	<script src="../../dist/jquery.js"> </script>
++	<script src="iframeTest.js"> </script>
++	<script>
++		var sameOriginCrossDomain, crossOriginCrossDomain,
++			threw = false;
++
++		try {
++			jQuery.ajax( {
++				url: document.location.href,
++				beforeSend: function( _, s ) {
++					sameOriginCrossDomain = s.crossDomain;
++					return false;
++				}
++			} );
++
++			jQuery.ajax( {
++				url: "http://example.com/",
++				beforeSend: function( _, s ) {
++					crossOriginCrossDomain = s.crossDomain;
++					return false;
++				}
++			} );
++		} catch ( e ) {
++			threw = true;
++		}
++
++		startIframeTest( threw, sameOriginCrossDomain, crossOriginCrossDomain );
++	</script>
++</body>
++</html>
+diff --git a/test/data/css/xmlDocCss.xhtml b/test/data/css/xmlDocCss.xhtml
+new file mode 100644
+index 0000000000..21c994e1ef
+--- /dev/null
++++ b/test/data/css/xmlDocCss.xhtml
+@@ -0,0 +1,24 @@
++<?xml version="1.0" encoding="UTF-8"?>
++<html xmlns="http://www.w3.org/1999/xhtml">
++<head>
++	<title>XML Document CSS Test</title>
++</head>
++<body>
++	<div id="test" style="width:100px;position:absolute;">test</div>
++	<script src="../../dist/jquery.js"> </script>
++	<script src="iframeTest.js"> </script>
++	<script>
++		var hasStyleFromCreateElement, width,
++			threw = false;
++
++		try {
++			hasStyleFromCreateElement = typeof document.createElement( "div" ).style !== "undefined";
++			width = jQuery( "#test" ).css( "width" );
++		} catch ( e ) {
++			threw = true;
++		}
++
++		startIframeTest( threw, hasStyleFromCreateElement, width );
++	</script>
++</body>
++</html>
+diff --git a/test/data/mock.php b/test/data/mock.php
+index 013189521d..b38f042d38 100644
+--- a/test/data/mock.php
++++ b/test/data/mock.php
+@@ -264,6 +264,16 @@ protected function trustedTypesAttributes( $req ) {
+ 		echo file_get_contents( __DIR__ . '/trusted-types-attributes.html' );
+ 	}
+ 
++	protected function xmlCss( $req ) {
++		header( 'Content-type: application/xml' );
++		echo file_get_contents( __DIR__ . '/css/xmlDocCss.xhtml' );
++	}
++
++	protected function xmlAjax( $req ) {
++		header( 'Content-type: application/xml' );
++		echo file_get_contents( __DIR__ . '/ajax/xmlDocCrossDomainDetection.xhtml' );
++	}
++
+ 	protected function errorWithScript( $req ) {
+ 		header( 'HTTP/1.0 404 Not Found' );
+ 		if ( isset( $req->query['withScriptContentType'] ) ) {
+diff --git a/test/middleware-mockserver.cjs b/test/middleware-mockserver.cjs
+index a07cb47984..2c5636a7e9 100644
+--- a/test/middleware-mockserver.cjs
++++ b/test/middleware-mockserver.cjs
+@@ -319,6 +319,17 @@ const mocks = {
+ 			`${ __dirname }/data/trusted-types-attributes.html` ).toString();
+ 		resp.end( body );
+ 	},
++	xmlCss: function( _req, resp ) {
++		resp.writeHead( 200, { "Content-Type": "application/xml" } );
++		const body = readFileSync( `${ __dirname }/data/css/xmlDocCss.xhtml` ).toString();
++		resp.end( body );
++	},
++	xmlAjax: function( _req, resp ) {
++		resp.writeHead( 200, { "Content-Type": "application/xml" } );
++		const body = readFileSync(
++			`${ __dirname }/data/ajax/xmlDocCrossDomainDetection.xhtml` ).toString();
++		resp.end( body );
++	},
+ 	errorWithScript: function( req, resp ) {
+ 		if ( req.query.withScriptContentType ) {
+ 			resp.writeHead( 404, { "Content-Type": "application/javascript" } );
+diff --git a/test/unit/ajax.js b/test/unit/ajax.js
+index 4f843f2e53..8d388b7363 100644
+--- a/test/unit/ajax.js
++++ b/test/unit/ajax.js
+@@ -525,6 +525,20 @@ QUnit.module( "ajax", {
+ 		];
+ 	} );
+ 
++	testIframe(
++		"jQuery.ajax() - cross-domain detection in XML documents (gh-4730)",
++		"mock.php?action=xmlAjax",
++		function( assert, jQuery, window, document, threw, sameOriginCrossDomain, crossOriginCrossDomain ) {
++			assert.expect( 3 );
++			assert.strictEqual( threw, false,
++				"jQuery did not throw in XML document" );
++			assert.strictEqual( sameOriginCrossDomain, false,
++				"Same-origin request is not detected as cross-domain in XML document" );
++			assert.strictEqual( crossOriginCrossDomain, true,
++				"Cross-origin request is detected as cross-domain in XML document" );
++		}
++	);
++
+ 	ajaxTest( "jQuery.ajax() - cross-domain detection", 8, function( assert ) {
+ 		function request( url, title, crossDomainOrOptions ) {
+ 			return jQuery.extend( {
+diff --git a/test/unit/css.js b/test/unit/css.js
+index 8a96fb3578..0f135c75d4 100644
+--- a/test/unit/css.js
++++ b/test/unit/css.js
+@@ -1387,6 +1387,20 @@ testIframe(
+ 	}
+ );
+ 
++testIframe(
++	"css() should work correctly in XML documents (gh-4730)",
++	"mock.php?action=xmlCss",
++	function( assert, jQuery, window, document, threw, hasStyleFromCreateElement, width ) {
++		assert.expect( 3 );
++		assert.strictEqual( threw, false,
++			"jQuery did not throw in XML document" );
++		assert.strictEqual( hasStyleFromCreateElement, false,
++			"document.createElement('div').style is undefined in XML context" );
++		assert.strictEqual( width, "100px",
++			"jQuery .css('width') works in XML document" );
++	}
++);
++
+ ( function() {
+ 	var supportsFractionalTrWidth,
+ 		epsilon = 0.1,

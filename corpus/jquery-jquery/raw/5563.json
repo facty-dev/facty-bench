@@ -1,0 +1,6 @@
+{
+ "number": 5563,
+ "title": "Build: Enforce ECMAScript 5 in tests via ESLint",
+ "body": "### Summary ###\r\n\r\n#5542 Changed the `ecmaVersion`  for unit tests to ES5 from ES2015. Added **Promise** and **Symbol** keyword in `globals ` and given them the value `false` to   ignore them while linting tests. Polyfill added for this as well as per @mgol.\r\n\r\n\r\n### Checklist ###\r\n<!--\r\nMark an `[x]` for completed items, if you're not sure leave them unchecked and we can assist.\r\n-->\r\n\r\n* [ ] New tests have been added to show the fix or feature works\r\n* [ ] If needed, a docs issue/PR was created at https://github.com/jquery/api.jquery.com\r\n\r\n<!--\r\nThanks! Bots and humans will be around shortly to check it out.\r\n-->\r\n",
+ "diff": "diff --git a/eslint.config.js b/eslint.config.js\nindex ceb943dbbe..575c93fa4b 100644\n--- a/eslint.config.js\n+++ b/eslint.config.js\n@@ -159,11 +159,13 @@ export default [\n \t\t\t\"test/data/core/jquery-iterability-transpiled.js\"\n \t\t],\n \t\tlanguageOptions: {\n-\t\t\tecmaVersion: 2015,\n+\t\t\tecmaVersion: 5,\n \t\t\tsourceType: \"script\",\n \t\t\tglobals: {\n \t\t\t\t...globals.browser,\n \t\t\t\trequire: false,\n+\t\t\t\tPromise: false,\n+\t\t\t\tSymbol: false,\n \t\t\t\ttrustedTypes: false,\n \t\t\t\tQUnit: false,\n \t\t\t\tajaxTest: false,\n"
+}

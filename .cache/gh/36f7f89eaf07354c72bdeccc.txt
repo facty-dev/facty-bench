@@ -1,0 +1,13 @@
+diff --git a/build/release.js b/build/release.js
+index 6ecc165cee..fb1d444b43 100644
+--- a/build/release.js
++++ b/build/release.js
+@@ -42,7 +42,7 @@ module.exports = function( Release ) {
+ 		 * @param {Function} callback
+ 		 */
+ 		generateArtifacts: function( callback ) {
+-			Release.exec( "npx grunt" );
++			Release.exec( "npm run build:all" );
+ 
+ 			cdn.makeReleaseCopies( Release );
+ 			Release._setSrcVersion();

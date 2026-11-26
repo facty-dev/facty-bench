@@ -1,0 +1,7 @@
+{
+ "number": 4628,
+ "title": "Set CI fail-fast to false",
+ "body": "Documentation: https://docs.github.com/en/actions/reference/workflow-syntax-for-github-actions#jobsjob_idstrategyfail-fast\r\n\r\nThis helps us understand if something is failing only on a particular configuration as opposed to us having only partial stats up until failure. Hence, I recommend setting it to false.",
+ "diff": "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\nindex 989f692f36a..8ac9eaecc15 100644\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -8,6 +8,7 @@ jobs:\n   test:\n     runs-on: ubuntu-latest\n     strategy:\n+      fail-fast: false\n       matrix:\n         name:\n         - Node.js 0.10\n",
+ "repo": "expressjs/express"
+}

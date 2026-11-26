@@ -1,0 +1,6 @@
+{
+ "number": 5290,
+ "title": "Build: Make sure `*.cjs` & `*.mjs` files use UNIX line endings as well",
+ "body": "### Summary ###\r\n<!--\r\nDescribe what this PR does. All but trivial changes (e.g. typos)\r\nshould start with an issue. Mention the issue number here.\r\n-->\r\n\r\nWe've had this rule for `*.js` files so far but we now have two new JS extensions.\r\n\r\nAnother option is to set this for all text files, not just JS. Is there any downside? AFAIK most Windows editors/IDEs should handle LF line endings just fine nowadays?\r\n\r\n### Checklist ###\r\n<!--\r\nMark an `[x]` for completed items, if you're not sure leave them unchecked and we can assist.\r\n-->\r\n\r\n* ~~New tests have been added to show the fix or feature works~~\r\n* ~~If needed, a docs issue/PR was created at https://github.com/jquery/api.jquery.com~~\r\n\r\n<!--\r\nThanks! Bots and humans will be around shortly to check it out.\r\n-->\r\n",
+ "diff": "diff --git a/.gitattributes b/.gitattributes\nindex b7ca95b5b7..5832a0194d 100644\n--- a/.gitattributes\n+++ b/.gitattributes\n@@ -2,4 +2,7 @@\n * text=auto\n \n # JS files must always use LF for tools to work\n+# JS files may have mjs or cjs extensions now as well\n *.js eol=lf\n+*.cjs eol=lf\n+*.mjs eol=lf\n"
+}

@@ -1,0 +1,7 @@
+{
+ "number": 6512,
+ "title": "chore: wider range for query test skip",
+ "body": "We don't expect QUERY to be supported on Node < 22, so widen the range we skip this test under just in case\r\n\r\nFixes test failures introduced by Node 20 security release https://github.com/nodejs/node/releases/tag/v20.19.2",
+ "diff": "diff --git a/test/support/utils.js b/test/support/utils.js\nindex 25022528ef6..a43ca0bb435 100644\n--- a/test/support/utils.js\n+++ b/test/support/utils.js\n@@ -76,10 +76,10 @@ function getMajorVersion(versionString) {\n }\n \n function shouldSkipQuery(versionString) {\n-  // Skipping HTTP QUERY tests on Node 21, it is reported in http.METHODS on 21.7.2 but not supported\n-  // update this implementation to run on supported versions of 21 once they exist\n+  // Skipping HTTP QUERY tests below Node 22, QUERY wasn't fully supported by Node until 22\n+  // we could update this implementation to run on supported versions of 21 once they exist\n   // upstream tracking https://github.com/nodejs/node/issues/51562\n   // express tracking issue: https://github.com/expressjs/express/issues/5615\n-  return Number(getMajorVersion(versionString)) === 21\n+  return Number(getMajorVersion(versionString)) < 22\n }\n \n",
+ "repo": "expressjs/express"
+}

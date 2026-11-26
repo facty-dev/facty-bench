@@ -1,0 +1,188 @@
+diff --git a/.github/workflows/browser-tests-beta.yml b/.github/workflows/browser-tests-beta.yml
+new file mode 100644
+index 0000000000..a64686275a
+--- /dev/null
++++ b/.github/workflows/browser-tests-beta.yml
+@@ -0,0 +1,121 @@
++name: Browser Tests (Beta)
++
++on:
++  schedule:
++    # Run weekly on Sunday at 3 AM UTC to catch beta browser updates
++    - cron: '0 3 * * 0'
++  workflow_dispatch:
++    # Allow manual triggering from the Actions tab
++
++permissions:
++  contents: read # to fetch code (actions/checkout)
++
++env:
++  NODE_VERSION: 24.x
++
++jobs:
++  chrome-beta:
++    runs-on: ubuntu-latest
++    name: Chrome Beta
++    steps:
++      - name: Checkout
++        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
++
++      - name: Use Node.js ${{ env.NODE_VERSION }}
++        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
++        with:
++          node-version: ${{ env.NODE_VERSION }}
++          cache: npm
++          cache-dependency-path: '**/package-lock.json'
++
++      - name: Install Chrome Beta
++        run: |
++          wget -q -O - https://dl-ssl.google.com/linux/linux_signing_key.pub | sudo apt-key add -
++          echo "deb [arch=amd64] http://dl.google.com/linux/chrome/deb/ stable main" | sudo tee /etc/apt/sources.list.d/google-chrome.list
++          sudo apt-get update
++          sudo apt-get install -y google-chrome-beta
++
++      - name: Set Chrome Beta as default
++        run: |
++          echo "CHROME_BIN=$(which google-chrome-beta)" >> "$GITHUB_ENV"
++          google-chrome-beta --version
++          echo "Chrome Beta installed at: $(which google-chrome-beta)"
++
++      - name: Install dependencies
++        run: npm ci
++
++      - name: Run Chrome Beta tests
++        id: run-chrome-tests
++        run: npm run test:chrome
++        continue-on-error: true # Beta browsers may have bugs
++
++  firefox-beta:
++    runs-on: ubuntu-latest
++    name: Firefox Beta
++    steps:
++      - name: Checkout
++        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
++
++      - name: Use Node.js ${{ env.NODE_VERSION }}
++        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
++        with:
++          node-version: ${{ env.NODE_VERSION }}
++          cache: npm
++          cache-dependency-path: '**/package-lock.json'
++
++      - name: Install Firefox Beta
++        run: |
++          wget --no-verbose "https://download.mozilla.org/?product=firefox-beta-latest-ssl&lang=en-US&os=linux64" -O - | tar -Jx -C "$HOME"
++
++      - name: Set Firefox Beta as default
++        run: |
++          echo "PATH=${HOME}/firefox:$PATH" >> "$GITHUB_ENV"
++          echo "FIREFOX_BIN=${HOME}/firefox/firefox" >> "$GITHUB_ENV"
++          "$HOME/firefox/firefox" --version
++          echo "Firefox Beta installed at: $HOME/firefox/firefox"
++
++      - name: Install dependencies
++        run: npm ci
++
++      - name: Run Firefox Beta tests
++        id: run-firefox-tests
++        run: npm run test:firefox
++        continue-on-error: true # Beta browsers may have bugs
++
++  safari-tp:
++    runs-on: macos-latest
++    name: Safari Technology Preview
++    steps:
++      - name: Checkout
++        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
++
++      - name: Use Node.js ${{ env.NODE_VERSION }}
++        uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
++        with:
++          node-version: ${{ env.NODE_VERSION }}
++          cache: npm
++          cache-dependency-path: '**/package-lock.json'
++
++      - name: Install Safari Technology Preview
++        run: |
++          # Install Safari Technology Preview via Homebrew Cask
++          brew install --cask safari-technology-preview
++
++          # Verify installation
++          if [ -d "/Applications/Safari Technology Preview.app" ]; then
++            echo "Safari Technology Preview installed successfully"
++          else
++            echo "Safari TP installation verification failed"
++            exit 1
++          fi
++
++      - name: Enable Safari Technology Preview driver
++        run: sudo /Applications/Safari\ Technology\ Preview.app/Contents/MacOS/safaridriver --enable
++
++      - name: Install dependencies
++        run: npm ci
++
++      - name: Run Safari Technology Preview tests
++        id: run-safari-tests
++        run: npm run test:safari -- --safari-tp
++        continue-on-error: true # Beta browsers may have bugs
+diff --git a/package-lock.json b/package-lock.json
+index 5535d92248..1d08142a0a 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -28,7 +28,7 @@
+         "eslint-plugin-import": "2.32.0",
+         "globals": "16.5.0",
+         "husky": "9.1.7",
+-        "jquery-test-runner": "0.2.8",
++        "jquery-test-runner": "0.3.0",
+         "jsdom": "27.2.0",
+         "marked": "17.0.0",
+         "multiparty": "4.2.3",
+@@ -5047,9 +5047,9 @@
+       }
+     },
+     "node_modules/exit-hook": {
+-      "version": "5.0.0",
+-      "resolved": "https://registry.npmjs.org/exit-hook/-/exit-hook-5.0.0.tgz",
+-      "integrity": "sha512-Kz0x74pb0yYbEmcZ42QL5tPefRA/XqQKf2ZUD8isF6eOlpMB3F+HukHgdHVbFVB+k6DICCWnGS5qhynzxdXxqw==",
++      "version": "5.0.1",
++      "resolved": "https://registry.npmjs.org/exit-hook/-/exit-hook-5.0.1.tgz",
++      "integrity": "sha512-LHebYV6wSOObiWC894M36qqoWbGWFDZFJnCAch+JUYTyI5EJAlF3Lhv9sqLKoUDjTj3X6SsIxwy41mw2AqFfdA==",
+       "dev": true,
+       "license": "MIT",
+       "engines": {
+@@ -6697,9 +6697,9 @@
+       }
+     },
+     "node_modules/jquery-test-runner": {
+-      "version": "0.2.8",
+-      "resolved": "https://registry.npmjs.org/jquery-test-runner/-/jquery-test-runner-0.2.8.tgz",
+-      "integrity": "sha512-grXJ2h3/mpBOP0ne3m+/XyA3iMX16MccDOVwYXr9+HcE0+4U6ar+jC1bxMocRGmgiPlSfH9NG3O0fyBvgR/Tuw==",
++      "version": "0.3.0",
++      "resolved": "https://registry.npmjs.org/jquery-test-runner/-/jquery-test-runner-0.3.0.tgz",
++      "integrity": "sha512-p2hr+94JxQYN/csjhPny/go0vWgUHcWsvpJV5TwYx9iNqFmVw6BXmMy9AOsFxg3mVkLaU2o44mhRegMhJBkb2A==",
+       "dev": true,
+       "license": "MIT",
+       "dependencies": {
+@@ -6707,7 +6707,7 @@
+         "chalk": "^5.6.2",
+         "commander": "^14.0.2",
+         "diff": "^8.0.2",
+-        "exit-hook": "^5.0.0",
++        "exit-hook": "^5.0.1",
+         "jsdom": "^27.2.0",
+         "raw-body": "^3.0.1",
+         "selenium-webdriver": "^4.38.0",
+diff --git a/package.json b/package.json
+index 5f3561d3c0..22c76085e4 100644
+--- a/package.json
++++ b/package.json
+@@ -123,7 +123,7 @@
+     "eslint-plugin-import": "2.32.0",
+     "globals": "16.5.0",
+     "husky": "9.1.7",
+-    "jquery-test-runner": "0.2.8",
++    "jquery-test-runner": "0.3.0",
+     "jsdom": "27.2.0",
+     "marked": "17.0.0",
+     "multiparty": "4.2.3",

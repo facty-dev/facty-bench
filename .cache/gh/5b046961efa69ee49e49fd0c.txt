@@ -1,0 +1,26 @@
+diff --git a/test/app.router.js b/test/app.router.js
+index 017f4f4ef45..6e7be684e55 100644
+--- a/test/app.router.js
++++ b/test/app.router.js
+@@ -1156,7 +1156,7 @@ describe('app.router', function () {
+     assert.strictEqual(app.get('/', function () { }), app)
+   })
+ 
+-  it('should should not use disposed router/middleware', function (done) {
++  it('should not use disposed router/middleware', function (done) {
+     // more context: https://github.com/expressjs/express/issues/5743#issuecomment-2277148412
+ 
+     var app = express();
+diff --git a/test/res.format.js b/test/res.format.js
+index be427309577..0d770d57651 100644
+--- a/test/res.format.js
++++ b/test/res.format.js
+@@ -237,7 +237,7 @@ function test(app) {
+   })
+ 
+   describe('when no match is made', function(){
+-    it('should should respond with 406 not acceptable', function(done){
++    it('should respond with 406 not acceptable', function(done){
+       request(app)
+       .get('/')
+       .set('Accept', 'foo/bar')

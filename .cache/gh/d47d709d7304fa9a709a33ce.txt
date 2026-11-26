@@ -1,0 +1,89 @@
+diff --git a/.github/workflows/browserstack-dispatch.yml b/.github/workflows/browserstack-dispatch.yml
+index cac0311b40..c084ec83f2 100644
+--- a/.github/workflows/browserstack-dispatch.yml
++++ b/.github/workflows/browserstack-dispatch.yml
+@@ -45,7 +45,7 @@ jobs:
+     steps:
+       - uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4.1.7
+ 
+-      - uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
++      - uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
+         with:
+           node-version: 20
+ 
+diff --git a/.github/workflows/browserstack.yml b/.github/workflows/browserstack.yml
+index 19ccebf8cd..ab285db1db 100644
+--- a/.github/workflows/browserstack.yml
++++ b/.github/workflows/browserstack.yml
+@@ -40,7 +40,7 @@ jobs:
+         uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4.1.7
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+-        uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
++        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
+         with:
+           node-version: ${{ env.NODE_VERSION }}
+ 
+diff --git a/.github/workflows/codeql-analysis.yml b/.github/workflows/codeql-analysis.yml
+index 6d49424e15..ce1df3d73e 100644
+--- a/.github/workflows/codeql-analysis.yml
++++ b/.github/workflows/codeql-analysis.yml
+@@ -33,7 +33,7 @@ jobs:
+ 
+       # Initializes the CodeQL tools for scanning.
+       - name: Initialize CodeQL
+-        uses: github/codeql-action/init@b611370bb5703a7efb587f9d136a52ea24c5c38c # v3.25.11
++        uses: github/codeql-action/init@afb54ba388a7dca6ecae48f608c4ff05ff4cc77a # v3.25.15
+         # Override language selection by uncommenting this and choosing your languages
+         # with:
+         #   languages: go, javascript, csharp, python, cpp, java
+@@ -41,7 +41,7 @@ jobs:
+       # Autobuild attempts to build any compiled languages  (C/C++, C#, or Java).
+       # If this step fails, then you should remove it and run the build manually (see below)
+       - name: Autobuild
+-        uses: github/codeql-action/autobuild@b611370bb5703a7efb587f9d136a52ea24c5c38c # v3.25.11
++        uses: github/codeql-action/autobuild@afb54ba388a7dca6ecae48f608c4ff05ff4cc77a # v3.25.15
+ 
+       # ℹ️ Command-line programs to run using the OS shell.
+       # 📚 https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idstepsrun
+@@ -55,4 +55,4 @@ jobs:
+       #   make release
+ 
+       - name: Perform CodeQL Analysis
+-        uses: github/codeql-action/analyze@b611370bb5703a7efb587f9d136a52ea24c5c38c # v3.25.11
++        uses: github/codeql-action/analyze@afb54ba388a7dca6ecae48f608c4ff05ff4cc77a # v3.25.15
+diff --git a/.github/workflows/filestash.yml b/.github/workflows/filestash.yml
+index 7e306a6e5f..144ceb2999 100644
+--- a/.github/workflows/filestash.yml
++++ b/.github/workflows/filestash.yml
+@@ -22,7 +22,7 @@ jobs:
+         uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4.1.7
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+-        uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
++        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
+         with:
+           node-version: ${{ env.NODE_VERSION }}
+ 
+diff --git a/.github/workflows/node.js.yml b/.github/workflows/node.js.yml
+index 22b683a212..2a4264894d 100644
+--- a/.github/workflows/node.js.yml
++++ b/.github/workflows/node.js.yml
+@@ -45,7 +45,7 @@ jobs:
+         uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4.1.7
+ 
+       - name: Use Node.js ${{ matrix.NODE_VERSION }}
+-        uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
++        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
+         with:
+           node-version: ${{ matrix.NODE_VERSION }}
+ 
+@@ -86,7 +86,7 @@ jobs:
+         uses: actions/checkout@692973e3d937129bcbf40652eb9f2f61becf3332 # v4.1.7
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+-        uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
++        uses: actions/setup-node@1e60f620b9541d16bece96c5465dc8ee9832be0b # v4.0.3
+         with:
+           node-version: ${{ env.NODE_VERSION }}
+ 

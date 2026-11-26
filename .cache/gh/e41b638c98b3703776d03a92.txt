@@ -1,0 +1,50 @@
+diff --git a/History.md b/History.md
+index 5c7da2ad814..021315c5ab9 100644
+--- a/History.md
++++ b/History.md
+@@ -10,6 +10,7 @@ unreleased
+ * refactor: prefix built-in node module imports
+ * Remove unused `depd` dependency
+ * Add support for `Uint8Array` in `res.send`
++* Add support for ETag option in res.sendFile
+ * deps: debug@^4.4.0
+ * deps: body-parser@^2.1.0
+ * deps: router@^2.1.0
+diff --git a/lib/response.js b/lib/response.js
+index 38f11e92379..b1dfcb23350 100644
+--- a/lib/response.js
++++ b/lib/response.js
+@@ -389,6 +389,9 @@ res.sendFile = function sendFile(path, options, callback) {
+ 
+   // create file stream
+   var pathname = encodeURI(path);
++
++  // wire application etag option to send
++  opts.etag = this.app.enabled('etag');
+   var file = send(req, pathname, opts);
+ 
+   // transfer
+diff --git a/test/res.sendFile.js b/test/res.sendFile.js
+index 505f8d114de..63ad5558b57 100644
+--- a/test/res.sendFile.js
++++ b/test/res.sendFile.js
+@@ -78,6 +78,19 @@ describe('res', function(){
+       });
+     });
+ 
++    it('should disable the ETag function if requested', function (done) {
++      var app = createApp(path.resolve(fixtures, 'name.txt')).disable('etag');
++
++      request(app)
++      .get('/')
++      .expect(handleHeaders)
++      .expect(200, done);
++
++      function handleHeaders (res) {
++        assert(res.headers.etag === undefined);
++      }
++    });
++
+     it('should 404 for directory', function (done) {
+       var app = createApp(path.resolve(fixtures, 'blog'));
+ 

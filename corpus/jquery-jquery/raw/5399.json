@@ -1,0 +1,6 @@
+{
+ "number": 5399,
+ "title": "Release: update build command in Release.generateArtifacts",
+ "body": "### Summary ###\r\n<!--\r\nDescribe what this PR does. All but trivial changes (e.g. typos)\r\nshould start with an issue. Mention the issue number here.\r\n-->\r\nThe build command needed to be updated to `npm run build:all`. It used to be `npx grunt`.\r\n\r\n### Checklist ###\r\n<!--\r\nMark an `[x]` for completed items, if you're not sure leave them unchecked and we can assist.\r\n-->\r\n\r\n* [x] New tests have been added to show the fix or feature works\r\n* [x] If needed, a docs issue/PR was created at https://github.com/jquery/api.jquery.com\r\n\r\n<!--\r\nThanks! Bots and humans will be around shortly to check it out.\r\n-->\r\n",
+ "diff": "diff --git a/build/release.js b/build/release.js\nindex f4509931a9..cd0a02a4b4 100644\n--- a/build/release.js\n+++ b/build/release.js\n@@ -51,7 +51,7 @@ module.exports = function( Release ) {\n \t\t * @param {Function} callback\n \t\t */\n \t\tgenerateArtifacts: function( callback ) {\n-\t\t\tRelease.exec( \"npx grunt\" );\n+\t\t\tRelease.exec( \"npm run build:all\" );\n \n \t\t\tcdn.makeReleaseCopies( Release );\n \t\t\tRelease._setSrcVersion();\n"
+}

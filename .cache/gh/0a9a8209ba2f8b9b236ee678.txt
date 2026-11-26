@@ -1,0 +1,85 @@
+diff --git a/.github/workflows/browserstack.yml b/.github/workflows/browserstack.yml
+index 84ef1e57a9..2d860f2d3f 100644
+--- a/.github/workflows/browserstack.yml
++++ b/.github/workflows/browserstack.yml
+@@ -44,7 +44,7 @@ jobs:
+           node-version: ${{ env.NODE_VERSION }}
+ 
+       - name: Cache
+-        uses: actions/cache@6849a6489940f00c2f30c0fb92c6274307ccb58a # v4.1.2
++        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+         with:
+           path: ~/.npm
+           key: ${{ runner.os }}-node-${{ env.NODE_VERSION }}-npm-lock-${{ hashFiles('**/package-lock.json') }}
+diff --git a/.github/workflows/codeql-analysis.yml b/.github/workflows/codeql-analysis.yml
+index cb990610bd..81719b89f3 100644
+--- a/.github/workflows/codeql-analysis.yml
++++ b/.github/workflows/codeql-analysis.yml
+@@ -33,7 +33,7 @@ jobs:
+ 
+       # Initializes the CodeQL tools for scanning.
+       - name: Initialize CodeQL
+-        uses: github/codeql-action/init@f09c1c0a94de965c15400f5634aa42fac8fb8f88 # v3.27.5
++        uses: github/codeql-action/init@b6a472f63d85b9c78a3ac5e89422239fc15e9b3c # v3.28.1
+         # Override language selection by uncommenting this and choosing your languages
+         # with:
+         #   languages: go, javascript, csharp, python, cpp, java
+@@ -41,7 +41,7 @@ jobs:
+       # Autobuild attempts to build any compiled languages  (C/C++, C#, or Java).
+       # If this step fails, then you should remove it and run the build manually (see below)
+       - name: Autobuild
+-        uses: github/codeql-action/autobuild@f09c1c0a94de965c15400f5634aa42fac8fb8f88 # v3.27.5
++        uses: github/codeql-action/autobuild@b6a472f63d85b9c78a3ac5e89422239fc15e9b3c # v3.28.1
+ 
+       # ℹ️ Command-line programs to run using the OS shell.
+       # 📚 https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idstepsrun
+@@ -55,4 +55,4 @@ jobs:
+       #   make release
+ 
+       - name: Perform CodeQL Analysis
+-        uses: github/codeql-action/analyze@f09c1c0a94de965c15400f5634aa42fac8fb8f88 # v3.27.5
++        uses: github/codeql-action/analyze@b6a472f63d85b9c78a3ac5e89422239fc15e9b3c # v3.28.1
+diff --git a/.github/workflows/filestash.yml b/.github/workflows/filestash.yml
+index 6cc116ea5e..24f0dabcb5 100644
+--- a/.github/workflows/filestash.yml
++++ b/.github/workflows/filestash.yml
+@@ -27,7 +27,7 @@ jobs:
+           node-version: ${{ env.NODE_VERSION }}
+ 
+       - name: Cache
+-        uses: actions/cache@6849a6489940f00c2f30c0fb92c6274307ccb58a # v4.1.2
++        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+         with:
+           path: ~/.npm
+           key: ${{ runner.os }}-node-${{ env.NODE_VERSION }}-npm-lock-${{ hashFiles('**/package-lock.json') }}
+diff --git a/.github/workflows/node.js.yml b/.github/workflows/node.js.yml
+index ca56e93b96..3913a0d36a 100644
+--- a/.github/workflows/node.js.yml
++++ b/.github/workflows/node.js.yml
+@@ -53,7 +53,7 @@ jobs:
+           node-version: ${{ matrix.NODE_VERSION }}
+ 
+       - name: Cache
+-        uses: actions/cache@6849a6489940f00c2f30c0fb92c6274307ccb58a # v4.1.2
++        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+         with:
+           path: ~/.npm
+           key: ${{ runner.os }}-node-${{ matrix.NODE_VERSION }}-npm-lock-${{ hashFiles('**/package-lock.json') }}
+@@ -102,7 +102,7 @@ jobs:
+           node-version: ${{ env.NODE_VERSION }}
+ 
+       - name: Cache
+-        uses: actions/cache@6849a6489940f00c2f30c0fb92c6274307ccb58a # v4.1.2
++        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+         with:
+           path: ~/.npm
+           key: ${{ runner.os }}-node-${{ env.NODE_VERSION }}-npm-lock-${{ hashFiles('**/package-lock.json') }}
+@@ -130,7 +130,7 @@ jobs:
+           node-version: ${{ env.NODE_VERSION }}
+ 
+       - name: Cache
+-        uses: actions/cache@6849a6489940f00c2f30c0fb92c6274307ccb58a # v4.1.2
++        uses: actions/cache@1bd1e32a3bdc45362d1e726936510720a7c30a57 # v4.2.0
+         with:
+           path: ~/.npm
+           key: ${{ runner.os }}-node-${{ env.NODE_VERSION }}-npm-lock-${{ hashFiles('**/package-lock.json') }}

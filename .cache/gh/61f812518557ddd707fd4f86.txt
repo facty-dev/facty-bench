@@ -1,0 +1,41 @@
+diff --git a/.github/workflows/browserstack-dispatch.yml b/.github/workflows/browserstack-dispatch.yml
+index d74dde7022..6ee3cd2370 100644
+--- a/.github/workflows/browserstack-dispatch.yml
++++ b/.github/workflows/browserstack-dispatch.yml
+@@ -35,6 +35,9 @@ on:
+         type: string
+         default: 'chrome__windows_11'
+ 
++permissions:
++  contents: read # to fetch code (actions/checkout)
++
+ jobs:
+   test:
+     runs-on: ubuntu-latest
+diff --git a/.github/workflows/browserstack.yml b/.github/workflows/browserstack.yml
+index 9113107501..5213d18920 100644
+--- a/.github/workflows/browserstack.yml
++++ b/.github/workflows/browserstack.yml
+@@ -5,6 +5,9 @@ on:
+     branches:
+       - main
+ 
++permissions:
++  contents: read # to fetch code (actions/checkout)
++
+ jobs:
+   test:
+     runs-on: ubuntu-latest
+diff --git a/.github/workflows/verify-release.yml b/.github/workflows/verify-release.yml
+index 293887bfa4..865e2400a5 100644
+--- a/.github/workflows/verify-release.yml
++++ b/.github/workflows/verify-release.yml
+@@ -11,6 +11,8 @@ on:
+         description: 'Version to verify (>= 4.0.0-rc.1)'
+         required: false
+ 
++permissions:
++  contents: read # to fetch code (actions/checkout)
+ 
+ jobs:
+   run:

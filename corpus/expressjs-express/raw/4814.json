@@ -1,0 +1,7 @@
+{
+ "number": 4814,
+ "title": "replace wierd syntax with clear expression",
+ "body": "The use of `!~` hides the completely understandable `apiKeys.indexOf(key) < 0` or `if(!apiKeys.includes(key))`.\r\nSince this is example code, this should be crisp and clean. \r\nI don't see any advantage or improvement in the use of a \"bitwise negation of -1 is 0 and thus falsy, so I can use a boolean not on it for my if statement\" to replace a straight \"result is less than 0\". I even would consider it is slower than a simple compare, since it's two operations. The newer API (includes) is even more literate in coding style. \r\nI suggest this is fixed.",
+ "diff": "diff --git a/examples/web-service/index.js b/examples/web-service/index.js\nindex c22fea40323..a2cd2cb7f90 100644\n--- a/examples/web-service/index.js\n+++ b/examples/web-service/index.js\n@@ -34,7 +34,7 @@ app.use('/api', function(req, res, next){\n   if (!key) return next(error(400, 'api key required'));\n \n   // key is invalid\n-  if (!~apiKeys.indexOf(key)) return next(error(401, 'invalid api key'));\n+  if (apiKeys.indexOf(key) === -1) return next(error(401, 'invalid api key'))\n \n   // all good, store req.key for route access\n   req.key = key;\n",
+ "repo": "expressjs/express"
+}

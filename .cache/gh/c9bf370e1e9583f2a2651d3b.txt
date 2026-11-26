@@ -1,0 +1,86 @@
+diff --git a/src/selector.js b/src/selector.js
+index 417b491fcd..51dcf2e791 100644
+--- a/src/selector.js
++++ b/src/selector.js
+@@ -56,14 +56,21 @@ var i,
+ 		return 0;
+ 	},
+ 
++	// Regular expressions
++
+ 	booleans = "checked|selected|async|autofocus|autoplay|controls|defer|disabled|hidden|ismap|" +
+ 		"loop|multiple|open|readonly|required|scoped",
+ 
+-	// Regular expressions
++	// https://www.w3.org/TR/css-syntax-3/#escape-diagram
++	escape = "\\\\[\\da-fA-F]{1,6}" + whitespace + "?|" +
++		"\\\\[^\\da-fA-F\\r\\n\\f]",
+ 
+ 	// https://www.w3.org/TR/css-syntax-3/#ident-token-diagram
+-	identifier = "(?:\\\\[\\da-fA-F]{1,6}" + whitespace +
+-		"?|\\\\[^\\r\\n\\f]|[\\w-]|[^\0-\\x7f])+",
++	//
++	// Note: we are not 100% aligned with the spec here; the regex
++	// below e.g. accepts leading digits. We'll consider increasing
++	// the alignment in a future major version bump.
++	identifier = "(?:" + escape + "|[\\w-]|[^\\0-\\x7f])+",
+ 
+ 	// Attribute selectors: https://www.w3.org/TR/selectors/#attribute-selectors
+ 	attributes = "\\[" + whitespace + "*(" + identifier + ")(?:" + whitespace +
+diff --git a/test/unit/selector.js b/test/unit/selector.js
+index 0ff5fbfeee..1921e39e23 100644
+--- a/test/unit/selector.js
++++ b/test/unit/selector.js
+@@ -243,6 +243,52 @@ QUnit.test( "broken selectors throw", function( assert ) {
+ 	broken( "Attribute equals bad string", "input[name='apostrophe'd']" );
+ } );
+ 
++QUnit.test( "identifier ReDoS", function( assert ) {
++	assert.expect( 1 );
++
++	// 30 \a hex escapes followed by ! (invalid attr selector syntax).
++	// Naive implementations of the `<ident-token>` symbol:
++	// https://www.w3.org/TR/css-syntax-3/#ident-token-diagram
++	// could cause catastrophic backtracking, hanging the browser
++	// for over a minute.
++	//
++	// Support: IE 9 - 11+ only
++	// IE doesn't have String.prototype.repeat.
++	// 31 empty elements will produce 30 occurrences of the `join` parameter.
++	var selector = "[" + Array( 31 ).join( "\\a" ) + "!]",
++		start, elapsed;
++
++	start = Date.now();
++	try {
++		jQuery( selector );
++	} catch ( _e ) {}
++	elapsed = Date.now() - start;
++
++	assert.ok( elapsed < 1000,
++		"Pathological hex escape selector should not hang (took " + elapsed + "ms)" );
++} );
++
++QUnit.test( "double-dash identifier prefix", function( assert ) {
++	assert.expect( 5 );
++
++	var elem = jQuery( "<div id='--dd-id' class='--dd-class' --dd-attr='val'></div>" )
++		.appendTo( "#qunit-fixture" );
++
++	assert.equal( jQuery( "#--dd-id" ).length, 1,
++		"ID selector with -- prefix" );
++	assert.equal( jQuery( ".--dd-class" ).length, 1,
++		"Class selector with -- prefix" );
++	assert.equal( jQuery( "[--dd-attr]" ).length, 1,
++		"Attribute existence selector with -- prefix" );
++	assert.equal( jQuery( "[--dd-attr='val']" ).length, 1,
++		"Attribute equals selector with -- prefix" );
++
++	assert.equal( jQuery( "#qunit-fixture" ).find( "[--dd-attr]" ).length, 1,
++		"Attribute selector with -- prefix in .find()" );
++
++	elem.remove();
++} );
++
+ QUnit.test( "id", function( assert ) {
+ 	assert.expect( 35 );
+ 

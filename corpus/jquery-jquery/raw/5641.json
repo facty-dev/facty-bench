@@ -1,0 +1,6 @@
+{
+ "number": 5641,
+ "title": "Build: ESLint: Remove the `outerIIFEBody` exception to `indent`",
+ "body": "### Summary ###\r\n<!--\r\nDescribe what this PR does. All but trivial changes (e.g. typos)\r\nshould start with an issue. Mention the issue number here.\r\n-->\r\n\r\nIt used to be necessary when we still had the `selector` outer IIFE, but that got simplified.\r\n\r\n### Checklist ###\r\n<!--\r\nMark an `[x]` for completed items, if you're not sure leave them unchecked and we can assist.\r\n-->\r\n\r\n* ~~New tests have been added to show the fix or feature works~~\r\n* ~~If needed, a docs issue/PR was created at https://github.com/jquery/api.jquery.com~~\r\n\r\n<!--\r\nThanks! Bots and humans will be around shortly to check it out.\r\n-->\r\n",
+ "diff": "diff --git a/eslint.config.js b/eslint.config.js\nindex 575c93fa4b..714f2978a3 100644\n--- a/eslint.config.js\n+++ b/eslint.config.js\n@@ -59,13 +59,7 @@ export default [\n \t\t\t// \t\tignoreExports: [ \"{src/,}*.js\" ]\n \t\t\t// \t}\n \t\t\t// ],\n-\t\t\tindent: [\n-\t\t\t\t\"error\",\n-\t\t\t\t\"tab\",\n-\t\t\t\t{\n-\t\t\t\t\touterIIFEBody: 0\n-\t\t\t\t}\n-\t\t\t],\n+\t\t\tindent: [ \"error\", \"tab\" ],\n \t\t\t\"no-implicit-globals\": \"error\",\n \t\t\t\"no-unused-vars\": [\n \t\t\t\t\"error\",\n"
+}

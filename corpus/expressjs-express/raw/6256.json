@@ -1,0 +1,7 @@
+{
+ "number": 6256,
+ "title": "fix: usage of `Invalid action input 'persist-credentials'` for `actions/setup-node@v4` in `ci.yml`",
+ "body": "Fixes #6255",
+ "diff": "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\nindex 5668ed2f22b..e4df6442b29 100644\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -30,7 +30,6 @@ jobs:\n         uses: actions/setup-node@v4\n         with:\n           node-version: 'lts/*'\n-          persist-credentials: false\n \n       - name: Install dependencies\n         run: npm install --ignore-scripts --only=dev\n",
+ "repo": "expressjs/express"
+}

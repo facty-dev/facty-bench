@@ -1,0 +1,35 @@
+diff --git a/examples/route-separation/views/users/edit.ejs b/examples/route-separation/views/users/edit.ejs
+index 0ca2df7652d..6df78a953a3 100644
+--- a/examples/route-separation/views/users/edit.ejs
++++ b/examples/route-separation/views/users/edit.ejs
+@@ -3,7 +3,7 @@
+ <h1>Editing <%= user.name %></h1>
+ 
+ <div id="user">
+-  <form action="?_method=put", method="post">
++  <form action="?_method=put" method="post">
+     <p>
+       Name:
+       <input type="text" value="<%= user.name %>" name="user[name]" />
+diff --git a/examples/search/public/index.html b/examples/search/public/index.html
+index f67063c502c..7353644ba63 100644
+--- a/examples/search/public/index.html
++++ b/examples/search/public/index.html
+@@ -4,7 +4,7 @@
+   <meta charset="utf-8">
+   <meta name="viewport" content="width=device-width,initial-scale=1">
+   <title>Search example</title>
+-  <style type="text/css">
++  <style>
+     body {
+       font: 14px "Helvetica Neue", Helvetica;
+       padding: 50px;
+@@ -15,7 +15,7 @@
+   <h2>Search</h2>
+   <p>Try searching for "ferret" or "cat".</p>
+   <input type="search" name="search" value="" />
+-  <pre />
++  <pre></pre>
+   <script src="/client.js" charset="utf-8"></script>
+ </body>
+ </html>

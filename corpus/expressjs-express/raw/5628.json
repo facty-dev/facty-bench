@@ -1,0 +1,7 @@
+{
+ "number": 5628,
+ "title": "skip QUERY method test",
+ "body": "related: #5615\r\n\r\nFirst step is to stop running this test until there is a node version which supports QUERY properly.\r\n\r\nresolves the failure we see in node 21 latest and node 22 latest",
+ "diff": "diff --git a/test/app.router.js b/test/app.router.js\nindex 12b6c1fa519..d9ddc69afc5 100644\n--- a/test/app.router.js\n+++ b/test/app.router.js\n@@ -35,8 +35,25 @@ describe('app.router', function(){\n   })\n \n   describe('methods', function(){\n+    function getMajorVersion(versionString) {\n+      return versionString.split('.')[0];\n+    }\n+\n+    function shouldSkipQuery(versionString) {\n+      // Temporarily skipping this test on 21 and 22\n+      // update this implementation to run on those release lines on supported versions once they exist\n+      // upstream tracking https://github.com/nodejs/node/pull/51719\n+      // express tracking issue: https://github.com/expressjs/express/issues/5615\n+      var majorsToSkip = {\n+        \"21\": true,\n+        \"22\": true\n+      }\n+      return majorsToSkip[getMajorVersion(versionString)]\n+    }\n+\n     methods.concat('del').forEach(function(method){\n       if (method === 'connect') return;\n+      if (method === 'query' && shouldSkipQuery(process.versions.node)) return\n \n       it('should include ' + method.toUpperCase(), function(done){\n         var app = express();\n",
+ "repo": "expressjs/express"
+}

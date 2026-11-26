@@ -1,0 +1,7 @@
+{
+ "number": 4914,
+ "title": "examples: remove unused params",
+ "body": "",
+ "diff": "diff --git a/examples/params/index.js b/examples/params/index.js\nindex b6fc483c8b7..f3cd8457eb5 100644\n--- a/examples/params/index.js\n+++ b/examples/params/index.js\n@@ -51,7 +51,7 @@ app.get('/', function(req, res){\n  * GET :user.\n  */\n \n-app.get('/user/:user', function(req, res, next){\n+app.get('/user/:user', function (req, res) {\n   res.send('user ' + req.user.name);\n });\n \n@@ -59,7 +59,7 @@ app.get('/user/:user', function(req, res, next){\n  * GET users :from - :to.\n  */\n \n-app.get('/users/:from-:to', function(req, res, next){\n+app.get('/users/:from-:to', function (req, res) {\n   var from = req.params.from;\n   var to = req.params.to;\n   var names = users.map(function(user){ return user.name; });\n",
+ "repo": "expressjs/express"
+}

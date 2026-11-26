@@ -1,0 +1,6 @@
+{
+ "number": 5250,
+ "title": "Build: Test on Node.js 20, stop testing on Node.js 14 & 19",
+ "body": "### Summary ###\r\n<!--\r\nDescribe what this PR does. All but trivial changes (e.g. typos)\r\nshould start with an issue. Mention the issue number here.\r\n-->\r\n\r\n\r\n### Checklist ###\r\n<!--\r\nMark an `[x]` for completed items, if you're not sure leave them unchecked and we can assist.\r\n-->\r\n\r\n* ~~New tests have been added to show the fix or feature works~~\r\n* [ ] Grunt build and unit tests pass locally with these changes\r\n* ~~If needed, a docs issue/PR was created at https://github.com/jquery/api.jquery.com~~\r\n\r\n<!--\r\nThanks! Bots and humans will be around shortly to check it out.\r\n-->\r\n",
+ "diff": "diff --git a/.github/workflows/node.js.yml b/.github/workflows/node.js.yml\nindex 4096efffe4..cd47a7349c 100644\n--- a/.github/workflows/node.js.yml\n+++ b/.github/workflows/node.js.yml\n@@ -13,7 +13,7 @@ jobs:\n       matrix:\n         # Node.js 10 is required by jQuery infra\n         # Do not remove 16.x until jsdom tests are re-enabled on newer Node.js versions.\n-        NODE_VERSION: [10.x, 14.x, 16.x, 18.x, 19.x]\n+        NODE_VERSION: [10.x, 16.x, 18.x, 20.x]\n         NPM_SCRIPT: [\"test:browserless\"]\n         include:\n           - NAME: \"Browser tests: full build, Chrome, Firefox & WebKit\"\n"
+}

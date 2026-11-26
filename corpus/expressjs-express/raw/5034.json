@@ -1,0 +1,7 @@
+{
+ "number": 5034,
+ "title": "build: Node.js@16.18 and Node.js@18.12",
+ "body": "At the date of the PR : \r\n- nodejs 16 last version is 16.18, see https://github.com/nodejs/node/releases/tag/v16.18.0\r\n- nodejs 18 last version is 18.12, see https://github.com/nodejs/node/releases/tag/v18.12.0\r\n\r\nNote : nodejs 19 update is purposely not included in this PR, see https://github.com/expressjs/express/pull/5028 for more context",
+ "diff": "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\nindex cd93ab223d2..868525a4b1b 100644\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -100,13 +100,13 @@ jobs:\n           node-version: \"15.14\"\n \n         - name: Node.js 16.x\n-          node-version: \"16.17\"\n+          node-version: \"16.18\"\n \n         - name: Node.js 17.x\n           node-version: \"17.9\"\n \n         - name: Node.js 18.x\n-          node-version: \"18.10\"\n+          node-version: \"18.12\"\n \n     steps:\n     - uses: actions/checkout@v2\ndiff --git a/appveyor.yml b/appveyor.yml\nindex 1fca21801e8..02a5c1169d5 100644\n--- a/appveyor.yml\n+++ b/appveyor.yml\n@@ -17,9 +17,9 @@ environment:\n     - nodejs_version: \"13.14\"\n     - nodejs_version: \"14.20\"\n     - nodejs_version: \"15.14\"\n-    - nodejs_version: \"16.17\"\n+    - nodejs_version: \"16.18\"\n     - nodejs_version: \"17.9\"\n-    - nodejs_version: \"18.10\"\n+    - nodejs_version: \"18.12\"\n cache:\n   - node_modules\n install:\n",
+ "repo": "expressjs/express"
+}

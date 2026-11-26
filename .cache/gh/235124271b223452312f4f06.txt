@@ -1,0 +1,13 @@
+diff --git a/.github/workflows/node.js.yml b/.github/workflows/node.js.yml
+index b773404e56..4096efffe4 100644
+--- a/.github/workflows/node.js.yml
++++ b/.github/workflows/node.js.yml
+@@ -73,7 +73,7 @@ jobs:
+ 
+     - name: Install Playwright dependencies
+       run: npx playwright-webkit install-deps
+-      if: "matrix.NPM_SCRIPT == 'test:browser'"
++      if: "matrix.NPM_SCRIPT == 'test:browser' && contains(matrix.BROWSERS, 'WebkitHeadless')"
+ 
+     - name: Run tests
+       env:

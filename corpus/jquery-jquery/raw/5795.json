@@ -1,0 +1,6 @@
+{
+ "number": 5795,
+ "title": "Tests: Re-enable the AJAX binary data tests in IE",
+ "body": "### Summary ###\r\n<!--\r\nDescribe what this PR does. All but trivial changes (e.g. typos)\r\nshould start with an issue. Mention the issue number here.\r\n-->\r\n\r\nThe previous check was only filtering out IE <10 which we don't test against on this branch anyway. In gh-5793, this test was erroneously disabled in IE 11 as well. This change re-enables it globally.\r\n\r\nRef gh-5793\r\n\r\n### Checklist ###\r\n<!--\r\nMark an `[x]` for completed items, if you're not sure leave them unchecked and we can assist.\r\n-->\r\n\r\n* ~~New tests have been added to show the fix or feature works~~\r\n* ~~If needed, a docs issue/PR was created at https://github.com/jquery/api.jquery.com~~\r\n\r\n<!--\r\nThanks! Bots and humans will be around shortly to check it out.\r\n-->\r\n",
+ "diff": "diff --git a/test/unit/ajax.js b/test/unit/ajax.js\nindex 4e05349b22..ebbd5b36c4 100644\n--- a/test/unit/ajax.js\n+++ b/test/unit/ajax.js\n@@ -2335,7 +2335,7 @@ QUnit.module( \"ajax\", {\n \t\t\t\tassert.ok( jqxhr.response instanceof window.ArrayBuffer, \"data in jQXHR\" );\n \t\t\t}\n \t\t};\n-\t}, QUnit.isIE ? QUnit.skip : QUnit.test );\n+\t} );\n \n \tQUnit.test( \"trac-11743 - jQuery.ajax() - script, throws exception\", function( assert ) {\n \t\tassert.expect( 1 );\n"
+}

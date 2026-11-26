@@ -1,0 +1,7 @@
+{
+ "number": 4866,
+ "title": "fix: remove deprecated html attribute",
+ "body": "[MDN doc](https://developer.mozilla.org/en-US/docs/web/html/element/style#deprecated_attributes)",
+ "diff": "diff --git a/examples/route-separation/views/users/edit.ejs b/examples/route-separation/views/users/edit.ejs\nindex 0ca2df7652d..6df78a953a3 100644\n--- a/examples/route-separation/views/users/edit.ejs\n+++ b/examples/route-separation/views/users/edit.ejs\n@@ -3,7 +3,7 @@\n <h1>Editing <%= user.name %></h1>\n \n <div id=\"user\">\n-  <form action=\"?_method=put\", method=\"post\">\n+  <form action=\"?_method=put\" method=\"post\">\n     <p>\n       Name:\n       <input type=\"text\" value=\"<%= user.name %>\" name=\"user[name]\" />\ndiff --git a/examples/search/public/index.html b/examples/search/public/index.html\nindex f67063c502c..7353644ba63 100644\n--- a/examples/search/public/index.html\n+++ b/examples/search/public/index.html\n@@ -4,7 +4,7 @@\n   <meta charset=\"utf-8\">\n   <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n   <title>Search example</title>\n-  <style type=\"text/css\">\n+  <style>\n     body {\n       font: 14px \"Helvetica Neue\", Helvetica;\n       padding: 50px;\n@@ -15,7 +15,7 @@\n   <h2>Search</h2>\n   <p>Try searching for \"ferret\" or \"cat\".</p>\n   <input type=\"search\" name=\"search\" value=\"\" />\n-  <pre />\n+  <pre></pre>\n   <script src=\"/client.js\" charset=\"utf-8\"></script>\n </body>\n </html>\n",
+ "repo": "expressjs/express"
+}

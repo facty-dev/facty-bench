@@ -1,0 +1,7 @@
+{
+ "number": 5781,
+ "title": "4.x: Upgrade `merge-descriptors` dependency",
+ "body": "The line in `package.json` on that dependency is 9 years old.\r\nThere were two patches to that package since then.\r\nBecause the dependency version is fixed, it can not be deduplicated if a newer version is also installed by another dependency.\r\nI'm suggesting to allow patches. There should be no harm in it.",
+ "diff": "diff --git a/package.json b/package.json\nindex 88e4206fe67..00e11016d28 100644\n--- a/package.json\n+++ b/package.json\n@@ -43,7 +43,7 @@\n     \"finalhandler\": \"1.2.0\",\n     \"fresh\": \"0.5.2\",\n     \"http-errors\": \"2.0.0\",\n-    \"merge-descriptors\": \"1.0.1\",\n+    \"merge-descriptors\": \"1.0.3\",\n     \"methods\": \"~1.1.2\",\n     \"on-finished\": \"2.4.1\",\n     \"parseurl\": \"~1.3.3\",\n",
+ "repo": "expressjs/express"
+}

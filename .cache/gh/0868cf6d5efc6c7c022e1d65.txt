@@ -1,0 +1,64 @@
+diff --git a/History.md b/History.md
+index ef5ce5fc020..ef9bbb6e427 100644
+--- a/History.md
++++ b/History.md
+@@ -37,6 +37,9 @@ unreleased
+     - deps: statuses@2.0.1
+   * deps: serve-static@1.15.0
+     - deps: send@0.18.0
++  * deps: statuses@2.0.1
++    - Remove code 306
++    - Rename `425 Unordered Collection` to standard `425 Too Early`
+ 
+ 4.17.3 / 2022-02-16
+ ===================
+diff --git a/lib/response.js b/lib/response.js
+index d9b8db1c201..fede486c06d 100644
+--- a/lib/response.js
++++ b/lib/response.js
+@@ -139,7 +139,7 @@ res.send = function send(body) {
+ 
+     deprecate('res.send(status): Use res.sendStatus(status) instead');
+     this.statusCode = chunk;
+-    chunk = statuses[chunk]
++    chunk = statuses.message[chunk]
+   }
+ 
+   switch (typeof chunk) {
+@@ -367,7 +367,7 @@ res.jsonp = function jsonp(obj) {
+  */
+ 
+ res.sendStatus = function sendStatus(statusCode) {
+-  var body = statuses[statusCode] || String(statusCode)
++  var body = statuses.message[statusCode] || String(statusCode)
+ 
+   this.statusCode = statusCode;
+   this.type('txt');
+@@ -955,12 +955,12 @@ res.redirect = function redirect(url) {
+   // Support text/{plain,html} by default
+   this.format({
+     text: function(){
+-      body = statuses[status] + '. Redirecting to ' + address
++      body = statuses.message[status] + '. Redirecting to ' + address
+     },
+ 
+     html: function(){
+       var u = escapeHtml(address);
+-      body = '<p>' + statuses[status] + '. Redirecting to <a href="' + u + '">' + u + '</a></p>'
++      body = '<p>' + statuses.message[status] + '. Redirecting to <a href="' + u + '">' + u + '</a></p>'
+     },
+ 
+     default: function(){
+diff --git a/package.json b/package.json
+index 04e39b06e1e..1e1f6740977 100644
+--- a/package.json
++++ b/package.json
+@@ -55,7 +55,7 @@
+     "send": "0.18.0",
+     "serve-static": "1.15.0",
+     "setprototypeof": "1.2.0",
+-    "statuses": "~1.5.0",
++    "statuses": "2.0.1",
+     "type-is": "~1.6.18",
+     "utils-merge": "1.0.1",
+     "vary": "~1.1.2"

@@ -1,0 +1,39 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 50291acb4d8..a5946adfc3b 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -25,6 +25,8 @@ jobs:
+         - Node.js 10.x
+         - Node.js 11.x
+         - Node.js 12.x
++        - Node.js 13.x
++        - Node.js 14.x
+ 
+         include:
+         - name: Node.js 0.10
+@@ -80,6 +82,12 @@ jobs:
+         - name: Node.js 12.x
+           node-version: "12.22"
+ 
++        - name: Node.js 13.x
++          node-version: "13.14"
++
++        - name: Node.js 14.x
++          node-version: "14.18"
++
+     steps:
+     - uses: actions/checkout@v2
+ 
+diff --git a/appveyor.yml b/appveyor.yml
+index 062d8ce539e..de59d67278a 100644
+--- a/appveyor.yml
++++ b/appveyor.yml
+@@ -14,6 +14,8 @@ environment:
+     - nodejs_version: "10.24"
+     - nodejs_version: "11.15"
+     - nodejs_version: "12.22"
++    - nodejs_version: "13.14"
++    - nodejs_version: "14.18"
+ cache:
+   - node_modules
+ install:

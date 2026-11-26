@@ -1,0 +1,7 @@
+{
+ "number": 5786,
+ "title": "send@1.0.0",
+ "body": "This updates `send@^1.0.0`.\r\n\r\nThe failure in CI is expected until we land #5595 because send dropped node versions. It looks like we explicitly break <6 with this.",
+ "diff": "diff --git a/History.md b/History.md\nindex 7c51a32d8be..00e9182116b 100644\n--- a/History.md\n+++ b/History.md\n@@ -4,6 +4,7 @@ unreleased\n   * `res.status()` accepts only integers, and input must be greater than 99 and less than 1000\n     * will throw a `RangeError: Invalid status code: ${code}. Status code must be greater than 99 and less than 1000.` for inputs outside this range\n     * will throw a `TypeError: Invalid status code: ${code}. Status code must be an integer.` for non integer inputs\n+  * deps: send@1.0.0\n * change:\n   - `res.clearCookie` will ignore user provided `maxAge` and `expires` options\n \ndiff --git a/package.json b/package.json\nindex 37b0a63ed4b..834fa595796 100644\n--- a/package.json\n+++ b/package.json\n@@ -54,7 +54,7 @@\n     \"range-parser\": \"~1.2.1\",\n     \"router\": \"2.0.0-beta.2\",\n     \"safe-buffer\": \"5.2.1\",\n-    \"send\": \"1.0.0-beta.2\",\n+    \"send\": \"^1.0.0\",\n     \"serve-static\": \"2.0.0-beta.2\",\n     \"setprototypeof\": \"1.2.0\",\n     \"statuses\": \"2.0.1\",\n",
+ "repo": "expressjs/express"
+}

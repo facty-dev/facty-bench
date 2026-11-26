@@ -1,0 +1,38 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 7022c9da6ba..9b25c5cbae4 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -13,6 +13,7 @@ on:
+   pull_request:
+     paths-ignore:
+       - '*.md'
++  workflow_dispatch:
+ 
+ permissions:
+   contents: read
+diff --git a/.github/workflows/codeql.yml b/.github/workflows/codeql.yml
+index cfa5ec4b741..f3128689e6e 100644
+--- a/.github/workflows/codeql.yml
++++ b/.github/workflows/codeql.yml
+@@ -19,6 +19,7 @@ on:
+     branches: ["master"]
+   schedule:
+     - cron: "0 0 * * 1"
++  workflow_dispatch:
+ 
+ permissions:
+   contents: read
+diff --git a/.github/workflows/legacy.yml b/.github/workflows/legacy.yml
+index d64895c707b..ffd5fb2da34 100644
+--- a/.github/workflows/legacy.yml
++++ b/.github/workflows/legacy.yml
+@@ -13,7 +13,8 @@ on:
+   pull_request:
+     paths-ignore:
+       - '*.md'
+-
++  workflow_dispatch:
++  
+ permissions:
+   contents: read
+ 

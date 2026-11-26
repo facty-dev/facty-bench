@@ -1,0 +1,81 @@
+{
+ "vocabulary": [
+  {
+   "name": "hasIssueReference",
+   "question": "Does the PR body reference an issue number or link for a non-trivial change?"
+  },
+  {
+   "name": "isTrivialChange",
+   "question": "Is the change limited to typos, comments, formatting, or similarly trivial edits?"
+  },
+  {
+   "name": "isBuildReleaseOrDocsChore",
+   "question": "Is the change solely a build, release, or documentation chore?"
+  },
+  {
+   "name": "addsOrChangesPublicApi",
+   "question": "Does the diff add or change a public jQuery API?"
+  },
+  {
+   "name": "publicApiAgreementShown",
+   "question": "Does the PR body show prior agreement or an approved issue for the new or changed public API?"
+  },
+  {
+   "name": "addsOrUpdatesTests",
+   "question": "Does the diff add or update tests that exercise the fix or feature?"
+  },
+  {
+   "name": "testsDemonstrateChange",
+   "question": "Do the added or updated tests fail without the change and pass with it, based on the diff and body?"
+  },
+  {
+   "name": "descriptionMatchesDiff",
+   "question": "Does the PR description accurately describe what the diff actually changes?"
+  }
+ ],
+ "rules": [
+  {
+   "id": "R1",
+   "when": {
+    "hasIssueReference": false,
+    "isTrivialChange": false,
+    "isBuildReleaseOrDocsChore": false,
+    "addsOrUpdatesTests": false
+   },
+   "blocks": "R1",
+   "why": "Non-trivial changes should start with an issue, unless the PR already includes tests that demonstrate the change."
+  },
+  {
+   "id": "R3",
+   "when": {
+    "addsOrChangesPublicApi": true,
+    "publicApiAgreementShown": false,
+    "addsOrUpdatesTests": false
+   },
+   "blocks": "R3",
+   "why": "New public APIs need prior agreement, unless the PR includes tests that demonstrate the API change."
+  },
+  {
+   "id": "R4",
+   "when": {
+    "addsOrUpdatesTests": false,
+    "isBuildReleaseOrDocsChore": false,
+    "isTrivialChange": false
+   },
+   "blocks": "R4",
+   "why": "New tests must show the fix or feature works."
+  },
+  {
+   "id": "R5",
+   "when": {
+    "descriptionMatchesDiff": false
+   },
+   "blocks": "R5",
+   "why": "The description must match what the diff actually does."
+  }
+ ],
+ "revision": 1,
+ "note": "Relaxed R1 and R3 so that a PR with added/updated tests is not blocked solely for missing an issue reference or missing explicit public-API agreement. This matches the misjudged cases where tests were present and the PR was expected ready despite hasIssueReference=false or publicApiAgreementShown=false. R4 and R5 remain unchanged.",
+ "dev_score": 0.781,
+ "turn": 1
+}

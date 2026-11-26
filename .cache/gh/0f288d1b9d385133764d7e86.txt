@@ -1,0 +1,18 @@
+diff --git a/build/release/pre-release.sh b/build/release/pre-release.sh
+index be59e0109a..8b5946ed34 100644
+--- a/build/release/pre-release.sh
++++ b/build/release/pre-release.sh
+@@ -12,9 +12,10 @@ npm run release:clean
+ # Check authors
+ npm run authors:check
+ 
+-# Run tests
+-# Temporarily disable running tests on release due to flakiness in Chrome
+-# npm test
++# Run browserless tests
++npm run build:all
++npm run lint
++npm run test:browserless
+ 
+ # Clone dist and cdn repos to the tmp/release directory
+ mkdir -p tmp/release

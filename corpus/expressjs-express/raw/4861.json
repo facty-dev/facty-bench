@@ -1,0 +1,7 @@
+{
+ "number": 4861,
+ "title": "Use object with null prototype for various app properties",
+ "body": "See [discussion here](https://github.com/expressjs/express/pull/4835#discussion_r811355575).\r\n\r\n`app.cache`, `app.engines`, and `app.settings` are now created with `Object.create(null)` instead of `{}`.\r\n\r\nThis also adds a test that `app.locals` is created the same way.",
+ "diff": "diff --git a/lib/application.js b/lib/application.js\nindex 4d98425adc6..2a370aa3106 100644\n--- a/lib/application.js\n+++ b/lib/application.js\n@@ -61,9 +61,9 @@ var trustProxyDefaultSymbol = '@@symbol:trust_proxy_default';\n app.init = function init() {\n   var router = null;\n \n-  this.cache = {};\n-  this.engines = {};\n-  this.settings = {};\n+  this.cache = Object.create(null);\n+  this.engines = Object.create(null);\n+  this.settings = Object.create(null);\n \n   this.defaultConfiguration();\n \ndiff --git a/test/app.locals.js b/test/app.locals.js\nindex 657b4b75c79..a4f804fe2a2 100644\n--- a/test/app.locals.js\n+++ b/test/app.locals.js\n@@ -5,10 +5,11 @@ var express = require('../')\n \n describe('app', function(){\n   describe('.locals', function () {\n-    it('should default object', function () {\n+    it('should default object with null prototype', function () {\n       var app = express()\n       assert.ok(app.locals)\n       assert.strictEqual(typeof app.locals, 'object')\n+      assert.strictEqual(Object.getPrototypeOf(app.locals), null)\n     })\n \n     describe('.settings', function () {\n",
+ "repo": "expressjs/express"
+}

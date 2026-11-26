@@ -1,0 +1,7 @@
+{
+ "number": 6588,
+ "title": "chore: ignore yarn.lock file and update example",
+ "body": "When I used yarn then `yarn.lock` generated, our existing `.npmrc` working for `npm and pnpm` but for yarn we have to delete it after install.\r\n\r\nThis will allow us to use above package manager without conflict of lock files",
+ "diff": "diff --git a/.gitignore b/.gitignore\nindex 1bd5c02b28b..768368cd652 100644\n--- a/.gitignore\n+++ b/.gitignore\n@@ -5,6 +5,10 @@ npm-shrinkwrap.json\n *.log\n *.gz\n \n+# Yarn\n+yarn-error.log\n+yarn.lock\n+\n # Coveralls\n .nyc_output\n coverage\n",
+ "repo": "expressjs/express"
+}

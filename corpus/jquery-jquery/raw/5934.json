@@ -1,0 +1,6 @@
+{
+ "number": 5934,
+ "title": "CSS: Empty the computeTableStyleTests probe table when it might be reused (3.x)",
+ "body": "Fixes gh-5932\n\nSize diff vs. 3.x-stable 55289cd8c99617530b31a35ece363761c465f102:\n```\n   raw     gz     br Filename\n   +15     +4    +23 dist/jquery.min.js\n   +15     +5    -10 dist/jquery.slim.min.js\n```",
+ "diff": "diff --git a/src/css/support.js b/src/css/support.js\nindex 77edca0947..ee28c554f2 100644\n--- a/src/css/support.js\n+++ b/src/css/support.js\n@@ -49,7 +49,7 @@ define( [\n \n \t\t// Don't run until window is visible (https://github.com/jquery/jquery-ui/issues/2176)\n \t\tif ( div.offsetWidth === 0 ) {\n-\t\t\tdocumentElement.removeChild( container );\n+\t\t\tdocumentElement.removeChild( container ).textContent = \"\";\n \t\t\treturn;\n \t\t}\n \n"
+}

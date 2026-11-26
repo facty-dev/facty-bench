@@ -1,0 +1,7 @@
+{
+ "number": 6515,
+ "title": "ci: allow manual triggering of workflow",
+ "body": "This will help if somebody want to testing something in their fork without open a PR",
+ "diff": "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\nindex 7022c9da6ba..9b25c5cbae4 100644\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -13,6 +13,7 @@ on:\n   pull_request:\n     paths-ignore:\n       - '*.md'\n+  workflow_dispatch:\n \n permissions:\n   contents: read\ndiff --git a/.github/workflows/codeql.yml b/.github/workflows/codeql.yml\nindex cfa5ec4b741..f3128689e6e 100644\n--- a/.github/workflows/codeql.yml\n+++ b/.github/workflows/codeql.yml\n@@ -19,6 +19,7 @@ on:\n     branches: [\"master\"]\n   schedule:\n     - cron: \"0 0 * * 1\"\n+  workflow_dispatch:\n \n permissions:\n   contents: read\ndiff --git a/.github/workflows/legacy.yml b/.github/workflows/legacy.yml\nindex d64895c707b..ffd5fb2da34 100644\n--- a/.github/workflows/legacy.yml\n+++ b/.github/workflows/legacy.yml\n@@ -13,7 +13,8 @@ on:\n   pull_request:\n     paths-ignore:\n       - '*.md'\n-\n+  workflow_dispatch:\n+  \n permissions:\n   contents: read\n \n",
+ "repo": "expressjs/express"
+}

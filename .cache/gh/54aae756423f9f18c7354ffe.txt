@@ -1,0 +1,24 @@
+diff --git a/lib/utils.js b/lib/utils.js
+index 67eacf274e8..45ef90307cd 100644
+--- a/lib/utils.js
++++ b/lib/utils.js
+@@ -64,16 +64,11 @@ exports.normalizeType = function(type){
+  * @api private
+  */
+ 
+-exports.normalizeTypes = function(types){
+-  var ret = [];
+-
+-  for (var i = 0; i < types.length; ++i) {
+-    ret.push(exports.normalizeType(types[i]));
+-  }
+-
+-  return ret;
++exports.normalizeTypes = function(types) {
++  return types.map(exports.normalizeType);
+ };
+ 
++
+ /**
+  * Parse accept params `str` returning an
+  * object with `.value`, `.quality` and `.params`.

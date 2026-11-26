@@ -1,0 +1,201 @@
+diff --git a/.github/workflows/browserstack.yml b/.github/workflows/browserstack.yml
+index efc6bdf485..337c3cd7e2 100644
+--- a/.github/workflows/browserstack.yml
++++ b/.github/workflows/browserstack.yml
+@@ -34,9 +34,11 @@ jobs:
+           - 'Edge_latest-1'
+           - 'Firefox_latest'
+           - 'Firefox_latest-1'
+-          - '__iOS_26'
+-          - '__iOS_18'
+-          - '__iOS_17'
++          - '_:iPhone 17_iOS_26'
++          - '_:iPhone 16_iOS_18'
++          - '_:iPhone 15 Pro_iOS_17'
++          - '_:iPad Air 13 2025_iOS_26'
++          - '_:iPad Air 13 2025_iOS_18'
+     steps:
+       - name: Checkout
+         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+diff --git a/src/selector/rbuggyQSA.js b/src/selector/rbuggyQSA.js
+index acd2775542..a456b73164 100644
+--- a/src/selector/rbuggyQSA.js
++++ b/src/selector/rbuggyQSA.js
+@@ -1,36 +1,17 @@
+ import { isIE } from "../var/isIE.js";
+ import { whitespace } from "../var/whitespace.js";
+-import { support } from "./support.js";
+ 
+-// Build QSA regex.
+-// Regex strategy adopted from Diego Perini.
+-export var rbuggyQSA = [];
++export var rbuggyQSA = isIE && new RegExp(
+ 
+-if ( isIE ) {
+-	rbuggyQSA.push(
++	// Support: IE 9 - 11+
++	// IE's :disabled selector does not pick up the children of disabled fieldsets
++	":enabled|:disabled|" +
+ 
+-		// Support: IE 9 - 11+
+-		// IE's :disabled selector does not pick up the children of disabled fieldsets
+-		":enabled",
+-		":disabled",
++	// Support: IE 11+
++	// IE 11 doesn't find elements on a `[name='']` query in some cases.
++	// Adding a temporary attribute to the document before the selection works
++	// around the issue.
++	"\\[" + whitespace + "*name" + whitespace + "*=" +
++	whitespace + "*(?:''|\"\")"
+ 
+-		// Support: IE 11+
+-		// IE 11 doesn't find elements on a `[name='']` query in some cases.
+-		// Adding a temporary attribute to the document before the selection works
+-		// around the issue.
+-		"\\[" + whitespace + "*name" + whitespace + "*=" +
+-			whitespace + "*(?:''|\"\")"
+-	);
+-}
+-
+-if ( !support.cssHas ) {
+-
+-	// Our regular `try-catch` mechanism fails to detect natively-unsupported
+-	// pseudo-classes inside `:has()` (such as `:has(:contains("Foo"))`)
+-	// in browsers that parse the `:has()` argument as a forgiving selector list.
+-	// https://drafts.csswg.org/selectors/#relational now requires the argument
+-	// to be parsed unforgivingly, but browsers have not yet fully adjusted.
+-	rbuggyQSA.push( ":has" );
+-}
+-
+-rbuggyQSA = rbuggyQSA.length && new RegExp( rbuggyQSA.join( "|" ) );
++);
+diff --git a/src/selector/support.js b/src/selector/support.js
+deleted file mode 100644
+index 685cf3613d..0000000000
+--- a/src/selector/support.js
++++ /dev/null
+@@ -1,20 +0,0 @@
+-import { document } from "../var/document.js";
+-import { support } from "../var/support.js";
+-
+-// Support: Chrome 105 - 111 only, Safari 15.4 - 16.3 only
+-// Make sure the `:has()` argument is parsed unforgivingly.
+-// We include `*` in the test to detect buggy implementations that are
+-// _selectively_ forgiving (specifically when the list includes at least
+-// one valid selector).
+-// Note that we treat complete lack of support for `:has()` as if it were
+-// spec-compliant support, which is fine because use of `:has()` in such
+-// environments will fail in the qSA path and fall back to jQuery traversal
+-// anyway.
+-try {
+-	document.querySelector( ":has(*,:jqfake)" );
+-	support.cssHas = false;
+-} catch ( e ) {
+-	support.cssHas = true;
+-}
+-
+-export { support };
+diff --git a/test/unit/event.js b/test/unit/event.js
+index 60ac575f72..57ddc0ae23 100644
+--- a/test/unit/event.js
++++ b/test/unit/event.js
+@@ -1438,10 +1438,17 @@ QUnit.test( "Submit event can be stopped (trac-11049)", function( assert ) {
+ 	form.remove();
+ } );
+ 
+-// Support: iOS <=7 - 18+
++// Support: iOS <=7 - 26+
+ // iOS has the window.onbeforeunload field but doesn't support the beforeunload
+ // handler making it impossible to feature-detect the support.
+-QUnit[ /(ipad|iphone|ipod)/i.test( navigator.userAgent ) ? "skip" : "test" ](
++QUnit[
++	/iphone os/i.test( navigator.userAgent ) || (
++		/\bversion\/\d+(?:\.\d+)+ safari/i.test( navigator.userAgent ) &&
++			navigator.maxTouchPoints > 1
++	) ?
++		"skip" :
++		"test"
++](
+ 	"on(beforeunload)", function( assert ) {
+ 	assert.expect( 1 );
+ 	var iframe = jQuery( jQuery.parseHTML( "<iframe src='" + baseURL + "event/onbeforeunload.html'><iframe>" ) );
+diff --git a/test/unit/support.js b/test/unit/support.js
+index 8e6fc83a7f..e96fa404cb 100644
+--- a/test/unit/support.js
++++ b/test/unit/support.js
+@@ -77,48 +77,31 @@ testIframe(
+ );
+ 
+ ( function() {
+-	var expected, browserKey,
++	var expected,
+ 		userAgent = window.navigator.userAgent,
+ 		expectedMap = {
+ 			ie_11: {
+-				cssHas: true,
+ 				reliableColDimensions: 11,
+ 				reliableTrDimensions: false
+ 			},
+ 			chrome: {
+-				cssHas: true,
+ 				reliableColDimensions: true,
+ 				reliableTrDimensions: true
+ 			},
+ 			safari: {
+-				cssHas: true,
+ 				reliableColDimensions: false,
+ 				reliableTrDimensions: true
+ 			},
+ 			firefox: {
+-				cssHas: true,
+ 				reliableColDimensions: false,
+ 				reliableTrDimensions: false
+ 			},
+-			ios_16_3: {
+-				cssHas: false,
+-				reliableColDimensions: false,
+-				reliableTrDimensions: true
+-			},
+ 			ios: {
+-				cssHas: true,
+ 				reliableColDimensions: false,
+ 				reliableTrDimensions: true
+ 			}
+ 		};
+ 
+-	// Make the selector-native build pass tests.
+-	for ( browserKey in expectedMap ) {
+-		if ( !includesModule( "selector" ) ) {
+-			delete expectedMap[ browserKey ].cssHas;
+-		}
+-	}
+-
+ 	if ( QUnit.isIE ) {
+ 		expected = expectedMap.ie_11;
+ 	} else if ( /\b(?:headless)?chrome\//i.test( userAgent ) ) {
+@@ -127,12 +110,14 @@ testIframe(
+ 		expected = expectedMap.chrome;
+ 	} else if ( /\bfirefox\//i.test( userAgent ) ) {
+ 		expected = expectedMap.firefox;
+-	} else if ( /\biphone os 16_[0123]/i.test( userAgent ) ) {
+-		expected = expectedMap.ios_16_3;
+-	} else if ( /\b(?:iphone|ipad);.*(?:iphone)? os \d+_/i.test( userAgent ) ) {
++	} else if ( /\biphone os \d+_/i.test( userAgent ) ) {
+ 		expected = expectedMap.ios;
+ 	} else if ( /\bversion\/\d+(?:\.\d+)+ safari/i.test( userAgent ) ) {
+-		expected = expectedMap.safari;
++		if ( navigator.maxTouchPoints > 1 ) {
++			expected = expectedMap.ios;
++		} else {
++			expected = expectedMap.safari;
++		}
+ 	}
+ 
+ 	QUnit.test( "Verify that support tests resolve as expected per browser", function( assert ) {
+
+diff --git a/src/ajax.js b/src/ajax.js
+--- a/src/ajax.js
++++ b/src/ajax.js
+@@ -10,3 +10,3 @@
+-	timeout: 0,
++	timeout: 30000,

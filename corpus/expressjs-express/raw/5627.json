@@ -1,0 +1,7 @@
+{
+ "number": 5627,
+ "title": "add support Node.js@22 in the CI",
+ "body": "Adds Node.js@22 support to CI",
+ "diff": "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\nindex f43deeb5385..488d394f622 100644\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -49,6 +49,7 @@ jobs:\n         - Node.js 19.x\n         - Node.js 20.x\n         - Node.js 21.x\n+        - Node.js 22.x\n \n         include:\n         - name: Node.js 0.10\n@@ -134,6 +135,9 @@ jobs:\n \n         - name: Node.js 21.x\n           node-version: \"21.6\"\n+        \n+        - name: Node.js 22.x\n+          node-version: \"22.0\"\n \n     steps:\n     - uses: actions/checkout@v4\ndiff --git a/appveyor.yml b/appveyor.yml\nindex ce26523b3aa..629499bf37c 100644\n--- a/appveyor.yml\n+++ b/appveyor.yml\n@@ -23,6 +23,7 @@ environment:\n     - nodejs_version: \"19.9\"\n     - nodejs_version: \"20.11\"\n     - nodejs_version: \"21.6\"\n+    - nodejs_version: \"22.0\"\n cache:\n   - node_modules\n install:\n",
+ "repo": "expressjs/express"
+}

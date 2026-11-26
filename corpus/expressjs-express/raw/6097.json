@@ -1,0 +1,7 @@
+{
+ "number": 6097,
+ "title": "refactor: simplify `normalizeTypes` function",
+ "body": "- Replaced the manual for loop with Array.map for better readability and conciseness.\r\n- The new implementation directly maps each element in the input array to the normalized output, improving code clarity.\r\n- This change maintains the same functionality while leveraging built-in array methods for cleaner code.\r\n\r\nRelated: https://github.com/expressjs/express/pull/6093",
+ "diff": "diff --git a/lib/utils.js b/lib/utils.js\nindex 67eacf274e8..45ef90307cd 100644\n--- a/lib/utils.js\n+++ b/lib/utils.js\n@@ -64,16 +64,11 @@ exports.normalizeType = function(type){\n  * @api private\n  */\n \n-exports.normalizeTypes = function(types){\n-  var ret = [];\n-\n-  for (var i = 0; i < types.length; ++i) {\n-    ret.push(exports.normalizeType(types[i]));\n-  }\n-\n-  return ret;\n+exports.normalizeTypes = function(types) {\n+  return types.map(exports.normalizeType);\n };\n \n+\n /**\n  * Parse accept params `str` returning an\n  * object with `.value`, `.quality` and `.params`.\n",
+ "repo": "expressjs/express"
+}

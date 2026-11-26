@@ -1,0 +1,7 @@
+{
+ "number": 6520,
+ "title": "chore: use node protocol for querystring",
+ "body": " We already using for other modules like `node:http`, `node:path` and `node:fs`",
+ "diff": "diff --git a/lib/utils.js b/lib/utils.js\nindex a466ec89f06..4f21e7ef1e3 100644\n--- a/lib/utils.js\n+++ b/lib/utils.js\n@@ -18,9 +18,10 @@ var etag = require('etag');\n var mime = require('mime-types')\n var proxyaddr = require('proxy-addr');\n var qs = require('qs');\n-var querystring = require('querystring');\n+var querystring = require('node:querystring');\n const { Buffer } = require('node:buffer');\n \n+\n /**\n  * A list of lowercased HTTP methods that are supported by Node.js.\n  * @api private\n",
+ "repo": "expressjs/express"
+}

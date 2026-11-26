@@ -1,0 +1,7 @@
+{
+ "number": 4868,
+ "title": "fix: continue is unnecessary as the last statement in a loop",
+ "body": "",
+ "diff": "diff --git a/lib/router/index.js b/lib/router/index.js\nindex 467d30458c2..791a600f86a 100644\n--- a/lib/router/index.js\n+++ b/lib/router/index.js\n@@ -251,7 +251,6 @@ proto.handle = function handle(req, res, out) {\n       // don't even bother matching route\n       if (!has_method && method !== 'HEAD') {\n         match = false;\n-        continue;\n       }\n     }\n \n",
+ "repo": "expressjs/express"
+}

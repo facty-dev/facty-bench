@@ -1,0 +1,6 @@
+{
+ "number": 5688,
+ "title": "Tests: Use releases.jquery.com as external host for AJAX testing",
+ "body": "### Summary ###\r\n<!--\r\nDescribe what this PR does. All but trivial changes (e.g. typos)\r\nshould start with an issue. Mention the issue number here.\r\n-->\r\n\r\nPreviously, we used example.com. However, that one is rate-limited, causing us frequent unit test failures.\r\n\r\n### Checklist ###\r\n<!--\r\nMark an `[x]` for completed items, if you're not sure leave them unchecked and we can assist.\r\n-->\r\n\r\n* ~~New tests have been added to show the fix or feature works~~\r\n* ~~If needed, a docs issue/PR was created at https://github.com/jquery/api.jquery.com~~\r\n\r\n<!--\r\nThanks! Bots and humans will be around shortly to check it out.\r\n-->\r\n",
+ "diff": "diff --git a/test/data/testinit.js b/test/data/testinit.js\nindex 80c1911e45..5b70e300db 100644\n--- a/test/data/testinit.js\n+++ b/test/data/testinit.js\n@@ -19,7 +19,7 @@ var parentUrl = window.location.protocol + \"//\" + window.location.host,\n \t];\n \n // see RFC 2606\n-this.externalHost = \"example.com\";\n+this.externalHost = \"releases.jquery.com\";\n this.hasPHP = true;\n this.isLocal = window.location.protocol === \"file:\";\n \n"
+}

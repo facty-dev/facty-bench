@@ -1,0 +1,111 @@
+diff --git a/.github/workflows/browserstack-dispatch.yml b/.github/workflows/browserstack-dispatch.yml
+index bb0402bf00..2695e4011f 100644
+--- a/.github/workflows/browserstack-dispatch.yml
++++ b/.github/workflows/browserstack-dispatch.yml
+@@ -45,7 +45,7 @@ jobs:
+     steps:
+       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+ 
+-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
++      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+         with:
+           node-version: 20
+ 
+diff --git a/.github/workflows/browserstack.yml b/.github/workflows/browserstack.yml
+index d553a324a3..da656320c7 100644
+--- a/.github/workflows/browserstack.yml
++++ b/.github/workflows/browserstack.yml
+@@ -45,7 +45,7 @@ jobs:
+         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
++        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+         with:
+           node-version: ${{ env.NODE_VERSION }}
+           cache: npm
+diff --git a/.github/workflows/codeql-analysis.yml b/.github/workflows/codeql-analysis.yml
+index e0b3b0f4b0..d1b6f612ba 100644
+--- a/.github/workflows/codeql-analysis.yml
++++ b/.github/workflows/codeql-analysis.yml
+@@ -33,7 +33,7 @@ jobs:
+ 
+       # Initializes the CodeQL tools for scanning.
+       - name: Initialize CodeQL
+-        uses: github/codeql-action/init@3c3833e0f8c1c83d449a7478aa59c036a9165498 # v3.29.11
++        uses: github/codeql-action/init@3599b3baa15b485a2e49ef411a7a4bb2452e7f93 # v3.30.5
+         # Override language selection by uncommenting this and choosing your languages
+         # with:
+         #   languages: go, javascript, csharp, python, cpp, java
+@@ -41,7 +41,7 @@ jobs:
+       # Autobuild attempts to build any compiled languages  (C/C++, C#, or Java).
+       # If this step fails, then you should remove it and run the build manually (see below)
+       - name: Autobuild
+-        uses: github/codeql-action/autobuild@3c3833e0f8c1c83d449a7478aa59c036a9165498 # v3.29.11
++        uses: github/codeql-action/autobuild@3599b3baa15b485a2e49ef411a7a4bb2452e7f93 # v3.30.5
+ 
+       # ℹ️ Command-line programs to run using the OS shell.
+       # 📚 https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idstepsrun
+@@ -55,4 +55,4 @@ jobs:
+       #   make release
+ 
+       - name: Perform CodeQL Analysis
+-        uses: github/codeql-action/analyze@3c3833e0f8c1c83d449a7478aa59c036a9165498 # v3.29.11
++        uses: github/codeql-action/analyze@3599b3baa15b485a2e49ef411a7a4bb2452e7f93 # v3.30.5
+diff --git a/.github/workflows/filestash.yml b/.github/workflows/filestash.yml
+index 776fcd5a63..bf1fe3df7f 100644
+--- a/.github/workflows/filestash.yml
++++ b/.github/workflows/filestash.yml
+@@ -22,7 +22,7 @@ jobs:
+         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
++        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+         with:
+           node-version: ${{ env.NODE_VERSION }}
+           cache: npm
+diff --git a/.github/workflows/node.js.yml b/.github/workflows/node.js.yml
+index 9e9bce8c76..e3403b03a0 100644
+--- a/.github/workflows/node.js.yml
++++ b/.github/workflows/node.js.yml
+@@ -48,7 +48,7 @@ jobs:
+         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+ 
+       - name: Use Node.js ${{ matrix.NODE_VERSION }}
+-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
++        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+         with:
+           node-version: ${{ matrix.NODE_VERSION }}
+           cache: npm
+@@ -97,7 +97,7 @@ jobs:
+         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
++        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+         with:
+           node-version: ${{ env.NODE_VERSION }}
+           cache: npm
+@@ -119,7 +119,7 @@ jobs:
+         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
++        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+         with:
+           node-version: ${{ env.NODE_VERSION }}
+           cache: npm
+diff --git a/.github/workflows/verify-release.yml b/.github/workflows/verify-release.yml
+index 22fc7ad89c..0c58f69cc0 100644
+--- a/.github/workflows/verify-release.yml
++++ b/.github/workflows/verify-release.yml
+@@ -25,7 +25,7 @@ jobs:
+         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+-        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
++        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+         with:
+           node-version: ${{ env.NODE_VERSION }}
+ 

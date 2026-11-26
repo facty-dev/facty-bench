@@ -1,0 +1,58 @@
+diff --git a/History.md b/History.md
+index 9f3f876512d..fbe01269074 100644
+--- a/History.md
++++ b/History.md
+@@ -1,3 +1,8 @@
++unreleased
++==========
++
++  * Support proper 205 responses using `res.send`
++
+ 4.17.3 / 2022-02-16
+ ===================
+ 
+diff --git a/lib/response.js b/lib/response.js
+index ba02008522d..4c9fbfc2435 100644
+--- a/lib/response.js
++++ b/lib/response.js
+@@ -213,6 +213,13 @@ res.send = function send(body) {
+     chunk = '';
+   }
+ 
++  // alter headers for 205
++  if (this.statusCode === 205) {
++    this.set('Content-Length', '0')
++    this.removeHeader('Transfer-Encoding')
++    chunk = ''
++  }
++
+   if (req.method === 'HEAD') {
+     // skip body for HEAD
+     this.end();
+diff --git a/test/res.send.js b/test/res.send.js
+index 8f849f8069b..ea7cd4b998b 100644
+--- a/test/res.send.js
++++ b/test/res.send.js
+@@ -283,6 +283,22 @@ describe('res', function(){
+     })
+   })
+ 
++  describe('when .statusCode is 205', function () {
++    it('should strip Transfer-Encoding field and body, set Content-Length', function (done) {
++      var app = express()
++
++      app.use(function (req, res) {
++        res.status(205).set('Transfer-Encoding', 'chunked').send('foo')
++      })
++
++      request(app)
++        .get('/')
++        .expect(utils.shouldNotHaveHeader('Transfer-Encoding'))
++        .expect('Content-Length', '0')
++        .expect(205, '', done)
++    })
++  })
++
+   describe('when .statusCode is 304', function(){
+     it('should strip Content-* fields, Transfer-Encoding field, and body', function(done){
+       var app = express();

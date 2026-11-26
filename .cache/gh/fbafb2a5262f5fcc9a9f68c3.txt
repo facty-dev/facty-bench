@@ -1,0 +1,143 @@
+diff --git a/.github/workflows/browserstack.yml b/.github/workflows/browserstack.yml
+index a328f60e17..fc090b3c74 100644
+--- a/.github/workflows/browserstack.yml
++++ b/.github/workflows/browserstack.yml
+@@ -44,28 +44,31 @@ jobs:
+           - 'Firefox_78'
+           - 'Firefox_60'
+           - 'Firefox_48'
+-          - '__iOS_26'
+-          - '__iOS_18'
+-          - '__iOS_17'
+-          - '__iOS_16'
+-          - '__iOS_15'
+-          - '__iOS_14'
+-          - '__iOS_13'
+-          - '__iOS_12'
+-          - '__iOS_11'
+ 
+-          # iOS 10 is a tier 4 device as of January 2025 and its availability
+-          # is poor, leading to frequent test timeouts. Skip testing on it.
++          - '_:iPhone 17_iOS_26'
++          - '_:iPhone 16_iOS_18'
++          - '_:iPhone 15 Pro_iOS_17'
++          - '_:iPhone 14_iOS_16'
++          - '_:iPhone 13_iOS_15'
++          - '_:iPhone 12_iOS_14'
++          - '_:iPhone 11_iOS_13'
++          # iOS 12 & older is not officially supported by BrowserStack as
++          # it mostly runs on emulators instead of real devices. We include
++          # those versions as long as they still work.
++          - '_:iPhone XS_iOS_12'
++          - '_:iPhone X_iOS_11'
++          # iOS 10 real device is in tier 4 as of January 2025 and its
++          # availability is poor, leading to frequent test timeouts. Emulators
++          # don't work either. Skip testing on this version.
+           # See https://www.browserstack.com/device-tiers
+-          # - '__iOS_10'
+-
+-          # Versions below are not officially supported by BrowserStack as
+-          # they use emulators instead of real devices. We include them as
+-          # long as they still work.
+-          - '__iOS_9'
+-          - '__iOS_8'
++          # - '_:iPhone 7_iOS_10'
++          - '_:iPhone 6S_iOS_9'
++          - '_:iPhone 6_iOS_8'
+           # iOS 7 emulators no longer work properly
+-          # - '__iOS_7'
++          # - '_:iPhone 5S_iOS_7'
++
++          - '_:iPad Air 13 2025_iOS_26'
++          - '_:iPad Air 13 2025_iOS_18'
+     steps:
+       - name: Checkout
+         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+diff --git a/test/unit/event.js b/test/unit/event.js
+index 8314804f90..8ce51d8239 100644
+--- a/test/unit/event.js
++++ b/test/unit/event.js
+@@ -1438,10 +1438,17 @@ QUnit.test( "Submit event can be stopped (trac-11049)", function( assert ) {
+ 	form.remove();
+ } );
+ 
+-// Support: iOS 7 - 9
++// Support: iOS 7 - 26+
+ // iOS has the window.onbeforeunload field but doesn't support the beforeunload
+ // handler making it impossible to feature-detect the support.
+-QUnit[ /(ipad|iphone|ipod)/i.test( navigator.userAgent ) ? "skip" : "test" ](
++QUnit[
++	/iphone os/i.test( navigator.userAgent ) || (
++		/\bversion\/\d+(?:\.\d+)+ safari/i.test( navigator.userAgent ) &&
++		navigator.maxTouchPoints > 1
++	) ?
++		"skip" :
++		"test"
++](
+ 	"on(beforeunload)", function( assert ) {
+ 	assert.expect( 1 );
+ 	var iframe = jQuery( jQuery.parseHTML( "<iframe src='" + baseURL + "event/onbeforeunload.html'><iframe>" ) );
+diff --git a/test/unit/manipulation.js b/test/unit/manipulation.js
+index b933c82df6..cda43bc8de 100644
+--- a/test/unit/manipulation.js
++++ b/test/unit/manipulation.js
+@@ -3152,7 +3152,7 @@ QUnit.test( "Sanitized HTML doesn't get unsanitized", function( assert ) {
+ 
+ 	var container,
+ 		counter = 0,
+-		oldIos = /iphone os (?:8|9|10|11|12)_/i.test( navigator.userAgent ),
++		oldIos = /iphone os (?:7|8|9|10|11|12)_/i.test( navigator.userAgent ),
+ 		assertCount = oldIos ? 12 : 13,
+ 		done = assert.async( assertCount );
+ 
+@@ -3197,7 +3197,7 @@ QUnit.test( "Sanitized HTML doesn't get unsanitized", function( assert ) {
+ 
+ 	test( "<option><style></option></select><img src=url404 onerror=xss(11)></style>" );
+ 
+-	// Support: iOS 8 - 12 only.
++	// Support: iOS 8 - 12 only
+ 	// Old iOS parses `<noembed>` tags differently, executing this code. This is no
+ 	// different to native behavior on that OS, though, so just accept it.
+ 	if ( !oldIos ) {
+diff --git a/test/unit/offset.js b/test/unit/offset.js
+index be8a267ca4..21722d9754 100644
+--- a/test/unit/offset.js
++++ b/test/unit/offset.js
+@@ -818,11 +818,13 @@ QUnit.test( "iframe scrollTop/Left (see gh-1945)", function( assert ) {
+ 
+ 	var ifDoc = jQuery( "#iframe" )[ 0 ].contentDocument;
+ 
++	// Support: iOS 7 - 12 only
+ 	// Mobile Safari resize the iframe by its content meaning it's not possible to scroll
+ 	// the iframe but only its parent element.
++	// Support: Android 4.0 only
+ 	// It seems (not confirmed) in android 4.0 it's not possible to scroll iframes from the code.
+ 	if (
+-		/iphone os|ipad/i.test( navigator.userAgent ) ||
++		/iphone os (?:7|8|9|10|11|12)_/i.test( navigator.userAgent ) ||
+ 		/android 4\.0/i.test( navigator.userAgent )
+ 	) {
+ 		assert.equal( true, true, "Can't scroll iframes in this environment" );
+diff --git a/test/unit/support.js b/test/unit/support.js
+index f1fa9fef2d..a7cb185c11 100644
+--- a/test/unit/support.js
++++ b/test/unit/support.js
+@@ -541,12 +541,16 @@ testIframe(
+ 		expected = expectedMap.ios_11_15_3;
+ 	} else if ( /\biphone os (?:15_|16_[0123])/i.test( userAgent ) ) {
+ 		expected = expectedMap.ios_15_4_16_3;
+-	} else if ( /\b(?:iphone|ipad);.*(?:iphone)? os \d+_/i.test( userAgent ) ) {
++	} else if ( /\biphone os \d+_/i.test( userAgent ) ) {
+ 		expected = expectedMap.ios;
+ 	} else if ( /\bversion\/(?:15|16\.[0123])(?:\.\d+)* safari/i.test( userAgent ) ) {
+ 		expected = expectedMap.safari_16_3;
+ 	} else if ( /\bversion\/\d+(?:\.\d+)+ safari/i.test( userAgent ) ) {
+-		expected = expectedMap.safari;
++		if ( navigator.maxTouchPoints && navigator.maxTouchPoints > 1 ) {
++			expected = expectedMap.ios;
++		} else {
++			expected = expectedMap.safari;
++		}
+ 	}
+ 
+ 	QUnit.test( "Verify that support tests resolve as expected per browser", function( assert ) {

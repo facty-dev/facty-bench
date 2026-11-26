@@ -1,0 +1,6 @@
+{
+ "number": 5305,
+ "title": "Build: replace CRLF with LF during minify",
+ "body": "### Summary ###\r\n<!--\r\nDescribe what this PR does. All but trivial changes (e.g. typos)\r\nshould start with an issue. Mention the issue number here.\r\n-->\r\n\r\nSWC is not respecting the git setting and does not have an option to force LF. This fixes the build on Windows.\r\n\r\n### Checklist ###\r\n<!--\r\nMark an `[x]` for completed items, if you're not sure leave them unchecked and we can assist.\r\n-->\r\n\r\n* [x] New tests have been added to show the fix or feature works\r\n* [x] If needed, a docs issue/PR was created at https://github.com/jquery/api.jquery.com\r\n\r\n<!--\r\nThanks! Bots and humans will be around shortly to check it out.\r\n-->\r\n",
+ "diff": "diff --git a/build/tasks/minify.js b/build/tasks/minify.js\nindex 1a6ddbd4aa..6d3c6c568b 100644\n--- a/build/tasks/minify.js\n+++ b/build/tasks/minify.js\n@@ -34,7 +34,8 @@ module.exports = ( grunt ) => {\n \t\t\t\t\t}\n \t\t\t\t);\n \n-\t\t\t\tgrunt.file.write( dest, code );\n+\t\t\t\t// Can't seem to get SWC to not use CRLF on Windows, so replace them with LF.\n+\t\t\t\tgrunt.file.write( dest, code.replace( /\\r\\n/g, \"\\n\" ) );\n \n \t\t\t\tif ( sourceMapFilename ) {\n \n"
+}

@@ -1,0 +1,163 @@
+diff --git a/src/ajax/script.js b/src/ajax/script.js
+index fee8a66e0d..aa8ddb4c53 100644
+--- a/src/ajax/script.js
++++ b/src/ajax/script.js
+@@ -6,20 +6,28 @@ import "../ajax.js";
+ function canUseScriptTag( s ) {
+ 
+ 	// A script tag can only be used for async, cross domain or forced-by-attrs requests.
++	// Requests with headers cannot use a script tag. However, when both `scriptAttrs` &
++	// `headers` options are specified, both are impossible to satisfy together; we
++	// prefer `scriptAttrs` then.
+ 	// Sync requests remain handled differently to preserve strict script ordering.
+-	return s.crossDomain || s.scriptAttrs ||
++	return s.scriptAttrs || (
++		!s.headers &&
++		(
++			s.crossDomain ||
+ 
+-		// When dealing with JSONP (`s.dataTypes` include "json" then)
+-		// don't use a script tag so that error responses still may have
+-		// `responseJSON` set. Continue using a script tag for JSONP requests that:
+-		//   * are cross-domain as AJAX requests won't work without a CORS setup
+-		//   * have `scriptAttrs` set as that's a script-only functionality
+-		// Note that this means JSONP requests violate strict CSP script-src settings.
+-		// A proper solution is to migrate from using JSONP to a CORS setup.
+-		( s.async && jQuery.inArray( "json", s.dataTypes ) < 0 );
++			// When dealing with JSONP (`s.dataTypes` include "json" then)
++			// don't use a script tag so that error responses still may have
++			// `responseJSON` set. Continue using a script tag for JSONP requests that:
++			//   * are cross-domain as AJAX requests won't work without a CORS setup
++			//   * have `scriptAttrs` set as that's a script-only functionality
++			// Note that this means JSONP requests violate strict CSP script-src settings.
++			// A proper solution is to migrate from using JSONP to a CORS setup.
++			( s.async && jQuery.inArray( "json", s.dataTypes ) < 0 )
++		)
++	);
+ }
+ 
+-// Install script dataType. Don't specify `content.script` so that an explicit
++// Install script dataType. Don't specify `contents.script` so that an explicit
+ // `dataType: "script"` is required (see gh-2432, gh-4822)
+ jQuery.ajaxSetup( {
+ 	accepts: {
+diff --git a/test/unit/ajax.js b/test/unit/ajax.js
+index 18e36489da..551405a7aa 100644
+--- a/test/unit/ajax.js
++++ b/test/unit/ajax.js
+@@ -71,35 +71,91 @@ QUnit.module( "ajax", {
+ 		};
+ 	} );
+ 
+-	ajaxTest( "jQuery.ajax() - custom attributes for script tag", 5,
+-		function( assert ) {
+-			return {
+-				create: function( options ) {
+-					var xhr;
+-					options.method = "POST";
+-					options.dataType = "script";
+-					options.scriptAttrs = { id: "jquery-ajax-test", async: "async" };
+-					xhr = jQuery.ajax( url( "mock.php?action=script" ), options );
+-					assert.equal( jQuery( "#jquery-ajax-test" ).attr( "async" ), "async", "attr value" );
+-					return xhr;
+-				},
+-				beforeSend: function( _jqXhr, settings ) {
+-					assert.strictEqual( settings.type, "GET", "Type changed to GET" );
+-				},
+-				success: function() {
+-					assert.ok( true, "success" );
+-				},
+-				complete: function() {
+-					assert.ok( true, "complete" );
+-				}
+-			};
+-		}
+-	);
++	jQuery.each( [ " - Same Domain", " - Cross Domain" ], function( crossDomain, label ) {
++		ajaxTest( "jQuery.ajax() - custom attributes for script tag" + label, 5,
++			function( assert ) {
++				return {
++					create: function( options ) {
++						var xhr;
++						options.crossDomain = crossDomain;
++						options.method = "POST";
++						options.dataType = "script";
++						options.scriptAttrs = { id: "jquery-ajax-test", async: "async" };
++						xhr = jQuery.ajax( url( "mock.php?action=script" ), options );
++						assert.equal( jQuery( "#jquery-ajax-test" ).attr( "async" ), "async", "attr value" );
++						return xhr;
++					},
++					beforeSend: function( _jqXhr, settings ) {
++						assert.strictEqual( settings.type, "GET", "Type changed to GET" );
++					},
++					success: function() {
++						assert.ok( true, "success" );
++					},
++					complete: function() {
++						assert.ok( true, "complete" );
++					}
++				};
++			}
++		);
++
++		ajaxTest( "jQuery.ajax() - headers for script transport" + label, 3,
++			function( assert ) {
++				return {
++					create: function( options ) {
++						Globals.register( "corsCallback" );
++						window.corsCallback = function( response ) {
++							assert.strictEqual( response.headers[ "x-custom-test-header" ],
++								"test value", "Custom header sent" );
++						};
++						options.crossDomain = crossDomain;
++						options.dataType = "script";
++						options.headers = { "x-custom-test-header": "test value" };
++						return jQuery.ajax( url( "mock.php?action=script&callback=corsCallback" ), options );
++					},
++					success: function() {
++						assert.ok( true, "success" );
++					},
++					complete: function() {
++						assert.ok( true, "complete" );
++					}
++				};
++			}
++		);
++
++		ajaxTest( "jQuery.ajax() - scriptAttrs winning over headers" + label, 4,
++			function( assert ) {
++				return {
++					create: function( options ) {
++						var xhr;
++						Globals.register( "corsCallback" );
++						window.corsCallback = function( response ) {
++							assert.ok( !response.headers[ "x-custom-test-header" ],
++								"headers losing with scriptAttrs" );
++						};
++						options.crossDomain = crossDomain;
++						options.dataType = "script";
++						options.scriptAttrs = { id: "jquery-ajax-test", async: "async" };
++						options.headers = { "x-custom-test-header": "test value" };
++						xhr = jQuery.ajax( url( "mock.php?action=script&callback=corsCallback" ), options );
++						assert.equal( jQuery( "#jquery-ajax-test" ).attr( "async" ), "async", "attr value" );
++						return xhr;
++					},
++					success: function() {
++						assert.ok( true, "success" );
++					},
++					complete: function() {
++						assert.ok( true, "complete" );
++					}
++				};
++			}
++		);
++	} );
+ 
+ 	ajaxTest( "jQuery.ajax() - execute JS when dataType option is provided", 3,
+ 		function( assert ) {
+ 			return {
+ 				create: function( options ) {
++					Globals.register( "corsCallback" );
+ 					options.crossDomain = true;
+ 					options.dataType = "script";
+ 					return jQuery.ajax( url( "mock.php?action=script&header=ecma" ), options );

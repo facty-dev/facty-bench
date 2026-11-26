@@ -1,0 +1,7 @@
+{
+ "number": 7265,
+ "title": "fix: replace deprecated trimRight() with trimEnd()",
+ "body": "## Description\r\nThe `host` getter in `lib/request.js:427` uses the deprecated `trimRight()` method, which is an Annex B legacy alias for `trimEnd()`.\r\n\r\n## Why This Matters\r\n- `trimRight()` is deprecated and may emit warnings in future Node.js/V8 versions\r\n- `trimEnd()` is the ES2019 standard equivalent with identical behavior\r\n- This aligns with Express's modernization efforts\r\n\r\n## Changes\r\n- Replaced `.trimRight()` with `.trimEnd()` in the host getter\r\n\r\n## Testing\r\n- Existing tests pass (run `npm test`)\r\n- No new tests needed (this is a 1:1 method replacement with identical behavior)\r\n\r\nCloses #XXXX (only if linking to an existing issue)",
+ "diff": "diff --git a/lib/request.js b/lib/request.js\nindex e7a451df6d9..68243f52b6d 100644\n--- a/lib/request.js\n+++ b/lib/request.js\n@@ -424,7 +424,7 @@ defineGetter(req, 'host', function host(){\n   } else if (val.indexOf(',') !== -1) {\n     // Note: X-Forwarded-Host is normally only ever a\n     //       single value, but this is to be safe.\n-    val = val.substring(0, val.indexOf(',')).trimRight()\n+    val = val.substring(0, val.indexOf(',')).trimEnd()\n   }\n \n   return val || undefined;\n",
+ "repo": "expressjs/express"
+}

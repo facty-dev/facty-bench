@@ -1,0 +1,473 @@
+diff --git a/src/ajax.js b/src/ajax.js
+index 5a82ea1e1f..4e550c79a7 100644
+--- a/src/ajax.js
++++ b/src/ajax.js
+@@ -59,14 +59,14 @@ function addToPrefiltersOrTransports( structure ) {
+ 			dataTypeExpression = "*";
+ 		}
+ 
+-		var dataType,
+-			i = 0,
++		var dataType, i,
+ 			dataTypes = dataTypeExpression.toLowerCase().match( rnothtmlwhite ) || [];
+ 
+ 		if ( typeof func === "function" ) {
+ 
+ 			// For each dataType in the dataTypeExpression
+-			while ( ( dataType = dataTypes[ i++ ] ) ) {
++			for ( i = 0; i < dataTypes.length; i++ ) {
++				dataType = dataTypes[ i ];
+ 
+ 				// Prepend if requested
+ 				if ( dataType[ 0 ] === "+" ) {
+@@ -139,7 +139,7 @@ function ajaxHandleResponses( s, jqXHR, responses ) {
+ 		dataTypes = s.dataTypes;
+ 
+ 	// Remove auto dataType and get content-type in the process
+-	while ( dataTypes[ 0 ] === "*" ) {
++	while ( dataTypes.length && dataTypes[ 0 ] === "*" ) {
+ 		dataTypes.shift();
+ 		if ( ct === undefined ) {
+ 			ct = s.mimeType || jqXHR.getResponseHeader( "Content-Type" );
+diff --git a/src/attributes/attr.js b/src/attributes/attr.js
+index 118895916e..fd750c292d 100644
+--- a/src/attributes/attr.js
++++ b/src/attributes/attr.js
+@@ -72,16 +72,15 @@ jQuery.extend( {
+ 	attrHooks: {},
+ 
+ 	removeAttr: function( elem, value ) {
+-		var name,
+-			i = 0,
++		var i,
+ 
+ 			// Attribute names can contain non-HTML whitespace characters
+ 			// https://html.spec.whatwg.org/multipage/syntax.html#attributes-2
+ 			attrNames = value && value.match( rnothtmlwhite );
+ 
+ 		if ( attrNames && elem.nodeType === 1 ) {
+-			while ( ( name = attrNames[ i++ ] ) ) {
+-				elem.removeAttribute( name );
++			for ( i = 0; i < attrNames.length; i++ ) {
++				elem.removeAttribute( attrNames[ i ] );
+ 			}
+ 		}
+ 	}
+diff --git a/src/attributes/classes.js b/src/attributes/classes.js
+index fa2b7d9cd1..065a52c5ec 100644
+--- a/src/attributes/classes.js
++++ b/src/attributes/classes.js
+@@ -20,7 +20,7 @@ function classesToArray( value ) {
+ 
+ jQuery.fn.extend( {
+ 	addClass: function( value ) {
+-		var classNames, cur, curValue, className, i, finalValue;
++		var classNames, cur, curValue, i, finalValue;
+ 
+ 		if ( typeof value === "function" ) {
+ 			return this.each( function( j ) {
+@@ -37,9 +37,8 @@ jQuery.fn.extend( {
+ 
+ 				if ( cur ) {
+ 					for ( i = 0; i < classNames.length; i++ ) {
+-						className = classNames[ i ];
+-						if ( cur.indexOf( " " + className + " " ) < 0 ) {
+-							cur += className + " ";
++						if ( cur.indexOf( " " + classNames[ i ] + " " ) < 0 ) {
++							cur += classNames[ i ] + " ";
+ 						}
+ 					}
+ 
+@@ -56,7 +55,7 @@ jQuery.fn.extend( {
+ 	},
+ 
+ 	removeClass: function( value ) {
+-		var classNames, cur, curValue, className, i, finalValue;
++		var classNames, cur, curValue, i, finalValue;
+ 
+ 		if ( typeof value === "function" ) {
+ 			return this.each( function( j ) {
+@@ -79,11 +78,10 @@ jQuery.fn.extend( {
+ 
+ 				if ( cur ) {
+ 					for ( i = 0; i < classNames.length; i++ ) {
+-						className = classNames[ i ];
+ 
+ 						// Remove *all* instances
+-						while ( cur.indexOf( " " + className + " " ) > -1 ) {
+-							cur = cur.replace( " " + className + " ", " " );
++						while ( cur.indexOf( " " + classNames[ i ] + " " ) > -1 ) {
++							cur = cur.replace( " " + classNames[ i ] + " ", " " );
+ 						}
+ 					}
+ 
+@@ -100,7 +98,7 @@ jQuery.fn.extend( {
+ 	},
+ 
+ 	toggleClass: function( value, stateVal ) {
+-		var classNames, className, i, self;
++		var classNames, i, self;
+ 
+ 		if ( typeof value === "function" ) {
+ 			return this.each( function( i ) {
+@@ -124,13 +122,12 @@ jQuery.fn.extend( {
+ 				self = jQuery( this );
+ 
+ 				for ( i = 0; i < classNames.length; i++ ) {
+-					className = classNames[ i ];
+ 
+ 					// Check each className given, space separated list
+-					if ( self.hasClass( className ) ) {
+-						self.removeClass( className );
++					if ( self.hasClass( classNames[ i ] ) ) {
++						self.removeClass( classNames[ i ] );
+ 					} else {
+-						self.addClass( className );
++						self.addClass( classNames[ i ] );
+ 					}
+ 				}
+ 			} );
+@@ -140,13 +137,13 @@ jQuery.fn.extend( {
+ 	},
+ 
+ 	hasClass: function( selector ) {
+-		var className, elem,
+-			i = 0;
++		var className, i;
+ 
+ 		className = " " + selector + " ";
+-		while ( ( elem = this[ i++ ] ) ) {
+-			if ( elem.nodeType === 1 &&
+-				( " " + stripAndCollapse( getClass( elem ) ) + " " ).indexOf( className ) > -1 ) {
++		for ( i = 0; i < this.length; i++ ) {
++			if ( this[ i ].nodeType === 1 &&
++				( " " + stripAndCollapse( getClass( this[ i ] ) ) + " " )
++					.indexOf( className ) > -1 ) {
+ 				return true;
+ 			}
+ 		}
+diff --git a/src/core.js b/src/core.js
+index c794555071..bc5881ca63 100644
+--- a/src/core.js
++++ b/src/core.js
+@@ -258,15 +258,15 @@ jQuery.extend( {
+ 
+ 	// Retrieve the text value of an array of DOM nodes
+ 	text: function( elem ) {
+-		var node,
++		var i, node,
+ 			ret = "",
+-			i = 0,
+ 			nodeType = elem.nodeType;
+ 
+ 		if ( !nodeType ) {
+ 
+ 			// If no nodeType, this is expected to be an array
+-			while ( ( node = elem[ i++ ] ) ) {
++			for ( i = 0; i < elem.length; i++ ) {
++				node = elem[ i ];
+ 
+ 				// Do not traverse comment nodes
+ 				ret += jQuery.text( node );
+diff --git a/src/event.js b/src/event.js
+index eafc1480a1..7adb448ea2 100644
+--- a/src/event.js
++++ b/src/event.js
+@@ -275,24 +275,25 @@ jQuery.event = {
+ 
+ 	dispatch: function( nativeEvent ) {
+ 
+-		var i, j, ret, matched, handleObj, handlerQueue,
+-			args = new Array( arguments.length ),
++		var event, ret, matched, handleObj, i, j, special, handlerQueue, handlers,
++			args = new Array( arguments.length );
+ 
+-			// Make a writable jQuery.Event from the native event object
+-			event = jQuery.event.fix( nativeEvent ),
++		// Make a writable jQuery.Event from the native event object
++		event = jQuery.event.fix( nativeEvent );
+ 
+-			handlers = (
+-				dataPriv.get( this, "events" ) || Object.create( null )
+-			)[ event.type ] || [],
+-			special = jQuery.event.special[ event.type ] || {};
++		handlers = (
++			dataPriv.get( this, "events" ) || Object.create( null )
++		)[ event.type ] || [];
+ 
+-		// Use the fix-ed jQuery.Event rather than the (read-only) native event
+-		args[ 0 ] = event;
++		special = jQuery.event.special[ event.type ] || {};
+ 
+-		for ( i = 1; i < arguments.length; i++ ) {
++		for ( i = 0; i < arguments.length; i++ ) {
+ 			args[ i ] = arguments[ i ];
+ 		}
+ 
++		// Use the fix-ed jQuery.Event rather than the (read-only) native event
++		args[ 0 ] = event;
++
+ 		event.delegateTarget = this;
+ 
+ 		// Call the preDispatch hook for the mapped type, and let it bail if desired
+@@ -304,13 +305,16 @@ jQuery.event = {
+ 		handlerQueue = jQuery.event.handlers.call( this, event, handlers );
+ 
+ 		// Run delegates first; they may want to stop propagation beneath us
+-		i = 0;
+-		while ( ( matched = handlerQueue[ i++ ] ) && !event.isPropagationStopped() ) {
++		for ( i = 0; i < handlerQueue.length && !event.isPropagationStopped(); i++ ) {
++			matched = handlerQueue[ i ];
+ 			event.currentTarget = matched.elem;
+ 
+-			j = 0;
+-			while ( ( handleObj = matched.handlers[ j++ ] ) &&
+-				!event.isImmediatePropagationStopped() ) {
++			for (
++				j = 0;
++				j < matched.handlers.length && !event.isImmediatePropagationStopped();
++				j++
++			) {
++				handleObj = matched.handlers[ j ];
+ 
+ 				// If the event is namespaced, then each handler is only invoked if it is
+ 				// specially universal or its namespaces are a superset of the event's.
+diff --git a/src/event/trigger.js b/src/event/trigger.js
+index 2b1f528467..bad600321c 100644
+--- a/src/event/trigger.js
++++ b/src/event/trigger.js
+@@ -16,12 +16,12 @@ jQuery.extend( jQuery.event, {
+ 
+ 	trigger: function( event, data, elem, onlyHandlers ) {
+ 
+-		var i, cur, tmp, bubbleType, ontype, handle, special, lastElement,
+-			eventPath = [ elem || document ],
++		var i, cur, tmp, eventPath, bubbleType, ontype, handle, special, lastElement,
+ 			type = hasOwn.call( event, "type" ) ? event.type : event,
+ 			namespaces = hasOwn.call( event, "namespace" ) ? event.namespace.split( "." ) : [];
+ 
+ 		cur = lastElement = tmp = elem = elem || document;
++		eventPath = [ cur ];
+ 
+ 		// Don't do events on text and comment nodes
+ 		if ( elem.nodeType === 3 || elem.nodeType === 8 ) {
+@@ -91,10 +91,10 @@ jQuery.extend( jQuery.event, {
+ 		}
+ 
+ 		// Fire handlers on the event path
+-		i = 0;
+-		while ( ( cur = eventPath[ i++ ] ) && !event.isPropagationStopped() ) {
++		for ( i = 0; i < eventPath.length && !event.isPropagationStopped(); i++ ) {
++			cur = eventPath[ i ];
+ 			lastElement = cur;
+-			event.type = i > 1 ?
++			event.type = i ?
+ 				bubbleType :
+ 				special.bindType || type;
+ 
+diff --git a/src/manipulation.js b/src/manipulation.js
+index 41cb8eadbe..2db97a8709 100644
+--- a/src/manipulation.js
++++ b/src/manipulation.js
+@@ -59,11 +59,11 @@ function cloneCopyEvent( src, dest ) {
+ }
+ 
+ function remove( elem, selector, keepData ) {
+-	var node,
+-		nodes = selector ? jQuery.filter( selector, elem ) : elem,
+-		i = 0;
++	var node, i,
++		nodes = selector ? jQuery.filter( selector, elem ) : elem;
+ 
+-	for ( ; ( node = nodes[ i ] ) != null; i++ ) {
++	for ( i = 0; i < nodes.length; i++ ) {
++		node = nodes[ i ];
+ 		if ( !keepData && node.nodeType === 1 ) {
+ 			jQuery.cleanData( getAll( node ) );
+ 		}
+@@ -134,11 +134,11 @@ jQuery.extend( {
+ 	},
+ 
+ 	cleanData: function( elems ) {
+-		var data, elem, type,
+-			special = jQuery.event.special,
+-			i = 0;
++		var data, elem, type, i,
++			special = jQuery.event.special;
+ 
+-		for ( ; ( elem = elems[ i ] ) !== undefined; i++ ) {
++		for ( i = 0; i < elems.length; i++ ) {
++			elem = elems[ i ];
+ 			if ( acceptData( elem ) ) {
+ 				if ( ( data = elem[ dataPriv.expando ] ) ) {
+ 					if ( data.events ) {
+@@ -224,10 +224,10 @@ jQuery.fn.extend( {
+ 	},
+ 
+ 	empty: function() {
+-		var elem,
+-			i = 0;
++		var elem, i;
+ 
+-		for ( ; ( elem = this[ i ] ) != null; i++ ) {
++		for ( i = 0; i < this.length; i++ ) {
++			elem = this[ i ];
+ 			if ( elem.nodeType === 1 ) {
+ 
+ 				// Prevent memory leaks
+diff --git a/src/manipulation/buildFragment.js b/src/manipulation/buildFragment.js
+index 034ba89f4d..19ca0c42e0 100644
+--- a/src/manipulation/buildFragment.js
++++ b/src/manipulation/buildFragment.js
+@@ -12,13 +12,12 @@ import { isArrayLike } from "../core/isArrayLike.js";
+ var rhtml = /<|&#?\w+;/;
+ 
+ export function buildFragment( elems, context, scripts, selection, ignored ) {
+-	var elem, tmp, tag, wrap, attached, j,
++	var elem, tmp, tag, wrap, attached, i, j,
+ 		fragment = context.createDocumentFragment(),
+ 		nodes = [],
+-		i = 0,
+ 		l = elems.length;
+ 
+-	for ( ; i < l; i++ ) {
++	for ( i = 0; i < l; i++ ) {
+ 		elem = elems[ i ];
+ 
+ 		if ( elem || elem === 0 ) {
+@@ -61,8 +60,8 @@ export function buildFragment( elems, context, scripts, selection, ignored ) {
+ 	// Remove wrapper from fragment
+ 	fragment.textContent = "";
+ 
+-	i = 0;
+-	while ( ( elem = nodes[ i++ ] ) ) {
++	for ( i = 0; i < nodes.length; i++ ) {
++		elem = nodes[ i ];
+ 
+ 		// Skip elements already in the context collection (trac-4087)
+ 		if ( selection && jQuery.inArray( elem, selection ) > -1 ) {
+@@ -84,8 +83,8 @@ export function buildFragment( elems, context, scripts, selection, ignored ) {
+ 
+ 		// Capture executables
+ 		if ( scripts ) {
+-			j = 0;
+-			while ( ( elem = tmp[ j++ ] ) ) {
++			for ( j = 0; j < tmp.length; j++ ) {
++				elem = tmp[ j ];
+ 				if ( rscriptType.test( elem.type || "" ) ) {
+ 					scripts.push( elem );
+ 				}
+diff --git a/src/selector-native.js b/src/selector-native.js
+index 78741851b1..34f11c9142 100644
+--- a/src/selector-native.js
++++ b/src/selector-native.js
+@@ -45,12 +45,11 @@ var matchExpr = jQuery.extend( {
+ 
+ jQuery.extend( {
+ 	find: function( selector, context, results, seed ) {
+-		var elem, nid, groups, newSelector,
++		var i, elem, nid, groups, newSelector,
+ 			newContext = context && context.ownerDocument,
+ 
+ 			// nodeType defaults to 9, since context defaults to document
+-			nodeType = context ? context.nodeType : 9,
+-			i = 0;
++			nodeType = context ? context.nodeType : 9;
+ 
+ 		results = results || [];
+ 		context = context || document;
+@@ -66,7 +65,8 @@ jQuery.extend( {
+ 		}
+ 
+ 		if ( seed ) {
+-			while ( ( elem = seed[ i++ ] ) ) {
++			for ( i = 0; i < seed.length; i++ ) {
++				elem = seed[ i ];
+ 				if ( jQuery.find.matchesSelector( elem, selector ) ) {
+ 					results.push( elem );
+ 				}
+diff --git a/src/selector.js b/src/selector.js
+index 218460bbb8..463b662089 100644
+--- a/src/selector.js
++++ b/src/selector.js
+@@ -1146,9 +1146,10 @@ function matcherFromGroupMatchers( elementMatchers, setMatchers ) {
+ 	var bySet = setMatchers.length > 0,
+ 		byElement = elementMatchers.length > 0,
+ 		superMatcher = function( seed, context, xml, results, outermost ) {
+-			var elem, j, matcher,
+-				matchedCount = 0,
++			var elem,
++				j = 0,
+ 				i = "0",
++				matchedCount = 0,
+ 				unmatched = seed && [],
+ 				setMatched = [],
+ 				contextBackup = outermostContext,
+@@ -1169,9 +1170,9 @@ function matcherFromGroupMatchers( elementMatchers, setMatchers ) {
+ 			}
+ 
+ 			// Add elements passing elementMatchers directly to results
+-			for ( ; ( elem = elems[ i ] ) != null; i++ ) {
++			for ( ; i < elems.length; i++ ) {
++				elem = elems[ i ];
+ 				if ( byElement && elem ) {
+-					j = 0;
+ 
+ 					// Support: IE 11+
+ 					// IE sometimes throws a "Permission denied" error when strict-comparing
+@@ -1181,8 +1182,8 @@ function matcherFromGroupMatchers( elementMatchers, setMatchers ) {
+ 						setDocument( elem );
+ 						xml = !documentIsHTML;
+ 					}
+-					while ( ( matcher = elementMatchers[ j++ ] ) ) {
+-						if ( matcher( elem, context || document, xml ) ) {
++					for ( j = 0; j < elementMatchers.length; j++ ) {
++						if ( elementMatchers[ j ]( elem, context || document, xml ) ) {
+ 							push.call( results, elem );
+ 							break;
+ 						}
+@@ -1196,7 +1197,7 @@ function matcherFromGroupMatchers( elementMatchers, setMatchers ) {
+ 				if ( bySet ) {
+ 
+ 					// They will have gone through all possible matchers
+-					if ( ( elem = !matcher && elem ) ) {
++					if ( ( elem = j >= elementMatchers.length && elem ) ) {
+ 						matchedCount--;
+ 					}
+ 
+@@ -1219,9 +1220,8 @@ function matcherFromGroupMatchers( elementMatchers, setMatchers ) {
+ 			// case, which will result in a "00" `matchedCount` that differs from `i` but is also
+ 			// numerically zero.
+ 			if ( bySet && i !== matchedCount ) {
+-				j = 0;
+-				while ( ( matcher = setMatchers[ j++ ] ) ) {
+-					matcher( unmatched, setMatched, context, xml );
++				for ( j = 0; j < setMatchers.length; j++ ) {
++					setMatchers[ j ]( unmatched, setMatched, context, xml );
+ 				}
+ 
+ 				if ( seed ) {
+diff --git a/src/selector/uniqueSort.js b/src/selector/uniqueSort.js
+index 5b2f6cd48d..bbfd6d6e6f 100644
+--- a/src/selector/uniqueSort.js
++++ b/src/selector/uniqueSort.js
+@@ -70,8 +70,8 @@ function sortOrder( a, b ) {
+  * @param {ArrayLike} results
+  */
+ jQuery.uniqueSort = function( results ) {
+-	var j = 1,
+-		i = 1;
++	var i,
++		j = 1;
+ 
+ 	hasDuplicate = false;
+ 
+@@ -82,7 +82,7 @@ jQuery.uniqueSort = function( results ) {
+ 		// Pack the first instance of each unique element into the start of
+ 		// results (starting at index 1 because index 0 is always kept), then
+ 		// splice away the tail of duplicates.
+-		for ( ; i < results.length; i++ ) {
++		for ( i = 1; i < results.length; i++ ) {
+ 			if ( results[ i ] !== results[ i - 1 ] ) {
+ 				results[ j++ ] = results[ i ];
+ 			}

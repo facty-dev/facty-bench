@@ -1,0 +1,24 @@
+diff --git a/src/attributes/attr.js b/src/attributes/attr.js
+index 5a911c7d0c..426a8e5245 100644
+--- a/src/attributes/attr.js
++++ b/src/attributes/attr.js
+@@ -108,16 +108,9 @@ jQuery.each( (
+ ).split( " " ), function( _i, name ) {
+ 	jQuery.attrHooks[ name ] = {
+ 		get: function( elem ) {
+-			var ret,
+-				isXML = jQuery.isXMLDoc( elem ),
+-				lowercaseName = name.toLowerCase();
+-
+-			if ( !isXML ) {
+-				ret = elem.getAttribute( name ) != null ?
+-					lowercaseName :
+-					null;
+-			}
+-			return ret;
++			return elem.getAttribute( name ) != null ?
++				name.toLowerCase() :
++				null;
+ 		},
+ 
+ 		set: function( elem, value, name ) {

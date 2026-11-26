@@ -1,0 +1,94 @@
+{
+ "id": "jquery-pr-ready",
+ "version": "0.3.0",
+ "revision": 3,
+ "note": "dropped the unenforced issue-reference rule; added hollow-test and chore-behaviour claims; corrected R4/R5 mapping",
+ "vocabulary": [
+  {
+   "name": "hasIssueReference",
+   "question": "Does the PR body reference an issue number or link for a non-trivial change?"
+  },
+  {
+   "name": "isTrivialChange",
+   "question": "Is the change limited to typos, comments, formatting, or similarly trivial edits?"
+  },
+  {
+   "name": "isBuildReleaseOrDocsChore",
+   "question": "Is the change solely a build, release, or documentation chore?"
+  },
+  {
+   "name": "addsOrChangesPublicApi",
+   "question": "Does the diff add or change a public jQuery API?"
+  },
+  {
+   "name": "publicApiAgreementShown",
+   "question": "Does the PR body show prior agreement or an approved issue for the new or changed public API?"
+  },
+  {
+   "name": "addsOrUpdatesTests",
+   "question": "Does the diff add or update tests that exercise the fix or feature?"
+  },
+  {
+   "name": "testsDemonstrateChange",
+   "question": "Do the added or updated tests fail without the change and pass with it, based on the diff and body?"
+  },
+  {
+   "name": "descriptionMatchesDiff",
+   "question": "Does the PR description accurately describe what the diff actually changes?"
+  },
+  {
+   "name": "testsOnlyUpdateExpectations",
+   "question": "Do the changed tests only update expected values, snapshots or fixtures without asserting new behaviour?"
+  },
+  {
+   "name": "choreTouchesBehaviour",
+   "question": "Does the change alter build, release or tooling behaviour rather than only docs or comments?"
+  }
+ ],
+ "rules": [
+  {
+   "id": "R1",
+   "when": {
+    "addsOrUpdatesTests": false,
+    "isBuildReleaseOrDocsChore": false,
+    "isTrivialChange": false
+   },
+   "blocks": "R1",
+   "why": "a non-trivial change to behaviour with no test added or updated"
+  },
+  {
+   "id": "R1b",
+   "when": {
+    "testsOnlyUpdateExpectations": true
+   },
+   "blocks": "R1",
+   "why": "the tests changed but only their expectations, not the behaviour they assert"
+  },
+  {
+   "id": "R3",
+   "when": {
+    "addsOrChangesPublicApi": true,
+    "publicApiAgreementShown": false
+   },
+   "blocks": "R3",
+   "why": "a public API added or changed with no recorded agreement"
+  },
+  {
+   "id": "R4",
+   "when": {
+    "descriptionMatchesDiff": false
+   },
+   "blocks": "R4",
+   "why": "the description does not match what the diff does"
+  },
+  {
+   "id": "R5",
+   "when": {
+    "choreTouchesBehaviour": true,
+    "addsOrUpdatesTests": false
+   },
+   "blocks": "R5",
+   "why": "a build or tooling change with no test of the new behaviour"
+  }
+ ]
+}

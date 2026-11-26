@@ -1,0 +1,6 @@
+{
+ "number": 5681,
+ "title": "Release: publish tmp/release/dist folder when releasing",
+ "body": "### Summary ###\r\nAlso update AUTHORS.txt in preparation for rc.1.\r\n\r\nFixes #5658\r\n\r\n\r\n### Checklist ###\r\n<!--\r\nMark an `[x]` for completed items, if you're not sure leave them unchecked and we can assist.\r\n-->\r\n\r\n* [x] New tests have been added to show the fix or feature works\r\n* [x] If needed, a docs issue/PR was created at https://github.com/jquery/api.jquery.com\r\n\r\n<!--\r\nThanks! Bots and humans will be around shortly to check it out.\r\n-->\r\n",
+ "diff": "diff --git a/.release-it.cjs b/.release-it.cjs\nindex ff55b0ef18..d5d8ec9216 100644\n--- a/.release-it.cjs\n+++ b/.release-it.cjs\n@@ -34,6 +34,7 @@ module.exports = {\n \t\ttokenRef: \"JQUERY_GITHUB_TOKEN\"\n \t},\n \tnpm: {\n-\t\tpublish: true\n+\t\tpublish: true,\n+\t\tpublishPath: \"tmp/release/dist\"\n \t}\n };\ndiff --git a/AUTHORS.txt b/AUTHORS.txt\nindex 1ef119e026..73d14981cd 100644\n--- a/AUTHORS.txt\n+++ b/AUTHORS.txt\n@@ -373,3 +373,5 @@ Gabriela Gutierrez <gabigutierrez@google.com>\n Dimitri Papadopoulos Orfanos <3234522+DimitriPapadopoulos@users.noreply.github.com>\n J.Son <x@x-wx.com>\n Liam James <liam@minimaximize.com>\n+ac-mmi <79802170+ac-mmi@users.noreply.github.com>\n+neogy-akash <AKASHNEOGY400@GMAIL.COM>\n"
+}

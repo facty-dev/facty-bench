@@ -1,0 +1,55 @@
+diff --git a/src/selector/escapeSelector.js b/src/selector/escapeSelector.js
+index 18c6591489..56acec6445 100644
+--- a/src/selector/escapeSelector.js
++++ b/src/selector/escapeSelector.js
+@@ -2,7 +2,13 @@ import { jQuery } from "../core.js";
+ 
+ // CSS string/identifier serialization
+ // https://drafts.csswg.org/cssom/#common-serializing-idioms
+-var rcssescape = /([\0-\x1f\x7f]|^-?\d)|^-$|[^\x80-\uFFFF\w-]/g;
++// Support: Safari 27+
++// When searching past the initial position, WebKit's regex interpreter can
++// skip the first outer alternative. Put `^-$` first: it cannot match at
++// a later position, so skipping it is harmless and control characters still
++// use the capturing group.
++// https://bugs.webkit.org/show_bug.cgi?id=321253
++var rcssescape = /^-$|([\0-\x1f\x7f]|^-?\d)|[^\x80-\uFFFF\w-]/g;
+ 
+ function fcssescape( ch, asCodePoint ) {
+ 	if ( asCodePoint ) {
+diff --git a/test/unit/selector.js b/test/unit/selector.js
+index 9f7681629f..b62208a6e3 100644
+--- a/test/unit/selector.js
++++ b/test/unit/selector.js
+@@ -2488,6 +2488,31 @@ QUnit[ QUnit.jQuerySelectors ? "test" : "skip" ]( "Ensure no 'undefined' handler
+ 		"Extra attr handlers are not added to jQuery.attrHooks (https://github.com/jquery/sizzle/issues/353)" );
+ } );
+ 
++QUnit.test( "jQuery.escapeSelector: control characters", function( assert ) {
++	assert.expect( 198 );
++
++	jQuery.each( [
++		0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
++		16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 127
++	], function( _, codePoint ) {
++		var character = String.fromCharCode( codePoint ),
++			escaped = codePoint === 0 ? "\uFFFD" : "\\" + codePoint.toString( 16 ) + " ",
++			label = "Control character " + codePoint + ": ";
++
++		assert.equal( jQuery.escapeSelector( character ), escaped, label + "standalone" );
++		assert.equal( jQuery.escapeSelector( character + "a" ), escaped + "a",
++			label + "leading" );
++		assert.equal( jQuery.escapeSelector( "a" + character ), "a" + escaped,
++			label + "trailing" );
++		assert.equal( jQuery.escapeSelector( "a" + character + "b" ), "a" + escaped + "b",
++			label + "embedded" );
++		assert.equal( jQuery.escapeSelector( "a" + character + character + "b" ),
++			"a" + escaped + escaped + "b", label + "consecutive" );
++		assert.equal( jQuery.escapeSelector( "a" + character + "b" + character ),
++			"a" + escaped + "b" + escaped, label + "separated" );
++	} );
++} );
++
+ QUnit.test( "jQuery.find.matchesSelector", function( assert ) {
+ 	assert.expect( 15 );
+ 

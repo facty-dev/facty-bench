@@ -1,0 +1,207 @@
+diff --git a/.github/workflows/browser-tests-beta.yml b/.github/workflows/browser-tests-beta.yml
+index 4bf1775c8c..5869dcb88b 100644
+--- a/.github/workflows/browser-tests-beta.yml
++++ b/.github/workflows/browser-tests-beta.yml
+@@ -19,10 +19,10 @@ jobs:
+     name: Chrome Beta
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
++        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+-        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
++        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+         with:
+           node-version: ${{ env.NODE_VERSION }}
+           cache: npm
+@@ -79,10 +79,10 @@ jobs:
+     name: Firefox Beta
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
++        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+-        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
++        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+         with:
+           node-version: ${{ env.NODE_VERSION }}
+           cache: npm
+@@ -115,10 +115,10 @@ jobs:
+     name: Safari Technology Preview
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
++        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+-        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
++        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+         with:
+           node-version: ${{ env.NODE_VERSION }}
+           cache: npm
+diff --git a/.github/workflows/browser-tests.yml b/.github/workflows/browser-tests.yml
+index 199fe9d36d..2f67b5258a 100644
+--- a/.github/workflows/browser-tests.yml
++++ b/.github/workflows/browser-tests.yml
+@@ -29,10 +29,10 @@ jobs:
+             NPM_SCRIPT: "test:firefox"
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
++        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+-        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
++        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+         with:
+           node-version: ${{ env.NODE_VERSION }}
+           cache: npm
+@@ -66,10 +66,10 @@ jobs:
+     name: test:ie - IE
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
++        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+-        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
++        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+         with:
+           node-version: ${{ env.NODE_VERSION }}
+           cache: npm
+@@ -86,10 +86,10 @@ jobs:
+     name: test:safari - Safari
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
++        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+-        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
++        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+         with:
+           node-version: ${{ env.NODE_VERSION }}
+           cache: npm
+diff --git a/.github/workflows/browserstack-dispatch.yml b/.github/workflows/browserstack-dispatch.yml
+index c4a1c42afd..d74dde7022 100644
+--- a/.github/workflows/browserstack-dispatch.yml
++++ b/.github/workflows/browserstack-dispatch.yml
+@@ -43,9 +43,9 @@ jobs:
+       BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
+       BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+     steps:
+-      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
++      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+ 
+-      - uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
++      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+         with:
+           node-version: 20
+ 
+diff --git a/.github/workflows/browserstack.yml b/.github/workflows/browserstack.yml
+index fcc2bf134c..9113107501 100644
+--- a/.github/workflows/browserstack.yml
++++ b/.github/workflows/browserstack.yml
+@@ -41,10 +41,10 @@ jobs:
+           - '_:iPad Air 13 2025_iOS_18'
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
++        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+-        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
++        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+         with:
+           node-version: ${{ env.NODE_VERSION }}
+           cache: npm
+diff --git a/.github/workflows/codeql-analysis.yml b/.github/workflows/codeql-analysis.yml
+index 86b56ccde1..6aa645265e 100644
+--- a/.github/workflows/codeql-analysis.yml
++++ b/.github/workflows/codeql-analysis.yml
+@@ -20,7 +20,7 @@ jobs:
+ 
+     steps:
+       - name: Checkout repository
+-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
++        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+         with:
+           # We must fetch at least the immediate parents so that if this is
+           # a pull request then we can checkout the head.
+@@ -33,7 +33,7 @@ jobs:
+ 
+       # Initializes the CodeQL tools for scanning.
+       - name: Initialize CodeQL
+-        uses: github/codeql-action/init@5d4e8d1aca955e8d8589aabd499c5cae939e33c7 # v4.31.9
++        uses: github/codeql-action/init@b20883b0cd1f46c72ae0ba6d1090936928f9fa30 # v4.32.0
+         # Override language selection by uncommenting this and choosing your languages
+         # with:
+         #   languages: go, javascript, csharp, python, cpp, java
+@@ -41,7 +41,7 @@ jobs:
+       # Autobuild attempts to build any compiled languages  (C/C++, C#, or Java).
+       # If this step fails, then you should remove it and run the build manually (see below)
+       - name: Autobuild
+-        uses: github/codeql-action/autobuild@5d4e8d1aca955e8d8589aabd499c5cae939e33c7 # v4.31.9
++        uses: github/codeql-action/autobuild@b20883b0cd1f46c72ae0ba6d1090936928f9fa30 # v4.32.0
+ 
+       # ℹ️ Command-line programs to run using the OS shell.
+       # 📚 https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idstepsrun
+@@ -55,4 +55,4 @@ jobs:
+       #   make release
+ 
+       - name: Perform CodeQL Analysis
+-        uses: github/codeql-action/analyze@5d4e8d1aca955e8d8589aabd499c5cae939e33c7 # v4.31.9
++        uses: github/codeql-action/analyze@b20883b0cd1f46c72ae0ba6d1090936928f9fa30 # v4.32.0
+diff --git a/.github/workflows/filestash.yml b/.github/workflows/filestash.yml
+index 3d71c84104..1ea6f1ca98 100644
+--- a/.github/workflows/filestash.yml
++++ b/.github/workflows/filestash.yml
+@@ -19,10 +19,10 @@ jobs:
+       NODE_VERSION: 24.x
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
++        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+-        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
++        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+         with:
+           node-version: ${{ env.NODE_VERSION }}
+           cache: npm
+diff --git a/.github/workflows/node.js.yml b/.github/workflows/node.js.yml
+index 8d53a826a0..cb1c5e750b 100644
+--- a/.github/workflows/node.js.yml
++++ b/.github/workflows/node.js.yml
+@@ -24,10 +24,10 @@ jobs:
+             NPM_SCRIPT: "lint"
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
++        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+ 
+       - name: Use Node.js ${{ matrix.NODE_VERSION }}
+-        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
++        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+         with:
+           node-version: ${{ matrix.NODE_VERSION }}
+           cache: npm
+diff --git a/.github/workflows/verify-release.yml b/.github/workflows/verify-release.yml
+index 98fe092623..293887bfa4 100644
+--- a/.github/workflows/verify-release.yml
++++ b/.github/workflows/verify-release.yml
+@@ -22,10 +22,10 @@ jobs:
+       NODE_VERSION: 24.x
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
++        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+-        uses: actions/setup-node@395ad3262231945c25e8478fd5baf05154b1d79f # v6.1.0
++        uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238 # v6.2.0
+         with:
+           node-version: ${{ env.NODE_VERSION }}
+ 

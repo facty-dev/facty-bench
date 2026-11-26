@@ -1,0 +1,108 @@
+diff --git a/src/data/Data.js b/src/data/Data.js
+index 2a3ccbd146..25c8c64aae 100644
+--- a/src/data/Data.js
++++ b/src/data/Data.js
+@@ -61,7 +61,7 @@ Data.prototype = {
+ 				cache[ camelCase( prop ) ] = data[ prop ];
+ 			}
+ 		}
+-		return cache;
++		return value;
+ 	},
+ 	get: function( owner, key ) {
+ 		return key === undefined ?
+diff --git a/src/effects.js b/src/effects.js
+index 3c1bd33fd0..b94e2a4889 100644
+--- a/src/effects.js
++++ b/src/effects.js
+@@ -206,7 +206,7 @@ function defaultPrefilter( elem, props, opts ) {
+ 					hidden = dataShow.hidden;
+ 				}
+ 			} else {
+-				dataShow = dataPriv.access( elem, "fxshow", { display: restoreDisplay } );
++				dataShow = dataPriv.set( elem, "fxshow", { display: restoreDisplay } );
+ 			}
+ 
+ 			// Store hidden/visible for toggle so `.stop().toggle()` "reverses"
+diff --git a/src/manipulation.js b/src/manipulation.js
+index c4bda4b5a1..41cb8eadbe 100644
+--- a/src/manipulation.js
++++ b/src/manipulation.js
+@@ -35,34 +35,26 @@ function manipulationTarget( elem, content ) {
+ }
+ 
+ function cloneCopyEvent( src, dest ) {
+-	var i, l, type, pdataOld, udataOld, udataCur, events;
++	var type, i, l,
++		events = dataPriv.get( src, "events" );
+ 
+ 	if ( dest.nodeType !== 1 ) {
+ 		return;
+ 	}
+ 
+ 	// 1. Copy private data: events, handlers, etc.
+-	if ( dataPriv.hasData( src ) ) {
+-		pdataOld = dataPriv.get( src );
+-		events = pdataOld.events;
+-
+-		if ( events ) {
+-			dataPriv.remove( dest, "handle events" );
+-
+-			for ( type in events ) {
+-				for ( i = 0, l = events[ type ].length; i < l; i++ ) {
+-					jQuery.event.add( dest, type, events[ type ][ i ] );
+-				}
++	if ( events ) {
++		dataPriv.remove( dest, "handle events" );
++		for ( type in events ) {
++			for ( i = 0, l = events[ type ].length; i < l; i++ ) {
++				jQuery.event.add( dest, type, events[ type ][ i ] );
+ 			}
+ 		}
+ 	}
+ 
+ 	// 2. Copy user data
+ 	if ( dataUser.hasData( src ) ) {
+-		udataOld = dataUser.access( src );
+-		udataCur = jQuery.extend( {}, udataOld );
+-
+-		dataUser.set( dest, udataCur );
++		dataUser.set( dest, jQuery.extend( {}, dataUser.get( src ) ) );
+ 	}
+ }
+ 
+diff --git a/src/manipulation/domManip.js b/src/manipulation/domManip.js
+index 39c146c89e..ef7b9a7330 100644
+--- a/src/manipulation/domManip.js
++++ b/src/manipulation/domManip.js
+@@ -82,7 +82,7 @@ export function domManip( collection, args, callback, ignored ) {
+ 				for ( i = 0; i < hasScripts; i++ ) {
+ 					node = scripts[ i ];
+ 					if ( rscriptType.test( node.type || "" ) &&
+-						!dataPriv.access( node, "globalEval" ) &&
++						!dataPriv.get( node, "globalEval" ) &&
+ 						jQuery.contains( doc, node ) ) {
+ 
+ 						if ( node.src && ( node.type || "" ).toLowerCase()  !== "module" ) {
+diff --git a/src/queue.js b/src/queue.js
+index 3621eaf451..306dbcff80 100644
+--- a/src/queue.js
++++ b/src/queue.js
+@@ -15,7 +15,7 @@ jQuery.extend( {
+ 			// Speed up dequeue by getting out quickly if this is just a lookup
+ 			if ( data ) {
+ 				if ( !queue || Array.isArray( data ) ) {
+-					queue = dataPriv.access( elem, type, jQuery.makeArray( data ) );
++					queue = dataPriv.set( elem, type, jQuery.makeArray( data ) );
+ 				} else {
+ 					queue.push( data );
+ 				}
+@@ -62,7 +62,7 @@ jQuery.extend( {
+ 	// Not public - generate a queueHooks object, or return the current one
+ 	_queueHooks: function( elem, type ) {
+ 		var key = type + "queueHooks";
+-		return dataPriv.get( elem, key ) || dataPriv.access( elem, key, {
++		return dataPriv.get( elem, key ) || dataPriv.set( elem, key, {
+ 			empty: jQuery.Callbacks( "once memory" ).add( function() {
+ 				dataPriv.remove( elem, [ type + "queue", key ] );
+ 			} )

@@ -1,0 +1,7 @@
+{
+ "number": 7057,
+ "title": "fix: bump qs minimum to ^6.14.2 for CVE-2026-2391",
+ "body": "## Summary\n\nBumps the `qs` dependency minimum from `^6.14.1` to `^6.14.2` to address [CVE-2026-2391](https://nvd.nist.gov/vuln/detail/CVE-2026-2391) / [GHSA-w7fw-mjwx-w883](https://github.com/advisories/GHSA-w7fw-mjwx-w883).\n\n**Vulnerability:** qs versions before 6.14.2 have an `arrayLimit` bypass in comma parsing that allows denial of service.\n\nWhile the existing `^6.14.1` semver range already resolves to 6.14.2+ on fresh installs, bumping the minimum ensures:\n- The vulnerable version cannot be pinned or resolved via lockfiles\n- `npm audit` no longer flags express installations\n\n## Changes\n\n- `package.json`: `\"qs\": \"^6.14.1\"` \u2192 `\"qs\": \"^6.14.2\"` (1 line)\n\n## Test plan\n\n- [x] `npm run lint` passes\n- [x] `npm test` passes (1,244 tests)\n- [x] `qs@6.15.0` resolved and installed successfully (compatible with ^6.14.2)",
+ "diff": "diff --git a/package.json b/package.json\nindex aa2afbcb543..8c9efb5609d 100644\n--- a/package.json\n+++ b/package.json\n@@ -52,7 +52,7 @@\n     \"once\": \"^1.4.0\",\n     \"parseurl\": \"^1.3.3\",\n     \"proxy-addr\": \"^2.0.7\",\n-    \"qs\": \"^6.14.1\",\n+    \"qs\": \"^6.14.2\",\n     \"range-parser\": \"^1.2.1\",\n     \"router\": \"^2.2.0\",\n     \"send\": \"^1.1.0\",\n",
+ "repo": "expressjs/express"
+}

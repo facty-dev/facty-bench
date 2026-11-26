@@ -1,0 +1,7 @@
+{
+ "number": 5119,
+ "title": "Remove unused originalIndex from acceptParams",
+ "body": "Remove unused originalIndex from acceptParams in **express/lib/utils.js**\r\n",
+ "diff": "diff --git a/lib/utils.js b/lib/utils.js\nindex 799a6a2b4ee..ab22f61e966 100644\n--- a/lib/utils.js\n+++ b/lib/utils.js\n@@ -117,17 +117,15 @@ exports.contentDisposition = deprecate.function(contentDisposition,\n /**\n  * Parse accept params `str` returning an\n  * object with `.value`, `.quality` and `.params`.\n- * also includes `.originalIndex` for stable sorting\n  *\n  * @param {String} str\n- * @param {Number} index\n  * @return {Object}\n  * @api private\n  */\n \n-function acceptParams(str, index) {\n+function acceptParams (str) {\n   var parts = str.split(/ *; */);\n-  var ret = { value: parts[0], quality: 1, params: {}, originalIndex: index };\n+  var ret = { value: parts[0], quality: 1, params: {} }\n \n   for (var i = 1; i < parts.length; ++i) {\n     var pms = parts[i].split(/ *= */);\n",
+ "repo": "expressjs/express"
+}

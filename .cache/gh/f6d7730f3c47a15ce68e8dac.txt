@@ -1,0 +1,133 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index e29004c274f..f627dda88dd 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -31,7 +31,7 @@ jobs:
+         with:
+           persist-credentials: false
+       - name: Setup Node.js
+-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
++        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+         with:
+           node-version: 'lts/*'
+ 
+@@ -58,7 +58,7 @@ jobs:
+           persist-credentials: false
+ 
+       - name: Setup Node.js ${{ matrix.node-version }}
+-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
++        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+         with:
+           node-version: ${{ matrix.node-version }}
+ 
+@@ -80,7 +80,7 @@ jobs:
+         run: npm run test-ci
+ 
+       - name: Upload code coverage
+-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+         with:
+           name: coverage-node-${{ matrix.node-version }}-${{ matrix.os }}
+           path: ./coverage/lcov.info
+@@ -102,7 +102,7 @@ jobs:
+         run: sudo apt-get -y install lcov
+ 
+       - name: Collect coverage reports
+-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
++        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+         with:
+           path: ./coverage
+           pattern: coverage-node-*
+diff --git a/.github/workflows/codeql.yml b/.github/workflows/codeql.yml
+index 1fc300dba5a..dac61cd0243 100644
+--- a/.github/workflows/codeql.yml
++++ b/.github/workflows/codeql.yml
+@@ -45,7 +45,7 @@ jobs:
+ 
+       # Initializes the CodeQL tools for scanning.
+       - name: Initialize CodeQL
+-        uses: github/codeql-action/init@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
++        uses: github/codeql-action/init@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+         with:
+           languages: ${{ matrix.language }}
+           config: |
+@@ -71,4 +71,4 @@ jobs:
+       #   ./location_of_script_within_repo/buildscript.sh
+ 
+       - name: Perform CodeQL Analysis
+-        uses: github/codeql-action/analyze@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
++        uses: github/codeql-action/analyze@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+diff --git a/.github/workflows/legacy.yml b/.github/workflows/legacy.yml
+index d015c745df1..985a027a10b 100644
+--- a/.github/workflows/legacy.yml
++++ b/.github/workflows/legacy.yml
+@@ -42,7 +42,7 @@ jobs:
+           persist-credentials: false
+ 
+       - name: Setup Node.js ${{ matrix.node-version }}
+-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
++        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+         with:
+           node-version: ${{ matrix.node-version }}
+ 
+@@ -64,7 +64,7 @@ jobs:
+         run: npm run test-ci
+ 
+       - name: Upload code coverage
+-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+         with:
+           name: coverage-node-${{ matrix.node-version }}-${{ matrix.os }}
+           path: ./coverage/lcov.info
+@@ -86,7 +86,7 @@ jobs:
+         run: sudo apt-get -y install lcov
+ 
+       - name: Collect coverage reports
+-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
++        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+         with:
+           path: ./coverage
+           pattern: coverage-node-*
+diff --git a/.github/workflows/npm-publish.yml b/.github/workflows/npm-publish.yml
+index f0408ac94fb..45058892295 100644
+--- a/.github/workflows/npm-publish.yml
++++ b/.github/workflows/npm-publish.yml
+@@ -25,7 +25,7 @@ jobs:
+           persist-credentials: false
+ 
+       - name: Setup Node.js
+-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
++        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+         with:
+           node-version: "lts/*"
+           registry-url: "https://registry.npmjs.org"
+diff --git a/.github/workflows/scorecard.yml b/.github/workflows/scorecard.yml
+index 90ad7134471..b1e0bb992ee 100644
+--- a/.github/workflows/scorecard.yml
++++ b/.github/workflows/scorecard.yml
+@@ -37,7 +37,7 @@ jobs:
+           persist-credentials: false
+ 
+       - name: "Run analysis"
+-        uses: ossf/scorecard-action@2d1146689b8cda280b9bc96326124645441f03bc # v2.4.4
++        uses: ossf/scorecard-action@fa7117db83c52d787ae5a89f350999701505d78e # v2.5.0
+         with:
+           results_file: results.sarif
+           results_format: sarif
+@@ -59,7 +59,7 @@ jobs:
+       # Upload the results as artifacts (optional). Commenting out will disable uploads of run results in SARIF
+       # format to the repository Actions tab.
+       - name: "Upload artifact"
+-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
++        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+         with:
+           name: SARIF file
+           path: results.sarif
+@@ -67,6 +67,6 @@ jobs:
+ 
+       # Upload the results to GitHub's code scanning dashboard.
+       - name: "Upload to code-scanning"
+-        uses: github/codeql-action/upload-sarif@2892aa5e19bbd11bc0cff5427e3b750a04d9e3c2 # v4.38.2
++        uses: github/codeql-action/upload-sarif@9b3254085494b55a0f7c4c2b3d2d52cc712ce370 # v4.39.1
+         with:
+           sarif_file: results.sarif

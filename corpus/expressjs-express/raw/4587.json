@@ -1,0 +1,7 @@
+{
+ "number": 4587,
+ "title": "fix duplication in a switch case statements",
+ "body": "",
+ "diff": "diff --git a/lib/utils.js b/lib/utils.js\nindex bd81ac7f6d9..a9ef259ff1e 100644\n--- a/lib/utils.js\n+++ b/lib/utils.js\n@@ -157,6 +157,7 @@ exports.compileETag = function(val) {\n \n   switch (val) {\n     case true:\n+    case 'weak':\n       fn = exports.wetag;\n       break;\n     case false:\n@@ -164,9 +165,6 @@ exports.compileETag = function(val) {\n     case 'strong':\n       fn = exports.etag;\n       break;\n-    case 'weak':\n-      fn = exports.wetag;\n-      break;\n     default:\n       throw new TypeError('unknown value for etag function: ' + val);\n   }\n@@ -191,6 +189,7 @@ exports.compileQueryParser = function compileQueryParser(val) {\n \n   switch (val) {\n     case true:\n+    case 'simple':\n       fn = querystring.parse;\n       break;\n     case false:\n@@ -199,9 +198,6 @@ exports.compileQueryParser = function compileQueryParser(val) {\n     case 'extended':\n       fn = parseExtendedQueryString;\n       break;\n-    case 'simple':\n-      fn = querystring.parse;\n-      break;\n     default:\n       throw new TypeError('unknown value for query parser function: ' + val);\n   }\n",
+ "repo": "expressjs/express"
+}

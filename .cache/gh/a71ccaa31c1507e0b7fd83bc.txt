@@ -1,0 +1,13 @@
+diff --git a/.github/workflows/browserstack.yml b/.github/workflows/browserstack.yml
+index 1f06c98ba3..13ad4ef746 100644
+--- a/.github/workflows/browserstack.yml
++++ b/.github/workflows/browserstack.yml
+@@ -15,7 +15,7 @@ jobs:
+       NODE_VERSION: 20.x
+     name: ${{ matrix.BROWSER }}
+     concurrency:
+-      group: ${{ matrix.BROWSER }}-${{ github.ref }}
++      group: ${{ github.workflow }}-${{ matrix.BROWSER }}
+     timeout-minutes: 30
+     strategy:
+       fail-fast: false

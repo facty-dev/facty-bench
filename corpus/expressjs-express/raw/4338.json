@@ -1,0 +1,7 @@
+{
+ "number": 4338,
+ "title": "build: Node.js@13.x and Node.js@14.x ",
+ "body": "- [x] Support Node.js 13.x.\r\n- [x] Support Node.js 14.x.",
+ "diff": "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\nindex 50291acb4d8..a5946adfc3b 100644\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -25,6 +25,8 @@ jobs:\n         - Node.js 10.x\n         - Node.js 11.x\n         - Node.js 12.x\n+        - Node.js 13.x\n+        - Node.js 14.x\n \n         include:\n         - name: Node.js 0.10\n@@ -80,6 +82,12 @@ jobs:\n         - name: Node.js 12.x\n           node-version: \"12.22\"\n \n+        - name: Node.js 13.x\n+          node-version: \"13.14\"\n+\n+        - name: Node.js 14.x\n+          node-version: \"14.18\"\n+\n     steps:\n     - uses: actions/checkout@v2\n \ndiff --git a/appveyor.yml b/appveyor.yml\nindex 062d8ce539e..de59d67278a 100644\n--- a/appveyor.yml\n+++ b/appveyor.yml\n@@ -14,6 +14,8 @@ environment:\n     - nodejs_version: \"10.24\"\n     - nodejs_version: \"11.15\"\n     - nodejs_version: \"12.22\"\n+    - nodejs_version: \"13.14\"\n+    - nodejs_version: \"14.18\"\n cache:\n   - node_modules\n install:\n",
+ "repo": "expressjs/express"
+}

@@ -1,0 +1,7 @@
+{
+ "number": 5552,
+ "title": "Fix ci after location patch",
+ "body": "CI started failing with the previous push due to old `supertest` versions installed only in ci not correctly url encoding before making the request. By encoding it ourselves in the test `supertest` works as expected in both versions.",
+ "diff": "diff --git a/test/res.location.js b/test/res.location.js\nindex 38cab027a83..71fbaec03d4 100644\n--- a/test/res.location.js\n+++ b/test/res.location.js\n@@ -58,7 +58,7 @@ describe('res', function(){\n       });\n \n       request(app)\n-        .get('/?q=http://google.com\\\\@apple.com')\n+        .get('/?q=http://google.com' + encodeURIComponent('\\\\@apple.com'))\n         .expect(200)\n         .expect('Location', 'http://google.com\\\\@apple.com')\n         .end(function (err) {\n@@ -68,7 +68,7 @@ describe('res', function(){\n \n           // This ensures that our protocol check is case insensitive\n           request(app)\n-            .get('/?q=HTTP://google.com\\\\@apple.com')\n+            .get('/?q=HTTP://google.com' + encodeURIComponent('\\\\@apple.com'))\n             .expect(200)\n             .expect('Location', 'HTTP://google.com\\\\@apple.com')\n             .end(done)\n",
+ "repo": "expressjs/express"
+}

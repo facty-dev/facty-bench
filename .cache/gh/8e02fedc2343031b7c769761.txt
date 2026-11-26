@@ -1,0 +1,274 @@
+diff --git a/src/core/init.js b/src/core/init.js
+index 9c94547266..d9b2ee0e45 100644
+--- a/src/core/init.js
++++ b/src/core/init.js
+@@ -13,7 +13,7 @@ var rootjQuery,
+ 	// Prioritize #id over <tag> to avoid XSS via location.hash (trac-9521)
+ 	// Strict HTML recognition (trac-11290: must start with <)
+ 	// Shortcut simple #id case for speed
+-	rquickExpr = /^(?:\s*(<[\w\W]+>)[^>]*|#([\w-]+))$/,
++	rhtmlOrId = /^(?:\s*(<[\w\W]+>)[^>]*|#([\w-]+))$/,
+ 
+ 	init = jQuery.fn.init = function( selector, context ) {
+ 		var match, elem;
+@@ -51,7 +51,7 @@ var rootjQuery,
+ 
+ 			// Handle HTML strings or selectors
+ 			} else if ( typeof selector === "string" ) {
+-				match = rquickExpr.exec( selector );
++				match = rhtmlOrId.exec( selector );
+ 			} else {
+ 				return jQuery.makeArray( selector, this );
+ 			}
+diff --git a/src/core/parseXML.js b/src/core/parseXML.js
+index fa1b94c00d..366698e884 100644
+--- a/src/core/parseXML.js
++++ b/src/core/parseXML.js
+@@ -13,7 +13,7 @@ jQuery.parseXML = function( data ) {
+ 		xml = ( new window.DOMParser() ).parseFromString( data, "text/xml" );
+ 	} catch ( e ) {}
+ 
+-	parserErrorElem = xml && xml.getElementsByTagName( "parsererror" )[ 0 ];
++	parserErrorElem = xml && xml.querySelector( "parsererror" );
+ 	if ( !xml || parserErrorElem ) {
+ 		jQuery.error( "Invalid XML: " + (
+ 			parserErrorElem ?
+diff --git a/src/manipulation/getAll.js b/src/manipulation/getAll.js
+index 86526a2565..3264099744 100644
+--- a/src/manipulation/getAll.js
++++ b/src/manipulation/getAll.js
+@@ -1,6 +1,5 @@
+ import { jQuery } from "../core.js";
+ import { nodeName } from "../core/nodeName.js";
+-import { arr } from "../var/arr.js";
+ 
+ export function getAll( context, tag ) {
+ 
+@@ -8,12 +7,11 @@ export function getAll( context, tag ) {
+ 	// Use typeof to avoid zero-argument method invocation on host objects (trac-15151)
+ 	var ret;
+ 
+-	if ( typeof context.getElementsByTagName !== "undefined" ) {
++	if ( typeof context.querySelectorAll !== "undefined" ) {
+ 
+-		// Use slice to snapshot the live collection from gEBTN
+-		ret = arr.slice.call( context.getElementsByTagName( tag || "*" ) );
+-
+-	} else if ( typeof context.querySelectorAll !== "undefined" ) {
++		// Note: we don't escape the tag here as we only pass
++		// ones that don't require escaping. As soon as that changes,
++		// wrap `tag` with `jQuery.escapeSelector`.
+ 		ret = context.querySelectorAll( tag || "*" );
+ 
+ 	} else {
+diff --git a/src/selector.js b/src/selector.js
+index 29659206e0..e76ab3459f 100644
+--- a/src/selector.js
++++ b/src/selector.js
+@@ -62,7 +62,7 @@ var i,
+ 	rheader = /^h\d$/i,
+ 
+ 	// Easily-parseable/retrievable ID or TAG or CLASS selectors
+-	rquickExpr = /^(?:#([\w-]+)|(\w+)|\.([\w-]+))$/,
++	rquickExpr = /^(?:#([\w-]+)|(\.?[\w-]+))$/,
+ 
+ 	// Used for iframes; see `setDocument`.
+ 	// Support: IE 9 - 11+
+@@ -126,14 +126,16 @@ function find( selector, context, results, seed ) {
+ 						}
+ 					}
+ 
+-				// Type selector
++				// Type or class selector
+ 				} else if ( match[ 2 ] ) {
+-					push.apply( results, context.getElementsByTagName( selector ) );
+-					return results;
+ 
+-				// Class selector
+-				} else if ( ( m = match[ 3 ] ) && context.getElementsByClassName ) {
+-					push.apply( results, context.getElementsByClassName( m ) );
++					// `querySelectorAll` is, depending on the browser, either on par
++					// perf-wise with `getElementsByTagName` & `getElementsByClassName`
++					// or even faster, so we don't use `gEBTN` & `gEBCN` anymore.
++					// Note: we can only get tags & classes matching `[\w-]+` here thanks
++					// to `rquickExpr`, so there's no need to wrap them with
++					// `jQuery.escapeSelector`.
++					push.apply( results, context.querySelectorAll( selector ) );
+ 					return results;
+ 				}
+ 			}
+@@ -386,18 +388,16 @@ jQuery.expr = {
+ 		},
+ 
+ 		TAG: function( tag, context ) {
+-			if ( typeof context.getElementsByTagName !== "undefined" ) {
+-				return context.getElementsByTagName( tag );
+-
+-				// DocumentFragment nodes don't have gEBTN
+-			} else {
+-				return context.querySelectorAll( tag );
+-			}
++			return context.querySelectorAll(
++				tag === "*" ? tag : jQuery.escapeSelector( tag )
++			);
+ 		},
+ 
+ 		CLASS: function( className, context ) {
+-			if ( typeof context.getElementsByClassName !== "undefined" && documentIsHTML ) {
+-				return context.getElementsByClassName( className );
++			if ( documentIsHTML ) {
++				return context.querySelectorAll(
++					"." + jQuery.escapeSelector( className )
++				);
+ 			}
+ 		}
+ 	},
+diff --git a/src/selector/testContext.js b/src/selector/testContext.js
+index cb37629f5c..8e648fc9f9 100644
+--- a/src/selector/testContext.js
++++ b/src/selector/testContext.js
+@@ -4,5 +4,5 @@
+  * @returns {Element|Object|Boolean} The input node if acceptable, otherwise a falsy value
+  */
+ export function testContext( context ) {
+-	return context && typeof context.getElementsByTagName !== "undefined" && context;
++	return context && typeof context.querySelectorAll !== "undefined" && context;
+ }
+diff --git a/test/data/testinit.js b/test/data/testinit.js
+index 5b70e300db..e12915cbf2 100644
+--- a/test/data/testinit.js
++++ b/test/data/testinit.js
+@@ -116,6 +116,7 @@ this.createWithFriesXML = function() {
+ 									<thing att='something' /> \
+ 								</property> \
+ 								<foo_bar>foo</foo_bar> \
++								<qwerty>qqq</qwerty> \
+ 							</properties> \
+ 						</component> \
+ 					</meta> \
+diff --git a/test/unit/manipulation.js b/test/unit/manipulation.js
+index 4f1f5b6911..f8398c6325 100644
+--- a/test/unit/manipulation.js
++++ b/test/unit/manipulation.js
+@@ -1635,6 +1635,36 @@ QUnit.test( "clone() on local XML nodes with html5 nodename", function( assert )
+ 	assert.equal( $meter[ 0 ].nodeType, 1, "Check if nodeType is not changed due to cloning" );
+ } );
+ 
++QUnit.test( "clone() finds MathML by tag name (gh-3642)", function( assert ) {
++
++	assert.expect( 4 );
++
++	var div = jQuery(
++			"<div>" +
++			"	<math xmlns='http://www.w3.org/1998/Math/MathML'>" +
++			"		<mn>1</mn>" +
++			"		<mo>+</mo>" +
++			"		<mn>2</mn>" +
++			"		<mo>=</mo>" +
++			"		<mn>3</mn>" +
++			"	</math>" +
++			"	<math>" +
++			"		<mn>4</mn>" +
++			"		<mo>+</mo>" +
++			"		<mn>5</mn>" +
++			"		<mo>=</mo>" +
++			"		<mn>9</mn>" +
++			"	</math>" +
++			"</div>"
++		),
++		clone = div.clone();
++
++	assert.equal( div.find( "math" ).length, 2, "find('math') on original element" );
++	assert.equal( div.find( "mo" ).length, 4, "find('mo') on original element" );
++	assert.equal( clone.find( "math" ).length, 2, "find('math') on cloned element" );
++	assert.equal( clone.find( "mo" ).length, 4, "find('mo') on cloned element" );
++} );
++
+ QUnit.test( "html(undefined)", function( assert ) {
+ 
+ 	assert.expect( 1 );
+diff --git a/test/unit/selector.js b/test/unit/selector.js
+index 6f761b6fc0..7effc5df07 100644
+--- a/test/unit/selector.js
++++ b/test/unit/selector.js
+@@ -146,11 +146,53 @@ QUnit.test( "element", function( assert ) {
+ 	assert.t( "Element name matches Object.prototype property", "toString#toString", [ "toString" ] );
+ } );
+ 
++QUnit.test( "element - custom tag names (gh-3642)", function( assert ) {
++
++	assert.expect( QUnit.jQuerySelectors ? 8 : 4 );
++
++	var container,
++		tagData = [
++			{ name: "span", selector: "span" },
++			{ name: "my-component", selector: "my-component" },
++			{ name: "my-component.v2", selector: "my-component\\.v2" },
++			{
++				name: "a-\u00B7._.\u00B7-b\u0300\u0371\u2070\u2100" +
++					"\u2C00\u2F00\u3401\uF900\uFDF0\uD800\uDC00",
++
++				// Only the two dots need CSS escaping; all other characters
++				// are alphanumeric, `-`, `_`, or non-ASCII (>= U+0080).
++				selector: "a-\u00B7\\._\\.\u00B7-b\u0300\u0371\u2070\u2100" +
++					"\u2C00\u2F00\u3401\uF900\uFDF0\uD800\uDC00"
++			}
++		];
++
++	jQuery.each( tagData, function( _, tag ) {
++		container = jQuery(
++			"<div><" + tag.name + ">hello</" + tag.name + "></div>"
++		).appendTo( "#qunit-fixture" );
++
++		assert.strictEqual(
++			container.find( tag.selector ).length,
++			1,
++			"Tag name \"" + tag.name + "\": simple selector"
++		);
++
++		if ( QUnit.jQuerySelectors ) {
++			assert.strictEqual(
++				container.find( tag.selector + ":contains('')" ).length,
++				1,
++				"Tag name \"" + tag.name + "\": selector with a jQuery pseudo"
++			);
++		}
++	} );
++} );
++
+ QUnit.test( "XML Document Selectors", function( assert ) {
+-	assert.expect( 11 );
++	assert.expect( 12 );
+ 
+ 	var xml = createWithFriesXML();
+ 
++	assert.equal( jQuery( "qwerty", xml ).length, 1, "Element Selector (simple)" );
+ 	assert.equal( jQuery( "foo_bar", xml ).length, 1, "Element Selector with underscore" );
+ 	assert.equal( jQuery( ".component", xml ).length, 1, "Class selector" );
+ 	assert.equal( jQuery( "[class*=component]", xml ).length, 1, "Attribute selector for class" );
+@@ -1613,7 +1655,7 @@ QUnit.test( "pseudo - :lang", function( assert ) {
+ } );
+ 
+ QUnit.test( "context", function( assert ) {
+-	assert.expect( 21 );
++	assert.expect( 22 );
+ 
+ 	var context,
+ 		selector = ".blog",
+@@ -1695,6 +1737,16 @@ QUnit.test( "context", function( assert ) {
+ 	} else {
+ 		assert.ok( "skip", ":has not supported in selector-native" );
+ 	}
++
++	context = document.createDocumentFragment();
++	context.appendChild( document.createElement( "em" ) );
++	context.appendChild( document.createElement( "span" ) );
++
++	assert.deepEqual(
++		jQuery( "~ span", context.firstChild ).get(),
++		[ context.lastChild ],
++		"DocumentFragment context: leading sibling combinator expands context to fragment"
++	);
+ } );
+ 
+ // Support: IE 11+

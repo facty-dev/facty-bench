@@ -1,0 +1,7 @@
+{
+ "number": 5137,
+ "title": "test: remove unused function arguments in params",
+ "body": "",
+ "diff": "diff --git a/test/Route.js b/test/Route.js\nindex 64dbad60ce9..2a37b9a4839 100644\n--- a/test/Route.js\n+++ b/test/Route.js\n@@ -124,7 +124,7 @@ describe('Route', function(){\n       var req = { method: 'POST', url: '/' };\n       var route = new Route('');\n \n-      route.get(function(req, res, next) {\n+      route.get(function () {\n         throw new Error('not me!');\n       })\n \n@@ -198,7 +198,7 @@ describe('Route', function(){\n       var req = { order: '', method: 'GET', url: '/' };\n       var route = new Route('');\n \n-      route.all(function(req, res, next){\n+      route.all(function () {\n         throw new Error('foobar');\n       });\n \n@@ -224,7 +224,7 @@ describe('Route', function(){\n       var req = { method: 'GET', url: '/' };\n       var route = new Route('');\n \n-      route.get(function(req, res, next){\n+      route.get(function () {\n         throw new Error('boom!');\n       });\n \n",
+ "repo": "expressjs/express"
+}

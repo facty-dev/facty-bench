@@ -1,0 +1,7 @@
+{
+ "number": 6137,
+ "title": "Refactor: simplify `acceptsLanguages` implementation using spread operator",
+ "body": "Refactored `req.acceptsLanguages` to use the spread operator for passing arguments directly to `accept.languages`, eliminating the need for `.apply`. This approach improves readability and streamlines the function call.",
+ "diff": "diff --git a/lib/request.js b/lib/request.js\nindex d8e52630788..63e0c1cd607 100644\n--- a/lib/request.js\n+++ b/lib/request.js\n@@ -169,9 +169,8 @@ req.acceptsCharsets = function(){\n  * @public\n  */\n \n-req.acceptsLanguages = function(){\n-  var accept = accepts(this);\n-  return accept.languages.apply(accept, arguments);\n+req.acceptsLanguages = function(...languages) {\n+  return accepts(this).languages(...languages);\n };\n \n /**\n",
+ "repo": "expressjs/express"
+}

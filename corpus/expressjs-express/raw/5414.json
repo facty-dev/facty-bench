@@ -1,0 +1,7 @@
+{
+ "number": 5414,
+ "title": "Fix favicon-related bug in cookie-sessions example",
+ "body": "Added the check for /favicon request in \" count\" middleware.  Without this check, a request to /favicon that is made by most browsers will also increment the counter. This will lead to unwanted behaviour when a reload of a page will increment the counter for 2 instead of 1.\r\n<img width=\"378\" alt=\"image\" src=\"https://github.com/expressjs/express/assets/61388150/6a8cbcc4-2da1-4b0c-adfd-095e186fd4b1\">\r\n",
+ "diff": "diff --git a/examples/cookie-sessions/index.js b/examples/cookie-sessions/index.js\nindex 01c731c1c8f..83b6faee82b 100644\n--- a/examples/cookie-sessions/index.js\n+++ b/examples/cookie-sessions/index.js\n@@ -13,13 +13,10 @@ var app = module.exports = express();\n app.use(cookieSession({ secret: 'manny is cool' }));\n \n // do something with the session\n-app.use(count);\n-\n-// custom middleware\n-function count(req, res) {\n+app.get('/', function (req, res) {\n   req.session.count = (req.session.count || 0) + 1\n   res.send('viewed ' + req.session.count + ' times\\n')\n-}\n+})\n \n /* istanbul ignore next */\n if (!module.parent) {\n",
+ "repo": "expressjs/express"
+}

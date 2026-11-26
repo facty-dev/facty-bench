@@ -1,0 +1,7 @@
+{
+ "number": 4574,
+ "title": "Update CI",
+ "body": "- Update 12 series to Node.js@12.22\n- Update 10 series to Node.js@10.24\n- Fix missing Node.js@8.17 in AppVeyor (Travis CI was using 8.17 but AppVeyor was using 8.16)\n\nSigned-off-by: Aravind Nair <22199259+aravindvnair99@users.noreply.github.com>",
+ "diff": "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\nindex 27a4b27014a..b73dd0cbf50 100644\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -72,13 +72,13 @@ jobs:\n           npm-i: mocha@7.2.0\n \n         - name: Node.js 10.x\n-          node-version: \"10.23\"\n+          node-version: \"10.24\"\n \n         - name: Node.js 11.x\n           node-version: \"11.15\"\n \n         - name: Node.js 12.x\n-          node-version: \"12.18\"\n+          node-version: \"12.22\"\n \n     steps:\n     - uses: actions/checkout@v2\ndiff --git a/appveyor.yml b/appveyor.yml\nindex 4b3ed77bf25..79180000d82 100644\n--- a/appveyor.yml\n+++ b/appveyor.yml\n@@ -9,11 +9,11 @@ environment:\n     - nodejs_version: \"5.12\"\n     - nodejs_version: \"6.17\"\n     - nodejs_version: \"7.10\"\n-    - nodejs_version: \"8.16\"\n+    - nodejs_version: \"8.17\"\n     - nodejs_version: \"9.11\"\n-    - nodejs_version: \"10.23\"\n+    - nodejs_version: \"10.24\"\n     - nodejs_version: \"11.15\"\n-    - nodejs_version: \"12.18\"\n+    - nodejs_version: \"12.22\"\n cache:\n   - node_modules\n install:\n",
+ "repo": "expressjs/express"
+}

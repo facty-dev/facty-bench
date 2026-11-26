@@ -1,0 +1,7 @@
+{
+ "number": 6644,
+ "title": "lint: add --fix flag to automatic fix linting issue",
+ "body": "The `lint` script has been updated to automatically fix linting issues when running ESLint.",
+ "diff": "diff --git a/package.json b/package.json\nindex 104528ab71d..19f2ad9f56c 100644\n--- a/package.json\n+++ b/package.json\n@@ -91,6 +91,7 @@\n   ],\n   \"scripts\": {\n     \"lint\": \"eslint .\",\n+    \"lint:fix\": \"eslint . --fix\",\n     \"test\": \"mocha --require test/support/env --reporter spec --check-leaks test/ test/acceptance/\",\n     \"test-ci\": \"nyc --exclude examples --exclude test --exclude benchmarks --reporter=lcovonly --reporter=text npm test\",\n     \"test-cov\": \"nyc --exclude examples --exclude test --exclude benchmarks --reporter=html --reporter=text npm test\",\n",
+ "repo": "expressjs/express"
+}

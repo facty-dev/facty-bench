@@ -1,0 +1,7 @@
+{
+ "number": 4714,
+ "title": "tests: make app.listen test shorter",
+ "body": "The `app.del` endpoint is not necessary for this particular test.",
+ "diff": "diff --git a/test/app.listen.js b/test/app.listen.js\nindex a78d16e4e1a..9d54ca5244d 100644\n--- a/test/app.listen.js\n+++ b/test/app.listen.js\n@@ -5,10 +5,6 @@ describe('app.listen()', function(){\n   it('should wrap with an HTTP server', function(done){\n     var app = express();\n \n-    app.del('/tobi', function(req, res){\n-      res.end('deleted tobi!');\n-    });\n-\n     var server = app.listen(9999, function(){\n       server.close();\n       done();\n",
+ "repo": "expressjs/express"
+}

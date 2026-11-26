@@ -1,0 +1,7 @@
+{
+ "number": 5562,
+ "title": "remove duplicate location test for data uri",
+ "body": "https://github.com/expressjs/express/pull/5561/files#r1537721155 cc @wa-Nadoo",
+ "diff": "diff --git a/test/res.location.js b/test/res.location.js\nindex c80b38de6b8..141ee901310 100644\n--- a/test/res.location.js\n+++ b/test/res.location.js\n@@ -116,18 +116,6 @@ describe('res', function(){\n         .expect(200, done)\n     })\n \n-    it('should encode data uri', function (done) {\n-      var app = express()\n-      app.use(function (req, res) {\n-        res.location('data:text/javascript,export default () => { }').end();\n-      });\n-\n-      request(app)\n-        .get('/')\n-        .expect('Location', 'data:text/javascript,export%20default%20()%20=%3E%20%7B%20%7D')\n-        .expect(200, done)\n-    })\n-\n     it('should consistently handle non-string input: boolean', function (done) {\n       var app = express()\n       app.use(function (req, res) {\n",
+ "repo": "expressjs/express"
+}

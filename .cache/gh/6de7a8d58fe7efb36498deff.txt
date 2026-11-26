@@ -1,0 +1,14 @@
+diff --git a/build/tasks/minify.js b/build/tasks/minify.js
+index 1a6ddbd4aa..6d3c6c568b 100644
+--- a/build/tasks/minify.js
++++ b/build/tasks/minify.js
+@@ -34,7 +34,8 @@ module.exports = ( grunt ) => {
+ 					}
+ 				);
+ 
+-				grunt.file.write( dest, code );
++				// Can't seem to get SWC to not use CRLF on Windows, so replace them with LF.
++				grunt.file.write( dest, code.replace( /\r\n/g, "\n" ) );
+ 
+ 				if ( sourceMapFilename ) {
+ 

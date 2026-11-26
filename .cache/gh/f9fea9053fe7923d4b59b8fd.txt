@@ -1,0 +1,59 @@
+diff --git a/.release-it.js b/.release-it.js
+index 680def4585..871ee2eebf 100644
+--- a/.release-it.js
++++ b/.release-it.js
+@@ -16,7 +16,7 @@ module.exports = {
+ 	hooks: {
+ 		"before:init": "./build/release/pre-release.sh",
+ 		"after:version:bump":
+-			"sed -i '' -e 's|main/AUTHORS.txt|${version}/AUTHORS.txt|' package.json",
++			"sed -i '' -e 's|3.x-stable/AUTHORS.txt|${version}/AUTHORS.txt|' package.json",
+ 		"after:bump": "cross-env VERSION=${version} npm run build:all",
+ 		"before:git:release": "git add -f dist/ dist-module/ changelog.md",
+ 		"after:release": "echo 'Run the following to complete the release:' && " +
+@@ -30,7 +30,7 @@ module.exports = {
+ 		commitMessage: "Release: ${version}",
+ 		getLatestTagFromAllRefs: true,
+ 		pushRepo: "git@github.com:jquery/jquery.git",
+-		requireBranch: "main",
++		requireBranch: "3.x-stable",
+ 		requireCleanWorkingDir: true,
+ 		commit: true,
+ 		commitArgs: [ "-S" ],
+diff --git a/build/release/post-release.sh b/build/release/post-release.sh
+index 0768b6f708..c85edf95bd 100755
+--- a/build/release/post-release.sh
++++ b/build/release/post-release.sh
+@@ -59,7 +59,7 @@ fi
+ cd -
+ 
+ # Restore AUTHORS URL
+-sed -i '' -e "s|$1/AUTHORS.txt|main/AUTHORS.txt|" package.json
++sed -i '' -e "s|$1/AUTHORS.txt|3.x-stable/AUTHORS.txt|" package.json
+ git add package.json
+ 
+ # Remove built files from tracking.
+@@ -69,8 +69,8 @@ git add package.json
+ npm run build:clean
+ git rm --cached -r dist/ dist-module/
+ git add dist/package.json dist/wrappers dist-module/package.json dist-module/wrappers
+-git commit -S -m "Release: remove dist files from main branch"
++git commit -S -m "Release: remove dist files from 3.x-stable branch"
+ 
+ # Wait for confirmation from user to push changes
+-read -p "Press enter to push changes to main branch"
++read -p "Press enter to push changes to 3.x-stable branch"
+ git push
+diff --git a/package.json b/package.json
+index c01bfa7e4c..468eb2ee2e 100644
+--- a/package.json
++++ b/package.json
+@@ -46,7 +46,7 @@
+   "homepage": "https://jquery.com",
+   "author": {
+     "name": "OpenJS Foundation and other contributors",
+-    "url": "https://github.com/jquery/jquery/blob/main/AUTHORS.txt"
++    "url": "https://github.com/jquery/jquery/blob/3.x-stable/AUTHORS.txt"
+   },
+   "repository": {
+     "type": "git",

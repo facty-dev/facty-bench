@@ -1,0 +1,6 @@
+{
+ "number": 5933,
+ "title": "CSS: Empty the computeTableStyleTests probe table when it might be reused",
+ "body": "Fixes gh-5932\n\nSize diff vs. main feaa9fcdb68cdeadf013d97d8fd40848d4618578:\n```\n   raw     gz     br Filename\n   +11     +5     +5 dist/jquery.min.js\n   +11     +4    +13 dist/jquery.slim.min.js\n   +11     +4    +13 dist-module/jquery.module.min.js\n   +11     +3     +3 dist-module/jquery.slim.module.min.js\n```",
+ "diff": "diff --git a/src/css/support.js b/src/css/support.js\nindex 1c9decdb88..875b6fc317 100644\n--- a/src/css/support.js\n+++ b/src/css/support.js\n@@ -44,7 +44,7 @@ function computeTableStyleTests() {\n \n \t// Don't run until window is visible\n \tif ( table.offsetWidth === 0 ) {\n-\t\tdocumentElement.removeChild( table );\n+\t\tdocumentElement.removeChild( table ).textContent = \"\";\n \t\treturn;\n \t}\n \n"
+}

@@ -1,0 +1,134 @@
+diff --git a/.github/workflows/browserstack-dispatch.yml b/.github/workflows/browserstack-dispatch.yml
+index 7c551f2d34..3721c752e9 100644
+--- a/.github/workflows/browserstack-dispatch.yml
++++ b/.github/workflows/browserstack-dispatch.yml
+@@ -43,7 +43,7 @@ jobs:
+       BROWSERSTACK_USERNAME: ${{ secrets.BROWSERSTACK_USERNAME }}
+       BROWSERSTACK_ACCESS_KEY: ${{ secrets.BROWSERSTACK_ACCESS_KEY }}
+     steps:
+-      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
++      - uses: actions/checkout@9bb56186c3b09b4f86b1c65136769dd318469633 # v4.1.2
+ 
+       - uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
+         with:
+diff --git a/.github/workflows/browserstack.yml b/.github/workflows/browserstack.yml
+index 07313a11e8..45f976583d 100644
+--- a/.github/workflows/browserstack.yml
++++ b/.github/workflows/browserstack.yml
+@@ -37,7 +37,7 @@ jobs:
+           - '__iOS_15'
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
++        uses: actions/checkout@9bb56186c3b09b4f86b1c65136769dd318469633 # v4.1.2
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+         uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
+@@ -45,7 +45,7 @@ jobs:
+           node-version: ${{ env.NODE_VERSION }}
+ 
+       - name: Cache
+-        uses: actions/cache@ab5e6d0c87105b4c9c2047343972218f562e4319 # v4.0.1
++        uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9 # v4.0.2
+         with:
+           path: ~/.npm
+           key: ${{ runner.os }}-node-${{ env.NODE_VERSION }}-npm-lock-${{ hashFiles('**/package-lock.json') }}
+diff --git a/.github/workflows/codeql-analysis.yml b/.github/workflows/codeql-analysis.yml
+index 5aba1ebe87..d2ec7727b5 100644
+--- a/.github/workflows/codeql-analysis.yml
++++ b/.github/workflows/codeql-analysis.yml
+@@ -20,7 +20,7 @@ jobs:
+ 
+     steps:
+       - name: Checkout repository
+-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
++        uses: actions/checkout@9bb56186c3b09b4f86b1c65136769dd318469633 # v4.1.2
+         with:
+           # We must fetch at least the immediate parents so that if this is
+           # a pull request then we can checkout the head.
+@@ -33,7 +33,7 @@ jobs:
+ 
+       # Initializes the CodeQL tools for scanning.
+       - name: Initialize CodeQL
+-        uses: github/codeql-action/init@8a470fddafa5cbb6266ee11b37ef4d8aae19c571 # v3.24.6
++        uses: github/codeql-action/init@1b1aada464948af03b950897e5eb522f92603cc2 # v3.24.9
+         # Override language selection by uncommenting this and choosing your languages
+         # with:
+         #   languages: go, javascript, csharp, python, cpp, java
+@@ -41,7 +41,7 @@ jobs:
+       # Autobuild attempts to build any compiled languages  (C/C++, C#, or Java).
+       # If this step fails, then you should remove it and run the build manually (see below)
+       - name: Autobuild
+-        uses: github/codeql-action/autobuild@8a470fddafa5cbb6266ee11b37ef4d8aae19c571 # v3.24.6
++        uses: github/codeql-action/autobuild@1b1aada464948af03b950897e5eb522f92603cc2 # v3.24.9
+ 
+       # ℹ️ Command-line programs to run using the OS shell.
+       # 📚 https://docs.github.com/en/actions/using-workflows/workflow-syntax-for-github-actions#jobsjob_idstepsrun
+@@ -55,4 +55,4 @@ jobs:
+       #   make release
+ 
+       - name: Perform CodeQL Analysis
+-        uses: github/codeql-action/analyze@8a470fddafa5cbb6266ee11b37ef4d8aae19c571 # v3.24.6
++        uses: github/codeql-action/analyze@1b1aada464948af03b950897e5eb522f92603cc2 # v3.24.9
+diff --git a/.github/workflows/filestash.yml b/.github/workflows/filestash.yml
+index ed5777f92f..1c7a492326 100644
+--- a/.github/workflows/filestash.yml
++++ b/.github/workflows/filestash.yml
+@@ -17,7 +17,7 @@ jobs:
+     name: Update Filestash
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
++        uses: actions/checkout@9bb56186c3b09b4f86b1c65136769dd318469633 # v4.1.2
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+         uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
+@@ -25,7 +25,7 @@ jobs:
+           node-version: ${{ env.NODE_VERSION }}
+ 
+       - name: Cache
+-        uses: actions/cache@ab5e6d0c87105b4c9c2047343972218f562e4319 # v4.0.1
++        uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9 # v4.0.2
+         with:
+           path: ~/.npm
+           key: ${{ runner.os }}-node-${{ env.NODE_VERSION }}-npm-lock-${{ hashFiles('**/package-lock.json') }}
+diff --git a/.github/workflows/node.js.yml b/.github/workflows/node.js.yml
+index 7e681b6121..a7868bd056 100644
+--- a/.github/workflows/node.js.yml
++++ b/.github/workflows/node.js.yml
+@@ -42,7 +42,7 @@ jobs:
+             NPM_SCRIPT: "test:firefox"
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
++        uses: actions/checkout@9bb56186c3b09b4f86b1c65136769dd318469633 # v4.1.2
+ 
+       - name: Use Node.js ${{ matrix.NODE_VERSION }}
+         uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
+@@ -50,7 +50,7 @@ jobs:
+           node-version: ${{ matrix.NODE_VERSION }}
+ 
+       - name: Cache
+-        uses: actions/cache@ab5e6d0c87105b4c9c2047343972218f562e4319 # v4.0.1
++        uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9 # v4.0.2
+         with:
+           path: ~/.npm
+           key: ${{ runner.os }}-node-${{ matrix.NODE_VERSION }}-npm-lock-${{ hashFiles('**/package-lock.json') }}
+@@ -83,7 +83,7 @@ jobs:
+     name: test:safari - Safari
+     steps:
+       - name: Checkout
+-        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4.1.1
++        uses: actions/checkout@9bb56186c3b09b4f86b1c65136769dd318469633 # v4.1.2
+ 
+       - name: Use Node.js ${{ env.NODE_VERSION }}
+         uses: actions/setup-node@60edb5dd545a775178f52524783378180af0d1f8 # v4.0.2
+@@ -91,7 +91,7 @@ jobs:
+           node-version: ${{ env.NODE_VERSION }}
+ 
+       - name: Cache
+-        uses: actions/cache@ab5e6d0c87105b4c9c2047343972218f562e4319 # v4.0.1
++        uses: actions/cache@0c45773b623bea8c8e75f6c82b208c3cf94ea4f9 # v4.0.2
+         with:
+           path: ~/.npm
+           key: ${{ runner.os }}-node-${{ env.NODE_VERSION }}-npm-lock-${{ hashFiles('**/package-lock.json') }}

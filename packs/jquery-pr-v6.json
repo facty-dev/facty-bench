@@ -1,0 +1,50 @@
+{
+ "id": "jquery-pr-ready",
+ "version": "0.6.0",
+ "revision": 6,
+ "note": "one rule, ablation-selected: every other rule fired zero times or cost precision on holdout",
+ "vocabulary": [
+  {
+   "name": "hasIssueReference",
+   "question": "Does the PR body reference an issue number or link for a non-trivial change?"
+  },
+  {
+   "name": "isTrivialChange",
+   "question": "Is the change limited to typos, comments, formatting, or similarly trivial edits?"
+  },
+  {
+   "name": "isBuildReleaseOrDocsChore",
+   "question": "Is the change solely a build, release, or documentation chore?"
+  },
+  {
+   "name": "addsOrChangesPublicApi",
+   "question": "Does the diff add or change a public jQuery API?"
+  },
+  {
+   "name": "publicApiAgreementShown",
+   "question": "Does the PR body show prior agreement or an approved issue for the new or changed public API?"
+  },
+  {
+   "name": "addsOrUpdatesTests",
+   "question": "Does the diff add or update tests that exercise the fix or feature?"
+  },
+  {
+   "name": "testsDemonstrateChange",
+   "question": "Do the added or updated tests fail without the change and pass with it, based on the diff and body?"
+  },
+  {
+   "name": "descriptionMatchesDiff",
+   "question": "Does the PR description accurately describe what the diff actually changes?"
+  }
+ ],
+ "rules": [
+  {
+   "id": "R5",
+   "when": {
+    "descriptionMatchesDiff": false
+   },
+   "blocks": "R5",
+   "why": "the description does not match what the diff does"
+  }
+ ]
+}

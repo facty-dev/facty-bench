@@ -1,0 +1,7 @@
+{
+ "number": 5490,
+ "title": "Update support Node.js@18 in the CI ",
+ "body": "### Main Changes\r\n\r\nAdd support for Node 18.19.1 in the CI and appveyor (c7e075814e1cd973e8c43aa959d192a8eb3c68c4)\r\n\r\nNote: Node 18.19.1 is last version available\r\n\r\n### Changelog\r\n- c7e075814e1cd973e8c43aa959d192a8eb3c68c4 build: support Node.js 18.19.1 by @UlisesGascon\r\n\r\n\r\n\r\n",
+ "diff": "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\nindex b545e8bd0d1..5bef1f67edf 100644\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -107,7 +107,7 @@ jobs:\n           node-version: \"17.9\"\n \n         - name: Node.js 18.x\n-          node-version: \"18.17\"\n+          node-version: \"18.19\"\n \n         - name: Node.js 19.x\n           node-version: \"19.9\"\ndiff --git a/appveyor.yml b/appveyor.yml\nindex 44af842e858..b865082930f 100644\n--- a/appveyor.yml\n+++ b/appveyor.yml\n@@ -19,7 +19,7 @@ environment:\n     - nodejs_version: \"15.14\"\n     - nodejs_version: \"16.20\"\n     - nodejs_version: \"17.9\"\n-    - nodejs_version: \"18.17\"\n+    - nodejs_version: \"18.19\"\n     - nodejs_version: \"19.9\"\n cache:\n   - node_modules\n",
+ "repo": "expressjs/express"
+}

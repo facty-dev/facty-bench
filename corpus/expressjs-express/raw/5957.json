@@ -1,0 +1,7 @@
+{
+ "number": 5957,
+ "title": "Method functions with no path should error",
+ "body": "https://github.com/expressjs/express/issues/5955",
+ "diff": "diff --git a/test/app.router.js b/test/app.router.js\nindex 8e427bd6dc7..fdf20f33d2f 100644\n--- a/test/app.router.js\n+++ b/test/app.router.js\n@@ -55,6 +55,17 @@ describe('app.router', function(){\n         .expect(200, done)\n       })\n \n+      it('should not support ' + method.toUpperCase() + ' without a path', function () {\n+        if (method === 'get' || (method === 'query' && shouldSkipQuery(process.versions.node))) {\n+          this.skip();\n+        }\n+        var app = express();\n+\n+        assert.throws(function () {\n+          app[method](function (req, res) { });\n+        });\n+      });\n+\n       it('should reject numbers for app.' + method, function(){\n         var app = express();\n         assert.throws(app[method].bind(app, '/', 3), /Number/)\n",
+ "repo": "expressjs/express"
+}

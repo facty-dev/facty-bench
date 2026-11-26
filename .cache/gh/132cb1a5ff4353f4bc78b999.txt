@@ -1,0 +1,13 @@
+diff --git a/src/selector.js b/src/selector.js
+index 51dcf2e791..9ea483183c 100644
+--- a/src/selector.js
++++ b/src/selector.js
+@@ -136,7 +136,7 @@ var i,
+ 	// CSS escapes
+ 	// https://www.w3.org/TR/CSS21/syndata.html#escaped-characters
+ 	runescape = new RegExp( "\\\\[\\da-fA-F]{1,6}" + whitespace +
+-		"?|\\\\([^\\r\\n\\f])", "g" ),
++		"?|\\\\([^\\da-fA-F\\r\\n\\f])", "g" ),
+ 	funescape = function( escape, nonHex ) {
+ 		var high = "0x" + escape.slice( 1 ) - 0x10000;
+ 

@@ -1,0 +1,6 @@
+{
+ "number": 5422,
+ "title": "Build: update jenkins script to only build",
+ "body": "- this will soon be replaced by a new GH actions workflow\r\n\r\n### Checklist ###\r\n<!--\r\nMark an `[x]` for completed items, if you're not sure leave them unchecked and we can assist.\r\n-->\r\n\r\n* [x] New tests have been added to show the fix or feature works\r\n* [x] If needed, a docs issue/PR was created at https://github.com/jquery/api.jquery.com\r\n\r\n<!--\r\nThanks! Bots and humans will be around shortly to check it out.\r\n-->\r\n",
+ "diff": "diff --git a/package.json b/package.json\nindex 40cafcc11e..c976f42ca6 100644\n--- a/package.json\n+++ b/package.json\n@@ -45,7 +45,7 @@\n     \"build\": \"node ./build/command.js\",\n     \"build:all\": \"node -e \\\"require('./build/tasks/build.js').buildDefaultFiles()\\\"\",\n     \"build:main\": \"node -e \\\"require('./build/tasks/build.js').build()\\\"\",\n-    \"jenkins\": \"npm run pretest && npm run test:browserless\",\n+    \"jenkins\": \"npm run build:all\",\n     \"lint:dev\": \"eslint --cache .\",\n     \"lint:json\": \"jsonlint --quiet package.json\",\n     \"lint\": \"concurrently -r \\\"npm:lint:dev\\\" \\\"npm:lint:json\\\"\",\n"
+}

@@ -1,0 +1,44 @@
+diff --git a/test/unit/core.js b/test/unit/core.js
+index 2bd73fa9bf..8a41616761 100644
+--- a/test/unit/core.js
++++ b/test/unit/core.js
+@@ -1611,7 +1611,7 @@ QUnit.test( "jQuery.contains in SVG (jQuery trac-10832)", function( assert ) {
+ 
+ 	assert.ok( jQuery.contains( svg, svg.firstChild ), "root child" );
+ 	assert.ok( jQuery.contains( svg.firstChild, svg.firstChild.firstChild ), "element child" );
+-	assert.ok( jQuery.contains( svg, svg.firstChild.firstChild ), "root granchild" );
++	assert.ok( jQuery.contains( svg, svg.firstChild.firstChild ), "root grandchild" );
+ 	assert.ok( !jQuery.contains( svg.firstChild.firstChild, svg.firstChild ),
+ 		"parent (negative)" );
+ } );
+diff --git a/test/unit/event.js b/test/unit/event.js
+index dac53ed93d..60ac575f72 100644
+--- a/test/unit/event.js
++++ b/test/unit/event.js
+@@ -1672,9 +1672,9 @@ QUnit.test( ".on()/.off()", function( assert ) {
+ 
+ 	// Test binding with different this object, event data, and trigger data
+ 	jQuery( "#body" ).on( "click", "#foo", true, function( e, data ) {
+-		assert.equal( e.data, true, "on with with different this object, event data, and trigger data" );
+-		assert.equal( this.foo, "bar", "on with with different this object, event data, and trigger data" );
+-		assert.equal( data, true, "on with with different this object, event data, and trigger data" );
++		assert.equal( e.data, true, "on with different this object, event data, and trigger data" );
++		assert.equal( this.foo, "bar", "on with different this object, event data, and trigger data" );
++		assert.equal( data, true, "on with different this object, event data, and trigger data" );
+ 	}.bind( { "foo": "bar" } ) );
+ 	jQuery( "#foo" ).trigger( "click", true );
+ 	jQuery( "#body" ).off( "click", "#foo" );
+diff --git a/test/unit/manipulation.js b/test/unit/manipulation.js
+index f4941b8904..c5d600c2f5 100644
+--- a/test/unit/manipulation.js
++++ b/test/unit/manipulation.js
+@@ -2343,8 +2343,7 @@ testIframe(
+ 
+ // We need to simulate cross-domain requests with the feature that
+ // both 127.0.0.1 and localhost point to the mock http server.
+-// Skip the the test if we are not in localhost but make sure we run
+-// it in Karma.
++// Skip the test if we are not in localhost.
+ QUnit[
+ 	includesModule( "ajax" ) && location.hostname === "localhost" ?
+ 		"test" :

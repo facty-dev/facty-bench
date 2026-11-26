@@ -1,0 +1,91 @@
+diff --git a/src/core.js b/src/core.js
+index 268b0431f0..b2203cc7ca 100644
+--- a/src/core.js
++++ b/src/core.js
+@@ -121,13 +121,7 @@ jQuery.fn = jQuery.prototype = {
+ 
+ 	end: function() {
+ 		return this.prevObject || this.constructor();
+-	},
+-
+-	// For internal use only.
+-	// Behaves like an Array's method, not like a jQuery method.
+-	push: push,
+-	sort: arr.sort,
+-	splice: arr.splice
++	}
+ };
+ 
+ jQuery.extend = jQuery.fn.extend = function() {
+diff --git a/src/deprecated.js b/src/deprecated.js
+index c5d0a8d70a..84ed0cdeee 100644
+--- a/src/deprecated.js
++++ b/src/deprecated.js
+@@ -3,13 +3,16 @@ define( [
+ 	"./core/nodeName",
+ 	"./core/camelCase",
+ 	"./core/toType",
++	"./var/arr",
+ 	"./var/isFunction",
+ 	"./var/isWindow",
++	"./var/push",
+ 	"./var/slice",
+ 
+ 	"./deprecated/ajax-event-alias",
+ 	"./deprecated/event"
+-], function( jQuery, nodeName, camelCase, toType, isFunction, isWindow, slice ) {
++], function( jQuery, nodeName, camelCase, toType, arr, isFunction, isWindow,
++	push, slice ) {
+ 
+ "use strict";
+ 
+@@ -90,4 +93,11 @@ jQuery.trim = function( text ) {
+ jQuery.expr[ ":" ] = jQuery.expr.filters = jQuery.expr.pseudos;
+ jQuery.unique = jQuery.uniqueSort;
+ 
++// Those methods behave like an Array's methods, not like jQuery ones.
++jQuery.fn.extend( {
++	push: push,
++	sort: arr.sort,
++	splice: arr.splice
++} );
++
+ } );
+diff --git a/test/unit/deprecated.js b/test/unit/deprecated.js
+index 605dd5bfcf..cbc7316b6b 100644
+--- a/test/unit/deprecated.js
++++ b/test/unit/deprecated.js
+@@ -724,4 +724,33 @@ QUnit.test( "jQuery.unique", function( assert ) {
+ 		"jQuery.unique is an alias of jQuery.uniqueSort" );
+ } );
+ 
++	// (assertion removed by mutation)
++	// (assertion removed by mutation)
++
++	var elem = jQuery( "<div id='2'></div>" ),
++		div1 = document.createElement( "div" ),
++		div3 = document.createElement( "div" ),
++		div4 = document.createElement( "div" );
++
++	div1.id = "1";
++	div3.id = "3";
++	div4.id = "4";
++
++	elem.push( div1 );
++	// (assertion removed by mutation)
++
++	elem.sort( function( a, b ) {
++		return Number( a.id ) - Number( b.id );
++	} );
++	// (assertion removed by mutation)
++
++	elem.splice( 1, 1, div4, div3 );
++	// (assertion removed by mutation)
++	// (assertion removed by mutation)
++		elem[ 0 ].id,
++		elem[ 1 ].id,
++		elem[ 2 ].id
++	].join( "," ), "1,4,3", "splice works" );
++} );
++
+ }

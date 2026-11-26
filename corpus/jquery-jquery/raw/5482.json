@@ -1,0 +1,6 @@
+{
+ "number": 5482,
+ "title": "Tests: include github ref in concurrency group",
+ "body": "3.x version of #5481 \r\n\r\n### Summary ###\r\n<!--\r\nDescribe what this PR does. All but trivial changes (e.g. typos)\r\nshould start with an issue. Mention the issue number here.\r\n-->\r\n- fixes cancelled workflows when multiple PRs are merged in quick succession to both the main and 3.x-stable branches\r\n\r\n### Checklist ###\r\n<!--\r\nMark an `[x]` for completed items, if you're not sure leave them unchecked and we can assist.\r\n-->\r\n\r\n* [x] New tests have been added to show the fix or feature works\r\n* [x] If needed, a docs issue/PR was created at https://github.com/jquery/api.jquery.com\r\n\r\n<!--\r\nThanks! Bots and humans will be around shortly to check it out.\r\n-->\r\n",
+ "diff": "diff --git a/.github/workflows/browserstack.yml b/.github/workflows/browserstack.yml\nindex e3a2504603..b6a917b144 100644\n--- a/.github/workflows/browserstack.yml\n+++ b/.github/workflows/browserstack.yml\n@@ -15,7 +15,7 @@ jobs:\n       NODE_VERSION: 20.x\n     name: ${{ matrix.BROWSER }}\n     concurrency:\n-      group: ${{ github.workflow }} ${{ matrix.BROWSER }}\n+      group: ${{ matrix.BROWSER }}-${{ github.ref }}\n     timeout-minutes: 30\n     strategy:\n       fail-fast: false\n"
+}

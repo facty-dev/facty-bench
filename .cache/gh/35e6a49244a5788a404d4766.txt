@@ -1,0 +1,40 @@
+diff --git a/lib/utils.js b/lib/utils.js
+index bd81ac7f6d9..a9ef259ff1e 100644
+--- a/lib/utils.js
++++ b/lib/utils.js
+@@ -157,6 +157,7 @@ exports.compileETag = function(val) {
+ 
+   switch (val) {
+     case true:
++    case 'weak':
+       fn = exports.wetag;
+       break;
+     case false:
+@@ -164,9 +165,6 @@ exports.compileETag = function(val) {
+     case 'strong':
+       fn = exports.etag;
+       break;
+-    case 'weak':
+-      fn = exports.wetag;
+-      break;
+     default:
+       throw new TypeError('unknown value for etag function: ' + val);
+   }
+@@ -191,6 +189,7 @@ exports.compileQueryParser = function compileQueryParser(val) {
+ 
+   switch (val) {
+     case true:
++    case 'simple':
+       fn = querystring.parse;
+       break;
+     case false:
+@@ -199,9 +198,6 @@ exports.compileQueryParser = function compileQueryParser(val) {
+     case 'extended':
+       fn = parseExtendedQueryString;
+       break;
+-    case 'simple':
+-      fn = querystring.parse;
+-      break;
+     default:
+       throw new TypeError('unknown value for query parser function: ' + val);
+   }

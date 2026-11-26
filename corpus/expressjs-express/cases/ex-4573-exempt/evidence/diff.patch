@@ -1,0 +1,152 @@
+diff --git a/examples/auth/views/login.ejs b/examples/auth/views/login.ejs
+index 948c5d1c904..8a20411a2ca 100644
+--- a/examples/auth/views/login.ejs
++++ b/examples/auth/views/login.ejs
+@@ -1,6 +1,5 @@
+ 
+-<% var title = 'Authentication Example' %>
+-<% include head %>
++<%- include('head', { title: 'Authentication Example' }) -%>
+ 
+ <h1>Login</h1>
+ <%- message %>
+@@ -19,4 +18,4 @@ Try accessing <a href="/restricted">/restricted</a>, then authenticate with "tj"
+   </p>
+ </form>
+ 
+-<% include foot %>
++<%- include('foot') -%>
+diff --git a/examples/ejs/views/users.html b/examples/ejs/views/users.html
+index b0640750f2a..dad24625e65 100644
+--- a/examples/ejs/views/users.html
++++ b/examples/ejs/views/users.html
+@@ -1,4 +1,4 @@
+-<% include header.html %>
++<%- include('header.html') -%>
+ 
+ <h1>Users</h1>
+ <ul id="users">
+@@ -7,4 +7,4 @@ <h1>Users</h1>
+   <% }) %>
+ </ul>
+ 
+-<% include footer.html %>
++<%- include('footer.html') -%>
+diff --git a/examples/error-pages/views/404.ejs b/examples/error-pages/views/404.ejs
+index a72369e2d2c..d992ce02294 100644
+--- a/examples/error-pages/views/404.ejs
++++ b/examples/error-pages/views/404.ejs
+@@ -1,3 +1,3 @@
+-<% include error_header %>
++<%- include('error_header') -%>
+ <h2>Cannot find <%= url %></h2>
+-<% include footer %>
++<%- include('footer') -%>
+diff --git a/examples/error-pages/views/500.ejs b/examples/error-pages/views/500.ejs
+index 8c1e0e80fb8..c9d855f8044 100644
+--- a/examples/error-pages/views/500.ejs
++++ b/examples/error-pages/views/500.ejs
+@@ -1,8 +1,8 @@
+-<% include error_header %>
++<%- include('error_header') -%>
+ <h2>Error: <%= error.message %></h2>
+ <% if (settings['verbose errors']) { %>
+   <pre><%= error.stack %></pre>
+ <% } else { %>
+   <p>An error occurred!</p>
+ <% } %>
+-<% include footer %>
++<%- include('footer') -%>
+diff --git a/examples/route-separation/views/index.ejs b/examples/route-separation/views/index.ejs
+index 2a0b095fa36..7fd75879c11 100644
+--- a/examples/route-separation/views/index.ejs
++++ b/examples/route-separation/views/index.ejs
+@@ -1,4 +1,4 @@
+-<% include header %>
++<%- include('header') -%>
+ 
+ <h1><%= title %></h1>
+ 
+@@ -7,4 +7,4 @@
+   <li>Visit the <a href="/posts">posts</a> page.</li>
+ </ul>
+ 
+-<% include footer %>
++<%- include('footer') -%>
+diff --git a/examples/route-separation/views/posts/index.ejs b/examples/route-separation/views/posts/index.ejs
+index 12303444858..cbcebffebf1 100644
+--- a/examples/route-separation/views/posts/index.ejs
++++ b/examples/route-separation/views/posts/index.ejs
+@@ -1,4 +1,4 @@
+-<% include ../header %>
++<%- include('../header') -%>
+ 
+ <h1>Posts</h1>
+ 
+@@ -9,4 +9,4 @@
+   <% }) %>
+ </dl>
+ 
+-<% include ../footer %>
++<%- include('../footer') -%>
+diff --git a/examples/route-separation/views/users/edit.ejs b/examples/route-separation/views/users/edit.ejs
+index c64160e037f..0ca2df7652d 100644
+--- a/examples/route-separation/views/users/edit.ejs
++++ b/examples/route-separation/views/users/edit.ejs
+@@ -1,4 +1,4 @@
+-<% include ../header %>
++<%- include('../header') -%>
+ 
+ <h1>Editing <%= user.name %></h1>
+ 
+@@ -20,4 +20,4 @@
+   </form>
+ </div>
+ 
+-<% include ../footer %>
++<%- include('../footer') -%>
+diff --git a/examples/route-separation/views/users/index.ejs b/examples/route-separation/views/users/index.ejs
+index 0f97fc691c0..949412a21e1 100644
+--- a/examples/route-separation/views/users/index.ejs
++++ b/examples/route-separation/views/users/index.ejs
+@@ -1,4 +1,4 @@
+-<% include ../header %>
++<%- include('../header') -%>
+ 
+ <h1><%= title %></h1>
+ 
+@@ -11,4 +11,4 @@
+   <% }) %>
+ </div>
+ 
+-<% include ../footer %>
++<%- include('../footer') -%>
+diff --git a/examples/route-separation/views/users/view.ejs b/examples/route-separation/views/users/view.ejs
+index 696abc04504..457bd5399fd 100644
+--- a/examples/route-separation/views/users/view.ejs
++++ b/examples/route-separation/views/users/view.ejs
+@@ -1,4 +1,4 @@
+-<% include ../header %>
++<%- include('../header') -%>
+ 
+ <h1><%= user.name %></h1>
+ 
+@@ -6,4 +6,4 @@
+   <p>Email: <%= user.email %></p>
+ </div>
+ 
+-<% include ../footer %>
++<%- include('../footer') -%>
+diff --git a/package.json b/package.json
+index 6d5ce3742e1..0e78f80c5c7 100644
+--- a/package.json
++++ b/package.json
+@@ -64,7 +64,7 @@
+     "connect-redis": "3.4.2",
+     "cookie-parser": "~1.4.4",
+     "cookie-session": "1.3.3",
+-    "ejs": "2.7.2",
++    "ejs": "3.1.6",
+     "eslint": "2.13.1",
+     "express-session": "1.17.0",
+     "hbs": "4.1.2",

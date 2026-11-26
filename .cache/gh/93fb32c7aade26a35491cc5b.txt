@@ -1,0 +1,88 @@
+diff --git a/src/selector-native.js b/src/selector-native.js
+index 4a334f883d..b8889e9cfd 100644
+--- a/src/selector-native.js
++++ b/src/selector-native.js
+@@ -48,7 +48,11 @@ var hasDuplicate, sortInput,
+ function sortOrder( a, b ) {
+ 
+ 	// Flag for duplicate removal
+-	if ( a === b ) {
++	// Support: IE 11+, Edge 17 - 18+
++	// IE/Edge sometimes throw a "Permission denied" error when strict-comparing
++	// two documents; shallow comparisons work.
++	// eslint-disable-next-line eqeqeq
++	if ( a == b ) {
+ 		hasDuplicate = true;
+ 		return 0;
+ 	}
+@@ -60,7 +64,11 @@ function sortOrder( a, b ) {
+ 	}
+ 
+ 	// Calculate position if both inputs belong to the same document
+-	compare = ( a.ownerDocument || a ) === ( b.ownerDocument || b ) ?
++	// Support: IE 11+, Edge 17 - 18+
++	// IE/Edge sometimes throw a "Permission denied" error when strict-comparing
++	// two documents; shallow comparisons work.
++	// eslint-disable-next-line eqeqeq
++	compare = ( a.ownerDocument || a ) == ( b.ownerDocument || b ) ?
+ 		a.compareDocumentPosition( b ) :
+ 
+ 		// Otherwise we know they are disconnected
+@@ -70,11 +78,20 @@ function sortOrder( a, b ) {
+ 	if ( compare & 1 ) {
+ 
+ 		// Choose the first element that is related to our preferred document
+-		if ( a === document || a.ownerDocument === document &&
++		// Support: IE 11+, Edge 17 - 18+
++		// IE/Edge sometimes throw a "Permission denied" error when strict-comparing
++		// two documents; shallow comparisons work.
++		// eslint-disable-next-line eqeqeq
++		if ( a == document || a.ownerDocument == document &&
+ 			jQuery.contains( document, a ) ) {
+ 			return -1;
+ 		}
+-		if ( b === document || b.ownerDocument === document &&
++
++		// Support: IE 11+, Edge 17 - 18+
++		// IE/Edge sometimes throw a "Permission denied" error when strict-comparing
++		// two documents; shallow comparisons work.
++		// eslint-disable-next-line eqeqeq
++		if ( b == document || b.ownerDocument == document &&
+ 			jQuery.contains( document, b ) ) {
+ 			return 1;
+ 		}
+diff --git a/src/selector.js b/src/selector.js
+index 724af436c6..417b491fcd 100644
+--- a/src/selector.js
++++ b/src/selector.js
+@@ -749,7 +749,11 @@ function setDocument( node ) {
+ 	sortOrder = function( a, b ) {
+ 
+ 		// Flag for duplicate removal
+-		if ( a === b ) {
++		// Support: IE 11+, Edge 17 - 18+
++		// IE/Edge sometimes throw a "Permission denied" error when strict-comparing
++		// two documents; shallow comparisons work.
++		// eslint-disable-next-line eqeqeq
++		if ( a == b ) {
+ 			hasDuplicate = true;
+ 			return 0;
+ 		}
+@@ -780,7 +784,7 @@ function setDocument( node ) {
+ 			// IE/Edge sometimes throw a "Permission denied" error when strict-comparing
+ 			// two documents; shallow comparisons work.
+ 			// eslint-disable-next-line eqeqeq
+-			if ( a === document || a.ownerDocument == preferredDoc &&
++			if ( a == document || a.ownerDocument == preferredDoc &&
+ 				find.contains( preferredDoc, a ) ) {
+ 				return -1;
+ 			}
+@@ -789,7 +793,7 @@ function setDocument( node ) {
+ 			// IE/Edge sometimes throw a "Permission denied" error when strict-comparing
+ 			// two documents; shallow comparisons work.
+ 			// eslint-disable-next-line eqeqeq
+-			if ( b === document || b.ownerDocument == preferredDoc &&
++			if ( b == document || b.ownerDocument == preferredDoc &&
+ 				find.contains( preferredDoc, b ) ) {
+ 				return 1;
+ 			}

@@ -1,0 +1,26 @@
+diff --git a/examples/mvc/controllers/user/index.js b/examples/mvc/controllers/user/index.js
+index ec3ae4c8110..20284c8f988 100644
+--- a/examples/mvc/controllers/user/index.js
++++ b/examples/mvc/controllers/user/index.js
+@@ -14,7 +14,7 @@ exports.before = function(req, res, next){
+   // pretend to query a database...
+   process.nextTick(function(){
+     req.user = db.users[id];
+-    // cant find that user
++    // can't find that user
+     if (!req.user) return next('route');
+     // found it, move on to the routes
+     next();
+diff --git a/lib/response.js b/lib/response.js
+index e3c309744fb..0967dda45c3 100644
+--- a/lib/response.js
++++ b/lib/response.js
+@@ -364,7 +364,7 @@ res.sendStatus = function sendStatus(statusCode) {
+  *         if (yes) {
+  *           res.sendFile('/uploads/' + uid + '/' + file);
+  *         } else {
+- *           res.send(403, 'Sorry! you cant see that.');
++ *           res.send(403, 'Sorry! you can\'t see that.');
+  *         }
+  *       });
+  *     });

@@ -1,0 +1,25 @@
+diff --git a/History.md b/History.md
+index 887a38f182d..4de61a4ba0c 100644
+--- a/History.md
++++ b/History.md
+@@ -1,3 +1,8 @@
++unreleased
++==========
++
++  * Deprecate `res.location("back")` and `res.redirect("back")` magic string
++
+ 4.20.0 / 2024-09-10
+ ==========
+   * deps: serve-static@0.16.0
+diff --git a/lib/response.js b/lib/response.js
+index 76b6b54a3b8..2b654f4c662 100644
+--- a/lib/response.js
++++ b/lib/response.js
+@@ -916,6 +916,7 @@ res.location = function location(url) {
+ 
+   // "back" is an alias for the referrer
+   if (url === 'back') {
++    deprecate('res.location("back"): use res.location(req.get("Referrer") || "/") and refer to https://dub.sh/security-redirect for best practices');
+     loc = this.req.get('Referrer') || '/';
+   } else {
+     loc = String(url);

@@ -1,0 +1,7 @@
+{
+ "number": 5962,
+ "title": "remove --bail from test script",
+ "body": "Original intent of bail was that the test script was used only for local dev, and there was a CI script w/o bail ab8d116f4 \r\n\r\nEventually CI script reused local script, so bail got into CI. 12310c529 \r\n\r\nbail will stop test execution after the first failure\r\n\r\n### aside\r\n\r\ncan run `npm test -- --bail=false` to override it locally or just run your own watch script\r\n\r\nI prefer removing bail instead of changing the ci script to something like passing `-- --bail=false`\r\n```json\r\n\"test-ci\": \"nyc --exclude examples --exclude test --exclude benchmarks --reporter=lcovonly --reporter=text npm test -- --bail=false\"\r\n```",
+ "diff": "diff --git a/package.json b/package.json\nindex c1eff78d974..3a10ae4dc5b 100644\n--- a/package.json\n+++ b/package.json\n@@ -91,7 +91,7 @@\n   ],\n   \"scripts\": {\n     \"lint\": \"eslint .\",\n-    \"test\": \"mocha --require test/support/env --reporter spec --bail --check-leaks test/ test/acceptance/\",\n+    \"test\": \"mocha --require test/support/env --reporter spec --check-leaks test/ test/acceptance/\",\n     \"test-ci\": \"nyc --exclude examples --exclude test --exclude benchmarks --reporter=lcovonly --reporter=text npm test\",\n     \"test-cov\": \"nyc --exclude examples --exclude test --exclude benchmarks --reporter=html --reporter=text npm test\",\n     \"test-tap\": \"mocha --require test/support/env --reporter tap --check-leaks test/ test/acceptance/\"\n",
+ "repo": "expressjs/express"
+}

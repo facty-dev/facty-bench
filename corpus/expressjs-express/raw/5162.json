@@ -1,0 +1,7 @@
+{
+ "number": 5162,
+ "title": "use random port in test so it won't fail on already listening",
+ "body": "In my machine, the docker desktop is using port 9999, so replacing it to 0 so it won't fail...\r\n\r\n```console\r\n$ lsof -i:9999\r\nCOMMAND    PID     USER   FD   TYPE             DEVICE SIZE/OFF NODE NAME\r\ncom.docke 1752 myuser  295u  IPv6 0x83cfbdc03dd8f0bf      0t0  TCP *:distinct (LISTEN)\r\n\r\n$ ps aux | grep 1752\r\nmyuser          1752   0.8  0.1 409650768  83072   ??  S    12:26AM   0:53.99 /Applications/Docker.app/Contents/MacOS/com.docker.backend -watchdog -native-api\r\n```\r\n\r\n\r\n",
+ "diff": "diff --git a/test/app.listen.js b/test/app.listen.js\nindex 0eec582e69a..5b150063b9e 100644\n--- a/test/app.listen.js\n+++ b/test/app.listen.js\n@@ -6,7 +6,7 @@ describe('app.listen()', function(){\n   it('should wrap with an HTTP server', function(done){\n     var app = express();\n \n-    var server = app.listen(9999, function(){\n+    var server = app.listen(0, function () {\n       server.close(done)\n     });\n   })\n",
+ "repo": "expressjs/express"
+}

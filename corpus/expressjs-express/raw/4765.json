@@ -1,0 +1,7 @@
+{
+ "number": 4765,
+ "title": "Correct one app.head test based on test description",
+ "body": "Happened to notice it while reading the tests (might just be a typo):\r\nhttps://github.com/expressjs/express/blob/master/test/app.head.js#L29-L34\r\n\r\nBased on the test description `should output the same headers as GET requests`, I think it should've been to validate the `head` requests and `get` requests have the same headers.",
+ "diff": "diff --git a/test/app.head.js b/test/app.head.js\nindex ed8499ce293..b417ca0c921 100644\n--- a/test/app.head.js\n+++ b/test/app.head.js\n@@ -26,7 +26,7 @@ describe('HEAD', function(){\n     });\n \n     request(app)\n-    .get('/tobi')\n+    .head('/tobi')\n     .expect(200, function(err, res){\n       if (err) return done(err);\n       var headers = res.headers;\n",
+ "repo": "expressjs/express"
+}

@@ -1,0 +1,49 @@
+diff --git a/.github/lock.yml b/.github/lock.yml
+deleted file mode 100644
+index 04e8a2f7ad..0000000000
+--- a/.github/lock.yml
++++ /dev/null
+@@ -1,13 +0,0 @@
+-# Configuration for lock-threads - https://github.com/dessant/lock-threads
+-
+-# Number of days of inactivity before a closed issue or pull request is locked
+-daysUntilLock: 180
+-
+-# Issues and pull requests with these labels will not be locked. Set to `[]` to disable
+-exemptLabels: []
+-
+-# Label to add before locking, such as `outdated`. Set to `false` to disable
+-lockLabel: false
+-
+-# Comment to post before locking. Set to `false` to disable
+-lockComment: false
+diff --git a/.github/workflows/lock-threads.yml b/.github/workflows/lock-threads.yml
+new file mode 100644
+index 0000000000..81fc7ae7d7
+--- /dev/null
++++ b/.github/workflows/lock-threads.yml
+@@ -0,0 +1,24 @@
++name: 'Lock Threads'
++
++on:
++  schedule:
++    - cron: '0 2 7 * *'
++  workflow_dispatch:
++
++permissions:
++  issues: write
++  pull-requests: write
++  discussions: write
++
++concurrency:
++  group: lock-threads
++
++jobs:
++  action:
++    runs-on: ubuntu-latest
++    steps:
++      - uses: dessant/lock-threads@1bf7ec25051fe7c00bdd17e6a7cf3d7bfb7dc771 # v5.0.1
++        with:
++          issue-inactive-days: 180
++          pr-inactive-days: 180
++          discussion-inactive-days: 180

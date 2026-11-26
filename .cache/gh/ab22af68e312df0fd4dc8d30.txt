@@ -1,0 +1,31 @@
+diff --git a/.github/workflows/codeql.yml b/.github/workflows/codeql.yml
+index 85895a04519..c53c01c728c 100644
+--- a/.github/workflows/codeql.yml
++++ b/.github/workflows/codeql.yml
+@@ -45,7 +45,7 @@ jobs:
+ 
+       # Initializes the CodeQL tools for scanning.
+       - name: Initialize CodeQL
+-        uses: github/codeql-action/init@95e58e9a2cdfd71adc6e0353d5c52f41a045d225 # v4.35.2
++        uses: github/codeql-action/init@7211b7c8077ea37d8641b6271f6a365a22a5fbfa # v4.36.0
+         with:
+           languages: ${{ matrix.language }}
+           config: |
+@@ -71,4 +71,4 @@ jobs:
+       #   ./location_of_script_within_repo/buildscript.sh
+ 
+       - name: Perform CodeQL Analysis
+-        uses: github/codeql-action/analyze@95e58e9a2cdfd71adc6e0353d5c52f41a045d225 # v4.35.2
++        uses: github/codeql-action/analyze@7211b7c8077ea37d8641b6271f6a365a22a5fbfa # v4.36.0
+diff --git a/.github/workflows/scorecard.yml b/.github/workflows/scorecard.yml
+index 7eb2785aa99..876cda5176c 100644
+--- a/.github/workflows/scorecard.yml
++++ b/.github/workflows/scorecard.yml
+@@ -67,6 +67,6 @@ jobs:
+ 
+       # Upload the results to GitHub's code scanning dashboard.
+       - name: "Upload to code-scanning"
+-        uses: github/codeql-action/upload-sarif@95e58e9a2cdfd71adc6e0353d5c52f41a045d225 # v4.35.2
++        uses: github/codeql-action/upload-sarif@7211b7c8077ea37d8641b6271f6a365a22a5fbfa # v4.36.0
+         with:
+           sarif_file: results.sarif

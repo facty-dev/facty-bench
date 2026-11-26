@@ -1,0 +1,48 @@
+diff --git a/test/res.jsonp.js b/test/res.jsonp.js
+index c1f90f11092..e043a3b07f2 100644
+--- a/test/res.jsonp.js
++++ b/test/res.jsonp.js
+@@ -327,18 +327,4 @@ describe('res', function(){
+       })
+     })
+   })
+-
+-  it('should not override previous Content-Types', function(done){
+-    var app = express();
+-
+-    app.get('/', function(req, res){
+-      res.type('application/vnd.example+json');
+-      res.jsonp({ hello: 'world' });
+-    });
+-
+-    request(app)
+-    .get('/')
+-    .expect('content-type', 'application/vnd.example+json; charset=utf-8')
+-    .expect(200, '{"hello":"world"}', done)
+-  })
+ })
+diff --git a/test/res.location.js b/test/res.location.js
+index b81c6f07d8d..a5ceed76279 100644
+--- a/test/res.location.js
++++ b/test/res.location.js
+@@ -46,19 +46,7 @@ describe('res', function(){
+       .expect(200, done)
+     })
+ 
+-    it('should encode data uri1', function (done) {
+-      var app = express()
+-      app.use(function (req, res) {
+-        res.location('data:text/javascript,export default () => { }').end();
+-      });
+-
+-      request(app)
+-        .get('/')
+-        .expect('Location', 'data:text/javascript,export%20default%20()%20=%3E%20%7B%20%7D')
+-        .expect(200, done)
+-    })
+-
+-    it('should encode data uri2', function (done) {
++    it('should encode data uri', function (done) {
+       var app = express()
+       app.use(function (req, res) {
+         res.location('data:text/javascript,export default () => { }').end();

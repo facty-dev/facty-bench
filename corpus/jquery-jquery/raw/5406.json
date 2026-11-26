@@ -1,0 +1,6 @@
+{
+ "number": 5406,
+ "title": "Release: only publish versioned files to cdn",
+ "body": "### Summary ###\r\n<!--\r\nDescribe what this PR does. All but trivial changes (e.g. typos)\r\nshould start with an issue. Mention the issue number here.\r\n-->\r\nOnly push the versioned files to the CDN repo.\r\n\r\n### Checklist ###\r\n<!--\r\nMark an `[x]` for completed items, if you're not sure leave them unchecked and we can assist.\r\n-->\r\n\r\n* [x] New tests have been added to show the fix or feature works\r\n* [x] If needed, a docs issue/PR was created at https://github.com/jquery/api.jquery.com\r\n\r\n<!--\r\nThanks! Bots and humans will be around shortly to check it out.\r\n-->\r\n",
+ "diff": "diff --git a/build/release.js b/build/release.js\nindex cd0a02a4b4..ff11d80cc8 100644\n--- a/build/release.js\n+++ b/build/release.js\n@@ -37,6 +37,9 @@ module.exports = function( Release ) {\n \t\tnpmPublish: true,\n \t\tissueTracker: \"github\",\n \n+\t\t// Update cdn location to versioned files\n+\t\tcdnPublish: \"dist/cdn/versioned\",\n+\n \t\t/**\n \t\t * Set the version in the src folder for distributing ES modules.\n \t\t */\n"
+}

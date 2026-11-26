@@ -1,0 +1,201 @@
+{
+ "id": "pr-review-measurement-profile",
+ "rival_sets": [
+  {
+   "question": "What is the primary intent of this pull request?",
+   "exhaustive": "declared",
+   "hypotheses": [
+    {
+     "statement": "The PR is a behavior-changing fix or feature.",
+     "signature": "Body describes a bug or new capability; source files under src/ are modified; tests under test/unit/ are added or changed; checklist marks tests as added or build passing."
+    },
+    {
+     "statement": "The PR is a non-behavioral maintenance change (docs, typos, build/CI, refactor with no observable behavior change).",
+     "signature": "Body says typos/docs/build/refactor; changes are confined to docs, .github, comments, or pure code movement; no new tests are added; checklist may leave 'New tests' unchecked."
+    },
+    {
+     "statement": "The PR is a test-only or tooling-only change.",
+     "signature": "Only test/ or build/tooling files are touched; no src/ changes; body does not claim a user-visible fix."
+    }
+   ]
+  },
+  {
+   "question": "Does the PR claim to fix a specific reported issue?",
+   "exhaustive": "declared",
+   "hypotheses": [
+    {
+     "statement": "The PR explicitly references an issue number or issue link.",
+     "signature": "Body contains an issue number (e.g. gh-5098) or a link to an issue; summary mentions the issue."
+    },
+    {
+     "statement": "The PR describes a problem without referencing a tracked issue.",
+     "signature": "Body describes inconsistent behavior or a desired change but contains no issue number or link."
+    },
+    {
+     "statement": "The PR is purely mechanical and does not describe a problem.",
+     "signature": "Body is a one-line mechanical description (typos, permissions, code movement) with no problem statement."
+    }
+   ]
+  },
+  {
+   "question": "Is the change accompanied by tests that would fail before and pass after?",
+   "exhaustive": "unknown",
+   "hypotheses": [
+    {
+     "statement": "The PR adds or modifies unit tests that exercise the changed behavior.",
+     "signature": "test/unit/ files are in the changed-file list and the body or checklist indicates tests were added or updated."
+    },
+    {
+     "statement": "The PR changes behavior but relies on existing tests only.",
+     "signature": "src/ files are changed, but no test/unit/ file is in the changed-file list; checklist leaves 'New tests' unchecked."
+    },
+    {
+     "statement": "The PR is non-behavioral and needs no new tests.",
+     "signature": "Only docs, comments, .github, or pure code-movement files are changed; no test changes expected."
+    }
+   ]
+  }
+ ],
+ "tests": [
+  {
+   "description": "Check whether any file under src/ is in the changed-file list.",
+   "cost": "low",
+   "separates": [
+    "The PR is a behavior-changing fix or feature.",
+    "The PR is a non-behavioral maintenance change (docs, typos, build/CI, refactor with no observable behavior change)."
+   ]
+  },
+  {
+   "description": "Check whether any file under test/unit/ is in the changed-file list.",
+   "cost": "low",
+   "separates": [
+    "The PR adds or modifies unit tests that exercise the changed behavior.",
+    "The PR changes behavior but relies on existing tests only."
+   ]
+  },
+  {
+   "description": "Search the PR body for an issue number or issue URL.",
+   "cost": "low",
+   "separates": [
+    "The PR explicitly references an issue number or issue link.",
+    "The PR describes a problem without referencing a tracked issue."
+   ]
+  },
+  {
+   "description": "Check whether the changed-file list is confined to .github/, docs, comments, or pure file moves.",
+   "cost": "low",
+   "separates": [
+    "The PR is a non-behavioral maintenance change (docs, typos, build/CI, refactor with no observable behavior change).",
+    "The PR is a test-only or tooling-only change."
+   ]
+  }
+ ],
+ "claims": [
+  {
+   "name": "touchesSource",
+   "question": "Does the changed-file list include at least one file under src/?",
+   "primitive": "Claim",
+   "kind": "read"
+  },
+  {
+   "name": "touchesUnitTests",
+   "question": "Does the changed-file list include at least one file under test/unit/?",
+   "primitive": "Claim",
+   "kind": "read"
+  },
+  {
+   "name": "referencesIssue",
+   "question": "Does the PR body contain an issue number or issue link?",
+   "primitive": "Claim",
+   "kind": "read"
+  },
+  {
+   "name": "bodyDescribesProblem",
+   "question": "Does the PR body describe a bug, inconsistency, or desired behavior change?",
+   "primitive": "Claim",
+   "kind": "read"
+  },
+  {
+   "name": "checklistTestsAdded",
+   "question": "Does the checklist mark 'New tests have been added' as checked?",
+   "primitive": "Claim",
+   "kind": "read"
+  },
+  {
+   "name": "checklistBuildPasses",
+   "question": "Does the checklist mark 'Grunt build and unit tests pass locally' as checked?",
+   "primitive": "Claim",
+   "kind": "read"
+  },
+  {
+   "name": "onlyNonBehavioralFiles",
+   "question": "Are all changed files confined to .github/, docs, comments, or pure code movement?",
+   "primitive": "Claim",
+   "kind": "compare"
+  },
+  {
+   "name": "behaviorChangeWithoutNewTests",
+   "question": "Is touchesSource true while touchesUnitTests is false?",
+   "primitive": "Claim",
+   "kind": "compare"
+  }
+ ],
+ "rules": [
+  {
+   "id": "R1",
+   "when": {
+    "claimName": "behaviorChangeWithoutNewTests"
+   },
+   "blocks": "R1",
+   "why": "A behavior-changing PR with no unit-test change is the highest-risk review case; it should be flagged for manual verification that existing tests actually cover the change."
+  },
+  {
+   "id": "R3",
+   "when": {
+    "claimName": "referencesIssue"
+   },
+   "blocks": "R3",
+   "why": "Referencing an issue lets reviewers check the fix against the reported reproduction; absence is a review-quality signal, not a correctness signal."
+  },
+  {
+   "id": "R4",
+   "when": {
+    "claimName": "onlyNonBehavioralFiles"
+   },
+   "blocks": "R4",
+   "why": "Non-behavioral PRs can be reviewed with a lighter checklist (no test-coverage demand), so this claim routes the review path."
+  },
+  {
+   "id": "R5",
+   "when": {
+    "claimName": "checklistBuildPasses"
+   },
+   "blocks": "R5",
+   "why": "An unchecked build-pass box on a behavior-changing PR is a cheap signal that CI or local verification may be incomplete."
+  }
+ ],
+ "exceptions": [
+  {
+   "claim": "behaviorChangeWithoutNewTests",
+   "condition": "The PR is a pure refactor or code movement with no observable behavior change.",
+   "source": "PR body and changed-file list (e.g. Core:Selector move of jQuery.contains)."
+  },
+  {
+   "claim": "referencesIssue",
+   "condition": "The PR is a mechanical change (typos, permissions) where no issue is expected.",
+   "source": "PR body (e.g. Docs: Fix typos, Build: Limit permissions)."
+  }
+ ],
+ "unclassified": [
+  "Whether the described fix actually resolves the referenced issue (requires running the reproduction, not visible in the PR record).",
+  "Whether the new API in the Ajax PR is backward-compatible in all transports (requires reading full diff and transport implementations).",
+  "Whether the offset-parent search-depth change introduces performance regressions (requires benchmarking, not visible in the PR record)."
+ ],
+ "_tokens": 3349,
+ "_errors": [
+  "rule 'R1' reads undeclared claim 'claimName'",
+  "rule 'R3' reads undeclared claim 'claimName'",
+  "rule 'R4' reads undeclared claim 'claimName'",
+  "rule 'R5' reads undeclared claim 'claimName'"
+ ]
+}

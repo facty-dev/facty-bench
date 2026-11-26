@@ -1,0 +1,7 @@
+{
+ "number": 4887,
+ "title": "Increase timeout for mocha to 7500",
+ "body": "In order to fix some timeout issues in the CI on low-end hardware we increase\r\nthe timeout for mocha to 7500ms.\r\n\r\nThis is a proposed fix for https://github.com/expressjs/express/issues/4886",
+ "diff": "diff --git a/test/Router.js b/test/Router.js\nindex 8a0654bca3c..bf5a31ffddb 100644\n--- a/test/Router.js\n+++ b/test/Router.js\n@@ -62,6 +62,8 @@ describe('Router', function(){\n   })\n \n   it('should not stack overflow with many registered routes', function(done){\n+    this.timeout(5000) // long-running test\n+\n     var handler = function(req, res){ res.end(new Error('wrong handler')) };\n     var router = new Router();\n \n",
+ "repo": "expressjs/express"
+}

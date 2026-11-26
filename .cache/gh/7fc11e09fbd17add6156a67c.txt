@@ -1,0 +1,27 @@
+diff --git a/test/data/mock.php b/test/data/mock.php
+index 61e40c3fc5..105f9867be 100644
+--- a/test/data/mock.php
++++ b/test/data/mock.php
+@@ -95,9 +95,9 @@ protected function json( $req ) {
+ 		}
+ 
+ 		if ( isset( $req->query['array'] ) ) {
+-			echo '[{"name":"John","age":21},{"name":"Peter","age":25}]';
++			echo '[ {"name": "John", "age": 21}, {"name": "Peter", "age": 25 } ]';
+ 		} else {
+-			echo '{"data":{"lang":"en","length":25}}';
++			echo '{ "data": {"lang": "en", "length": 25} }';
+ 		}
+ 	}
+ 
+@@ -112,8 +112,8 @@ protected function jsonp( $req ) {
+ 			$callback = $_POST['callback'];
+ 		}
+ 		$json = isset( $req->query['array'] ) ?
+-			'[{"name":"John","age":21},{"name":"Peter","age":25}]' :
+-			'{"data":{"lang":"en","length":25}}';
++			'[ { "name": "John", "age": 21 }, { "name": "Peter", "age": 25 } ]' :
++			'{ "data": { "lang": "en", "length": 25 } }';
+ 		echo cleanCallback( $callback ) . '(' . $json . ')';
+ 	}
+ 

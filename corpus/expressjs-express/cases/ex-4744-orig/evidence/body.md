@@ -1,0 +1,1 @@
+When using the "json escape" setting, `res.json` was returning `text/html` response when being called with a falsy value such as `undefined`. `JSON.stringify()` can return `undefined` so this guards against that before using `String.replace()`.

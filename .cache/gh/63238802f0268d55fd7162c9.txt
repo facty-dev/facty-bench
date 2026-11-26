@@ -1,0 +1,39 @@
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 3c9ad9cc12e..6a7dff3add7 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -80,7 +80,7 @@ jobs:
+         run: npm run test-ci
+ 
+       - name: Upload code coverage
+-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
++        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+         with:
+           name: coverage-node-${{ matrix.node-version }}-${{ matrix.os }}
+           path: ./coverage/lcov.info
+diff --git a/.github/workflows/legacy.yml b/.github/workflows/legacy.yml
+index 145a08178a7..ac1faa4db7a 100644
+--- a/.github/workflows/legacy.yml
++++ b/.github/workflows/legacy.yml
+@@ -64,7 +64,7 @@ jobs:
+         run: npm run test-ci
+ 
+       - name: Upload code coverage
+-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
++        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+         with:
+           name: coverage-node-${{ matrix.node-version }}-${{ matrix.os }}
+           path: ./coverage/lcov.info
+diff --git a/.github/workflows/scorecard.yml b/.github/workflows/scorecard.yml
+index 3658736ea9d..d2f90ca8bbc 100644
+--- a/.github/workflows/scorecard.yml
++++ b/.github/workflows/scorecard.yml
+@@ -59,7 +59,7 @@ jobs:
+       # Upload the results as artifacts (optional). Commenting out will disable uploads of run results in SARIF
+       # format to the repository Actions tab.
+       - name: "Upload artifact"
+-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
++        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+         with:
+           name: SARIF file
+           path: results.sarif

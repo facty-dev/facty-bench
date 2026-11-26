@@ -1,0 +1,6 @@
+{
+ "number": 5768,
+ "title": "Release: NFC-normalize authors as in changelog generation",
+ "body": "### Summary ###\r\n<!--\r\nDescribe what this PR does. All but trivial changes (e.g. typos)\r\nshould start with an issue. Mention the issue number here.\r\n-->\r\n\r\nNormalize authors names in `authors.js`, just like it's done in `changelog.js`.\r\n\r\n### Checklist ###\r\n<!--\r\nMark an `[x]` for completed items, if you're not sure leave them unchecked and we can assist.\r\n-->\r\n\r\n* ~~New tests have been added to show the fix or feature works~~\r\n* ~~If needed, a docs issue/PR was created at https://github.com/jquery/api.jquery.com~~\r\n\r\n<!--\r\nThanks! Bots and humans will be around shortly to check it out.\r\n-->\r\n",
+ "diff": "diff --git a/build/release/authors.js b/build/release/authors.js\nindex fec5104c54..2aa0ed9a8d 100644\n--- a/build/release/authors.js\n+++ b/build/release/authors.js\n@@ -14,8 +14,8 @@ const ignore = [\n ];\n \n function compareAuthors( a, b ) {\n-\tconst aName = a.replace( rdate, \"\" ).replace( / <.*>/, \"\" );\n-\tconst bName = b.replace( rdate, \"\" ).replace( / <.*>/, \"\" );\n+\tconst aName = a.normalize( \"NFC\" ).replace( rdate, \"\" ).replace( / <.*>/, \"\" );\n+\tconst bName = b.normalize( \"NFC\" ).replace( rdate, \"\" ).replace( / <.*>/, \"\" );\n \treturn aName === bName;\n }\n \n"
+}

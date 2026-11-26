@@ -1,0 +1,34 @@
+diff --git a/build/release/archive.js b/build/release/archive.js
+index 2325d6ccb9..d41102bc7a 100644
+--- a/build/release/archive.js
++++ b/build/release/archive.js
+@@ -4,7 +4,7 @@ import path from "node:path";
+ import util from "node:util";
+ import os from "node:os";
+ import { exec as nodeExec } from "node:child_process";
+-import archiver from "archiver";
++import { ZipArchive } from "archiver";
+ 
+ const exec = util.promisify( nodeExec );
+ 
+@@ -39,7 +39,7 @@ export default function archive( { cdn, folder, version } ) {
+ 		output.on( "close", resolve );
+ 		output.on( "error", reject );
+ 
+-		const archive = archiver( "zip" );
++		const archive = new ZipArchive();
+ 		archive.pipe( output );
+ 
+ 		const files = await readdir( folder );
+diff --git a/build/release/dist.js b/build/release/dist.js
+index 19892b8b7a..2727bbbc87 100644
+--- a/build/release/dist.js
++++ b/build/release/dist.js
+@@ -111,6 +111,7 @@ async function copyFiles() {
+ 				scripts: undefined,
+ 				dependencies: undefined,
+ 				devDependencies: undefined,
++				allowScripts: undefined,
+ 				commitplease: undefined
+ 			},
+ 			null,

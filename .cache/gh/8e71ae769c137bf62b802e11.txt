@@ -1,0 +1,15 @@
+diff --git a/build/release/authors.js b/build/release/authors.js
+index fec5104c54..2aa0ed9a8d 100644
+--- a/build/release/authors.js
++++ b/build/release/authors.js
+@@ -14,8 +14,8 @@ const ignore = [
+ ];
+ 
+ function compareAuthors( a, b ) {
+-	const aName = a.replace( rdate, "" ).replace( / <.*>/, "" );
+-	const bName = b.replace( rdate, "" ).replace( / <.*>/, "" );
++	const aName = a.normalize( "NFC" ).replace( rdate, "" ).replace( / <.*>/, "" );
++	const bName = b.normalize( "NFC" ).replace( rdate, "" ).replace( / <.*>/, "" );
+ 	return aName === bName;
+ }
+ 

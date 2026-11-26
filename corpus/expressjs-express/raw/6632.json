@@ -1,0 +1,7 @@
+{
+ "number": 6632,
+ "title": "ci: run CI when the markdown changes",
+ "body": "When there are changes in a markdown file, the CI does not run, which means the PR cannot be merged without bypassing the branch protections.",
+ "diff": "diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\nindex 8c69b9c937e..606eb603bf5 100644\n--- a/.github/workflows/ci.yml\n+++ b/.github/workflows/ci.yml\n@@ -11,8 +11,6 @@ on:\n     paths-ignore:\n       - '*.md'\n   pull_request:\n-    paths-ignore:\n-      - '*.md'\n   workflow_dispatch:\n \n permissions:\n",
+ "repo": "expressjs/express"
+}

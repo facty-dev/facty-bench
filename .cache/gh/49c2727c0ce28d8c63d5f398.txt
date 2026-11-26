@@ -1,0 +1,24 @@
+diff --git a/.github/workflows/dependabot.yml b/.github/workflows/dependabot.yml
+new file mode 100644
+index 00000000000..a6096a49b45
+--- /dev/null
++++ b/.github/workflows/dependabot.yml
+@@ -0,0 +1,17 @@
++version: 2
++updates:
++  - package-ecosystem: github-actions
++    directory: /
++    schedule:
++      interval: monthly
++
++  - package-ecosystem: npm
++    directory: /
++    schedule:
++      interval: monthly
++      time: "23:00"
++      timezone: Europe/London
++    open-pull-requests-limit: 10
++    ignore:
++      - dependency-name: "*"
++        update-types: ["version-update:semver-major"]
+\ No newline at end of file

@@ -1,0 +1,43 @@
+diff --git a/src/offset.js b/src/offset.js
+index 7d98083b9e..34d02d0c3d 100644
+--- a/src/offset.js
++++ b/src/offset.js
+@@ -122,12 +122,13 @@ jQuery.fn.extend( {
+ 			doc = elem.ownerDocument;
+ 			offsetParent = elem.offsetParent || doc.documentElement;
+ 			while ( offsetParent &&
+-				( offsetParent === doc.body || offsetParent === doc.documentElement ) &&
++				offsetParent !== doc.documentElement &&
+ 				jQuery.css( offsetParent, "position" ) === "static" ) {
+ 
+-				offsetParent = offsetParent.parentNode;
++				offsetParent = offsetParent.offsetParent || doc.documentElement;
+ 			}
+-			if ( offsetParent && offsetParent !== elem && offsetParent.nodeType === 1 ) {
++			if ( offsetParent && offsetParent !== elem && offsetParent.nodeType === 1 &&
++				jQuery.css( offsetParent, "position" ) !== "static" ) {
+ 
+ 				// Incorporate borders into its offset, since they are outside its content origin
+ 				parentOffset = jQuery( offsetParent ).offset();
+diff --git a/test/unit/offset.js b/test/unit/offset.js
+index 82360c874b..6bdd2a5834 100644
+--- a/test/unit/offset.js
++++ b/test/unit/offset.js
+@@ -436,13 +436,16 @@ testIframe( "fixed", "offset/fixed.html", function( assert, $, window ) {
+ } );
+ 
+ testIframe( "table", "offset/table.html", function( assert, $ ) {
+-	assert.expect( 4 );
++	assert.expect( 6 );
+ 
+ 	assert.equal( $( "#table-1" ).offset().top, 6, "jQuery('#table-1').offset().top" );
+ 	assert.equal( $( "#table-1" ).offset().left, 6, "jQuery('#table-1').offset().left" );
+ 
+ 	assert.equal( $( "#th-1" ).offset().top, 10, "jQuery('#th-1').offset().top" );
+ 	assert.equal( $( "#th-1" ).offset().left, 10, "jQuery('#th-1').offset().left" );
++
++	assert.equal( $( "#th-1" ).position().top, 10, "jQuery('#th-1').position().top" );
++	assert.equal( $( "#th-1" ).position().left, 10, "jQuery('#th-1').position().left" );
+ } );
+ 
+ testIframe( "scroll", "offset/scroll.html", function( assert, $, win ) {

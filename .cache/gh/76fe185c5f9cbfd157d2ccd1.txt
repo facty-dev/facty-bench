@@ -1,0 +1,13 @@
+diff --git a/package.json b/package.json
+index 40cafcc11e..c976f42ca6 100644
+--- a/package.json
++++ b/package.json
+@@ -45,7 +45,7 @@
+     "build": "node ./build/command.js",
+     "build:all": "node -e \"require('./build/tasks/build.js').buildDefaultFiles()\"",
+     "build:main": "node -e \"require('./build/tasks/build.js').build()\"",
+-    "jenkins": "npm run pretest && npm run test:browserless",
++    "jenkins": "npm run build:all",
+     "lint:dev": "eslint --cache .",
+     "lint:json": "jsonlint --quiet package.json",
+     "lint": "concurrently -r \"npm:lint:dev\" \"npm:lint:json\"",

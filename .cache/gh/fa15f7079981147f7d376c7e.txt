@@ -1,0 +1,34 @@
+diff --git a/src/selector-native.js b/src/selector-native.js
+index b245e33506..78741851b1 100644
+--- a/src/selector-native.js
++++ b/src/selector-native.js
+@@ -93,7 +93,11 @@ jQuery.extend( {
+ 
+ 				// Outside of IE, if we're not changing the context we can
+ 				// use :scope instead of an ID.
+-				if ( newContext !== context || isIE ) {
++				// Support: IE 11+
++				// IE sometimes throws a "Permission denied" error when strict-comparing
++				// two documents; shallow comparisons work.
++				// eslint-disable-next-line eqeqeq
++				if ( newContext != context || isIE ) {
+ 
+ 					// Capture the context ID, setting it first if necessary
+ 					if ( ( nid = context.getAttribute( "id" ) ) ) {
+diff --git a/src/selector/uniqueSort.js b/src/selector/uniqueSort.js
+index ef3d6811d9..cf3fed4414 100644
+--- a/src/selector/uniqueSort.js
++++ b/src/selector/uniqueSort.js
+@@ -10,7 +10,11 @@ var hasDuplicate;
+ function sortOrder( a, b ) {
+ 
+ 	// Flag for duplicate removal
+-	if ( a === b ) {
++	// Support: IE 11+
++	// IE sometimes throws a "Permission denied" error when strict-comparing
++	// two documents; shallow comparisons work.
++	// eslint-disable-next-line eqeqeq
++	if ( a == b ) {
+ 		hasDuplicate = true;
+ 		return 0;
+ 	}

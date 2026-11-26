@@ -1,0 +1,61 @@
+diff --git a/lib/application.js b/lib/application.js
+index 91f77d241e4..e65ba588959 100644
+--- a/lib/application.js
++++ b/lib/application.js
+@@ -276,7 +276,7 @@ app.route = function route(path) {
+  * In this case EJS provides a `.renderFile()` method with
+  * the same signature that Express expects: `(path, options, callback)`,
+  * though note that it aliases this method as `ejs.__express` internally
+- * so if you're using ".ejs" extensions you dont need to do anything.
++ * so if you're using ".ejs" extensions you don't need to do anything.
+  *
+  * Some template engines do not follow this convention, the
+  * [Consolidate.js](https://github.com/tj/consolidate.js)
+diff --git a/lib/response.js b/lib/response.js
+index c9f08cd54f4..c0adc878f50 100644
+--- a/lib/response.js
++++ b/lib/response.js
+@@ -623,7 +623,7 @@ res.type = function contentType(type) {
+  *        res.send('<p>hey</p>');
+  *      },
+  *
+- *      'appliation/json': function(){
++ *      'application/json': function () {
+  *        res.send({ message: 'hey' });
+  *      }
+  *    });
+diff --git a/test/app.param.js b/test/app.param.js
+index 8785567751f..577b00710b3 100644
+--- a/test/app.param.js
++++ b/test/app.param.js
+@@ -185,7 +185,7 @@ describe('app', function(){
+       });
+ 
+       app.param('user', function(req, res, next, user) {
+-        next(new Error('invalid invokation'));
++        next(new Error('invalid invocation'))
+       });
+ 
+       app.post('/:user', function(req, res, next) {
+diff --git a/test/express.static.js b/test/express.static.js
+index 485ee4c0c10..56d3657bff0 100644
+--- a/test/express.static.js
++++ b/test/express.static.js
+@@ -429,7 +429,7 @@ describe('express.static()', function () {
+ 
+   describe('lastModified', function () {
+     describe('when false', function () {
+-      it('should not include Last-Modifed', function (done) {
++      it('should not include Last-Modified', function (done) {
+         request(createApp(fixtures, { 'lastModified': false }))
+           .get('/nums.txt')
+           .expect(utils.shouldNotHaveHeader('Last-Modified'))
+@@ -438,7 +438,7 @@ describe('express.static()', function () {
+     })
+ 
+     describe('when true', function () {
+-      it('should include Last-Modifed', function (done) {
++      it('should include Last-Modified', function (done) {
+         request(createApp(fixtures, { 'lastModified': true }))
+           .get('/nums.txt')
+           .expect('Last-Modified', /^\w{3}, \d+ \w+ \d+ \d+:\d+:\d+ \w+$/)

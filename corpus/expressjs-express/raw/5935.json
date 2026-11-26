@@ -1,0 +1,7 @@
+{
+ "number": 5935,
+ "title": "Deprecate `\"back\"` magic string in redirects",
+ "body": "Related to https://github.com/expressjs/express/pull/5933, deprecates this and directs users to read security best practices for open redirects.",
+ "diff": "diff --git a/History.md b/History.md\nindex 887a38f182d..4de61a4ba0c 100644\n--- a/History.md\n+++ b/History.md\n@@ -1,3 +1,8 @@\n+unreleased\n+==========\n+\n+  * Deprecate `res.location(\"back\")` and `res.redirect(\"back\")` magic string\n+\n 4.20.0 / 2024-09-10\n ==========\n   * deps: serve-static@0.16.0\ndiff --git a/lib/response.js b/lib/response.js\nindex 76b6b54a3b8..2b654f4c662 100644\n--- a/lib/response.js\n+++ b/lib/response.js\n@@ -916,6 +916,7 @@ res.location = function location(url) {\n \n   // \"back\" is an alias for the referrer\n   if (url === 'back') {\n+    deprecate('res.location(\"back\"): use res.location(req.get(\"Referrer\") || \"/\") and refer to https://dub.sh/security-redirect for best practices');\n     loc = this.req.get('Referrer') || '/';\n   } else {\n     loc = String(url);\n",
+ "repo": "expressjs/express"
+}
