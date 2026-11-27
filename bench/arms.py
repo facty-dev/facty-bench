@@ -404,6 +404,19 @@ def run_e1_v11(case_dir: Path) -> Result:
                   out["tokens"], int((time.time() - t0) * 1000), 1)
 
 
+def run_e1_v12(case_dir: Path) -> Result:
+    """E1v12: v11 ontology-scoped. Rules read the project ontology, not paths."""
+    from . import v12_pack, research
+
+    repo_slug = "jquery-jquery"
+    onto = research.research("jquery/jquery")  # cached after first call
+    t0 = time.time()
+    out = v12_pack.decide(case_dir, onto)
+    return Result(case_dir.name, "E1v12_ontology", out["verdict"],
+                  out["reasons"], " | ".join(out["trace"])[:900],
+                  out["tokens"], int((time.time() - t0) * 1000), 1)
+
+
 ARMS = {
     "naive": run_naive,
     "A_one_shot": run_one_shot,
@@ -423,4 +436,5 @@ ARMS = {
     "E1v10_v6_plus_executed": run_e1_v10,
     "stock_oneq": run_stock_onequestion,
     "E1v11_all_axes": run_e1_v11,
+    "E1v12_ontology": run_e1_v12,
 }
