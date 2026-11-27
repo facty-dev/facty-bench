@@ -1,0 +1,121 @@
+diff --git a/django/contrib/gis/db/backends/base/operations.py b/django/contrib/gis/db/backends/base/operations.py
+index c1307440239b..e4aa35214705 100644
+--- a/django/contrib/gis/db/backends/base/operations.py
++++ b/django/contrib/gis/db/backends/base/operations.py
+@@ -117,7 +117,13 @@ def get_distance(self, f, value, lookup_type):
+ 
+     @staticmethod
+     def _must_transform_value(value, field):
+-        return value is not None and value.srid != field.srid
++        if value is None:
++            return False
++        if value.srid == field.srid:
++            return False
++        if field.srid is None:
++            raise ValueError("Cannot transform a spatial value to an undefined SRID.")
++        return True
+ 
+     def get_geom_placeholder_sql(self, f, value, compiler):
+         """
+diff --git a/django/contrib/gis/db/backends/postgis/operations.py b/django/contrib/gis/db/backends/postgis/operations.py
+index 38b4d3d67949..69708b9146cc 100644
+--- a/django/contrib/gis/db/backends/postgis/operations.py
++++ b/django/contrib/gis/db/backends/postgis/operations.py
+@@ -313,23 +313,16 @@ def get_geom_placeholder_sql(self, f, value, compiler):
+         transform_func = self.spatial_function_name("Transform")
+         if hasattr(value, "as_sql"):
+             sql, params = compiler.compile(value)
+-            if value.field.srid != f.srid:
++            if self._must_transform_value(value.field, f):
+                 sql = f"{transform_func}({sql}, %s)"
+                 params = (*params, f.srid)
+             return sql, params
+ 
+-        # Get the srid for this object
+-        if value is None:
+-            value_srid = None
+-        else:
+-            value_srid = value.srid
+-
+         # Adding Transform() to the SQL placeholder if the value srid
+         # is not equal to the field srid.
+-        if value_srid is None or value_srid == f.srid:
+-            return "%s", (value,)
+-        else:
++        if self._must_transform_value(value, f):
+             return f"{transform_func}(%s, %s)", (value, f.srid)
++        return "%s", (value,)
+ 
+     def _get_postgis_func(self, func):
+         """
+diff --git a/docs/releases/6.1.2.txt b/docs/releases/6.1.2.txt
+index dba77eefb61c..116f15fda2bb 100644
+--- a/docs/releases/6.1.2.txt
++++ b/docs/releases/6.1.2.txt
+@@ -18,6 +18,10 @@ Bugfixes
+ * Fixed an infinite loop in Django 5.2 in tuple lookups (e.g. ``TupleIn``) when
+   an ``F()`` expression was used as the left-hand side (:ticket:`37291`).
+ 
++* Fixed a regression in Django 6.1 where saving spatial values to a field
++  with an invalid configuration of ``srid=None`` could silently persist
++  ``NULL`` on some databases instead of raising an error (:ticket:`37322`).
++
+ * Fixed a bug in Django 6.1 where the ``fields.W225`` system check incorrectly
+   warned that ``null`` has no effect on ``GeneratedField`` (:ticket:`37348`).
+ 
+diff --git a/tests/gis_tests/geoapp/models.py b/tests/gis_tests/geoapp/models.py
+index d7de7cd867cd..f9c62673faab 100644
+--- a/tests/gis_tests/geoapp/models.py
++++ b/tests/gis_tests/geoapp/models.py
+@@ -84,6 +84,17 @@ class MinusOneSRID(models.Model):
+     geom = models.PointField(srid=-1)  # Minus one SRID.
+ 
+ 
++class NoneSRID(models.Model):
++    # srid=-1 is the documented way to express an unknown srid. This srid=None
++    # usage is not supported, but it's being tested here to cover a regression.
++    poly = models.PolygonField(srid=None, null=gisfield_may_be_null)
++
++    class Meta:
++        app_label = "geoapp"
++        managed = False
++        db_table = State._meta.db_table
++
++
+ class NonConcreteField(models.IntegerField):
+     def db_type(self, connection):
+         return None
+diff --git a/tests/gis_tests/geoapp/test_regress.py b/tests/gis_tests/geoapp/test_regress.py
+index 78f022b6aafc..158e4d0bc003 100644
+--- a/tests/gis_tests/geoapp/test_regress.py
++++ b/tests/gis_tests/geoapp/test_regress.py
+@@ -1,12 +1,13 @@
+ from datetime import datetime
+ 
+-from django.contrib.gis.db.models import Extent
++from django.contrib.gis.db.models import Extent, PolygonField
++from django.contrib.gis.geos import Polygon
+ from django.contrib.gis.shortcuts import render_to_kmz
+-from django.db.models import Count, Min
++from django.db.models import Count, Min, Value
+ from django.test import TestCase, skipUnlessDBFeature
+ 
+ from ..utils import skipUnlessGISLookup
+-from .models import City, PennsylvaniaCity, State, Truth
++from .models import City, NoneSRID, PennsylvaniaCity, State, Truth
+ 
+ 
+ class GeoRegressionTests(TestCase):
+@@ -109,3 +110,12 @@ def test_boolean_conversion(self):
+         # verify values
+         self.assertIs(val1, True)
+         self.assertIs(val2, False)
++
++    @skipUnlessDBFeature("supports_transform")
++    def test_no_transform_attempted_for_invalid_srid_expression(self):
++        poly = Polygon.from_bbox((0, 0, 2, 2))
++        state = State.objects.create(poly=poly)
++        msg = "Cannot transform a spatial value to an undefined SRID."
++        for value in poly, Value(poly, output_field=PolygonField()):
++            with self.subTest(value=value), self.assertRaisesMessage(ValueError, msg):
++                NoneSRID.objects.filter(pk=state.pk).update(poly=value)

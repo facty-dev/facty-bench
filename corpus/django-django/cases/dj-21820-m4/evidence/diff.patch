@@ -1,0 +1,42 @@
+diff --git a/AUTHORS b/AUTHORS
+index e2aca4ea3b98..22eb211b9abe 100644
+--- a/AUTHORS
++++ b/AUTHORS
+@@ -135,6 +135,7 @@ answer newbie questions, and generally made Django that much better:
+     Aryeh Leib Taurog <http://www.aryehleib.com/>
+     A S Alam <aalam@users.sf.net>
+     Asif Saif Uddin <auvipy@gmail.com>
++    Aslan Osmanov <osmnvaslan@gmail.com>
+     atlithorn <atlithorn@gmail.com>
+     Audrey Roy <http://audreymroy.com/>
+     av0000@mail.ru
+diff --git a/django/urls/conf.py b/django/urls/conf.py
+index bb61063d7708..20afbc26c13d 100644
+--- a/django/urls/conf.py
++++ b/django/urls/conf.py
+@@ -88,7 +88,8 @@ def _path(route, view, kwargs=None, name=None, Pattern=None):
+         )
+     else:
+         raise TypeError(
+-            "view must be a callable or a list/tuple in the case of include()."
++            "view must be a callable or a list/tuple in the case of "
++            f"include(), but got {view.__class__.__name__}."
+         )
+ 
+ 
+diff --git a/tests/urlpatterns/tests.py b/tests/urlpatterns/tests.py
+index 241e1e65d8cc..15f49cdee0e1 100644
+--- a/tests/urlpatterns/tests.py
++++ b/tests/urlpatterns/tests.py
+@@ -218,7 +218,10 @@ def test_warning_override_converter(self):
+             REGISTERED_CONVERTERS.pop("base64", None)
+ 
+     def test_invalid_view(self):
+-        msg = "view must be a callable or a list/tuple in the case of include()."
++        msg = (
++            "view must be a callable or a list/tuple in the case of include(), "
++            "but got str."
++        )
+         with self.assertRaisesMessage(TypeError, msg):
+             path("articles/", "invalid_view")
+ 

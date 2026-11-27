@@ -1,0 +1,55 @@
+diff --git a/.github/workflows/new_contributor_pr.yml b/.github/workflows/new_contributor_pr.yml
+deleted file mode 100644
+index 054ee0f1d578..000000000000
+--- a/.github/workflows/new_contributor_pr.yml
++++ /dev/null
+@@ -1,37 +0,0 @@
+-name: New contributor message
+-
+-on:
+-  pull_request_target:
+-    types: [opened]
+-    branches:
+-      - main
+-
+-permissions:
+-  pull-requests: write
+-
+-jobs:
+-  build:
+-    # Only trigger on the main Django repository
+-    if: github.repository == 'django/django'
+-    name: Hello new contributor
+-    runs-on: ubuntu-latest
+-    timeout-minutes: 60
+-    steps:
+-      # Pin to v1: https://github.com/actions/first-interaction/issues/369
+-      - uses: actions/first-interaction@v1
+-        with:
+-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+-          issue-message: |
+-            Hello! Thank you for your interest in Django 💪
+-
+-            Django issues are tracked in [Trac](https://code.djangoproject.com/) and not in this repo.
+-          pr-message: |
+-            Hello! Thank you for your contribution 💪
+-
+-            As it's your first contribution be sure to check out the [patch review checklist](https://docs.djangoproject.com/en/dev/internals/contributing/writing-code/submitting-patches/#patch-review-checklist).
+-
+-            If you're fixing a ticket [from Trac](https://code.djangoproject.com/) make sure to set the _"Has patch"_ flag and include a link to this PR in the ticket!
+-
+-            If you have any design or process questions then you can ask in the [Django forum](https://forum.djangoproject.com/c/internals/5).
+-
+-            Welcome aboard ⛵️!
+diff --git a/zizmor.yml b/zizmor.yml
+index 0eea96ed7da9..710f5080b70a 100644
+--- a/zizmor.yml
++++ b/zizmor.yml
+@@ -4,7 +4,6 @@ rules:
+     # minimal permissions, and do not use actions/checkout.
+     ignore:
+       - labels.yml
+-      - new_contributor_pr.yml
+       - check_pr_quality.yml
+   unpinned-uses:
+     config:

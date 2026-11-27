@@ -1,0 +1,254 @@
+diff --git a/django/contrib/gis/gdal/raster/source.py b/django/contrib/gis/gdal/raster/source.py
+index 719bf668e820..6c01896340fe 100644
+--- a/django/contrib/gis/gdal/raster/source.py
++++ b/django/contrib/gis/gdal/raster/source.py
+@@ -30,6 +30,7 @@
+ from django.core.exceptions import SuspiciousOperation
+ from django.utils.encoding import force_bytes, force_str
+ from django.utils.functional import cached_property
++from django.utils.text import trim_value
+ 
+ 
+ class DisallowedRasterLookup(SuspiciousOperation):
+@@ -254,14 +255,9 @@ def check_raster_lookup_value(cls, ds_input):
+         """
+         normalized = cls._preprocess_input(ds_input)
+         if isinstance(normalized, (dict, str, bytes)):
+-            value_repr = repr(normalized)
+-            if len(value_repr) > 4096:
+-                value_repr = "%s… <trimmed %d bytes string>" % (
+-                    value_repr[:4096],
+-                    len(value_repr),
+-                )
++            value_repr, suffix = trim_value(repr(normalized))
+             msg = (
+-                f"Cannot use object {value_repr} for a spatial lookup "
++                f"Cannot use object {value_repr}{suffix} for a spatial lookup "
+                 "parameter. If this is a raster, wrap it with GDALRaster() "
+                 "before using it in a lookup to enable writing or fetching."
+             )
+diff --git a/django/db/models/query_utils.py b/django/db/models/query_utils.py
+index 279e153ac14f..467ac26a5614 100644
+--- a/django/db/models/query_utils.py
++++ b/django/db/models/query_utils.py
+@@ -18,6 +18,8 @@
+ from django.utils import tree
+ from django.utils.functional import cached_property
+ from django.utils.hashable import make_hashable
++from django.utils.log import log_message
++from django.utils.text import trim_value
+ 
+ logger = logging.getLogger("django.db.models")
+ 
+@@ -197,7 +199,15 @@ def check(self, against, using=DEFAULT_DB_ALIAS):
+             with context_manager:
+                 return compiler.execute_sql(SINGLE) is not None
+         except DatabaseError as e:
+-            logger.warning("Got a database error calling check() on %r: %s", self, e)
++            # Trim large values, keeping the suffix out of the escaped args.
++            error, suffix = trim_value(str(e))
++            log_message(
++                logger,
++                "Got a database error calling check() on %r: %s" + suffix,
++                self,
++                error,
++                level="warning",
++            )
+             return True
+ 
+     def deconstruct(self):
+diff --git a/django/utils/text.py b/django/utils/text.py
+index 6297e4b6c145..29a842f38b15 100644
+--- a/django/utils/text.py
++++ b/django/utils/text.py
+@@ -262,6 +262,23 @@ def _text_words(self, length, truncate):
+         return " ".join(words)
+ 
+ 
++def trim_value(value, limit=4096):
++    """Trim string `value` to `limit` characters.
++
++    Return the trimmed value and suffix noting how many chars were trimmed
++    (empty when no trimming was done).
++
++    Non-string values are returned unchanged and suffix is the empty string.
++    """
++    suffix = ""
++    if isinstance(value, str) and (value_len := len(value)) > limit:
++        value, suffix = (
++            value[:limit],
++            f"… <trimmed {value_len - limit} chars out of {value_len}>",
++        )
++    return value, suffix
++
++
+ @keep_lazy_text
+ def get_valid_filename(name):
+     """
+diff --git a/django/views/debug.py b/django/views/debug.py
+index 37dfe755a172..81fffcae1e96 100644
+--- a/django/views/debug.py
++++ b/django/views/debug.py
+@@ -17,6 +17,7 @@
+ from django.utils.encoding import force_str
+ from django.utils.module_loading import import_string
+ from django.utils.regex_helper import _lazy_re_compile
++from django.utils.text import trim_value
+ from django.utils.version import get_docs_version
+ from django.views.decorators.csp import csp_override, csp_report_only_override
+ from django.views.decorators.debug import coroutine_functions_to_sensitive_variables
+@@ -352,11 +353,9 @@ def get_traceback_data(self):
+             if "vars" in frame:
+                 frame_vars = []
+                 for k, v in frame["vars"]:
+-                    v = pprint(v)
+                     # Trim large blobs of data
+-                    if len(v) > 4096:
+-                        v = "%s… <trimmed %d bytes string>" % (v[0:4096], len(v))
+-                    frame_vars.append((k, v))
++                    v, suffix = trim_value(pprint(v))
++                    frame_vars.append((k, v + suffix))
+                 frame["vars"] = frame_vars
+             frames[i] = frame
+ 
+diff --git a/docs/releases/6.2.txt b/docs/releases/6.2.txt
+index 946fe4ba2ba7..0b3da878cbe9 100644
+--- a/docs/releases/6.2.txt
++++ b/docs/releases/6.2.txt
+@@ -184,7 +184,8 @@ Internationalization
+ Logging
+ ~~~~~~~
+ 
+-* ...
++* The warning logged when a database error occurs while validating model
++  constraints now escapes the error message and trims it to 4096 characters.
+ 
+ Management Commands
+ ~~~~~~~~~~~~~~~~~~~
+diff --git a/tests/gis_tests/geoapp/tests.py b/tests/gis_tests/geoapp/tests.py
+index 3ec94d8acf1b..32025c2f397e 100644
+--- a/tests/gis_tests/geoapp/tests.py
++++ b/tests/gis_tests/geoapp/tests.py
+@@ -810,7 +810,7 @@ def test_lookup_rejected_value_repr_is_truncated(self):
+             State.objects.filter(poly__intersects=value)
+ 
+         message = str(ctx.exception)
+-        self.assertIn("… <trimmed 5003 bytes string>", message)
++        self.assertIn("… <trimmed 907 chars out of 5003>", message)
+         self.assertNotIn("x" * 4097, message)
+ 
+     def test_lookup_allows_geos_geometry_string(self):
+diff --git a/tests/queries/test_q.py b/tests/queries/test_q.py
+index e5fa0c177854..d3cb81075fd8 100644
+--- a/tests/queries/test_q.py
++++ b/tests/queries/test_q.py
+@@ -1,4 +1,6 @@
+ from datetime import datetime
++from functools import partial
++from unittest import mock
+ 
+ from django.core.exceptions import FieldError
+ from django.db import connection
+@@ -21,6 +23,7 @@
+ )
+ from django.db.models.sql.where import NothingNode
+ from django.test import SimpleTestCase, TestCase
++from django.utils.text import trim_value
+ 
+ from .models import Tag
+ 
+@@ -396,3 +399,39 @@ def test_rawsql(self):
+ 
+         # We must leave the connection in a usable state (#35712).
+         self.assertTrue(connection.is_usable())
++
++    def missing_column(self, name):
++        # SQLite treats unknown double-quoted identifiers as string literals.
++        if connection.vendor == "sqlite":
++            return f"[{name}]"
++        return connection.ops.quote_name(name)
++
++    def test_database_error_logged_escaped(self):
++        column = self.missing_column("price\nother")
++        q = Q(RawSQL(f"{column} > %s", params=(20,), output_field=BooleanField()))
++        prefix = f"Got a database error calling check() on {q!r}: "
++        with self.assertLogs("django.db.models", "WARNING") as cm:
++            self.assertIs(q.check({"price": 10}), True)
++        message = cm.records[0].getMessage()
++        self.assertIs(message.startswith(prefix), True)
++        # Some backends upper-case quoted identifiers in error messages.
++        error = message.removeprefix(prefix).lower()
++        # MySQL error messages are already escaped before being logged.
++        self.assertRegex(error, r"price\\+nother")
++        self.assertNotIn("\n", error)
++
++    def test_database_error_logged_trimmed(self):
++        column = self.missing_column("price")
++        q = Q(RawSQL(f"{column} > %s", params=(20,), output_field=BooleanField()))
++        prefix = f"Got a database error calling check() on {q!r}: "
++        # Lower the trim limit, since database error messages are short.
++        with (
++            mock.patch(
++                "django.db.models.query_utils.trim_value",
++                partial(trim_value, limit=10),
++            ),
++            self.assertLogs("django.db.models", "WARNING") as cm,
++        ):
++            self.assertIs(q.check({"price": 10}), True)
++        error = cm.records[0].getMessage().removeprefix(prefix)
++        self.assertRegex(error, r"^.{10}… <trimmed \d+ chars out of \d+>$")
+diff --git a/tests/utils_tests/test_text.py b/tests/utils_tests/test_text.py
+index 7fd767c00ab3..0d8a76322d84 100644
+--- a/tests/utils_tests/test_text.py
++++ b/tests/utils_tests/test_text.py
+@@ -405,6 +405,28 @@ def test_get_valid_filename(self):
+         with self.assertRaisesMessage(SuspiciousFileOperation, msg):
+             text.get_valid_filename("$.$.$")
+ 
++    def test_trim_value(self):
++        tests = [
++            ("", ("", "")),
++            ("POINT (0 0)", ("POINT (0 0)", "")),
++            ("x" * 4096, ("x" * 4096, "")),
++            ("x" * 4097, ("x" * 4096, "… <trimmed 1 chars out of 4097>")),
++        ]
++        for value, expected in tests:
++            with self.subTest(length=len(value)):
++                self.assertEqual(text.trim_value(value), expected)
++
++    def test_trim_value_custom_limit(self):
++        self.assertEqual(
++            text.trim_value("abcdef", limit=3),
++            ("abc", "… <trimmed 3 chars out of 6>"),
++        )
++
++    def test_trim_value_non_string(self):
++        for value in [None, 42, b"x" * 5000, ["x"] * 5000]:
++            with self.subTest(value_type=type(value)):
++                self.assertEqual(text.trim_value(value), (value, ""))
++
+     def test_compress_sequence(self):
+         data = [{"key": i} for i in range(100)]
+         seq = [s.encode() for s in json.JSONEncoder().iterencode(data)]
+diff --git a/tests/view_tests/tests/test_debug.py b/tests/view_tests/tests/test_debug.py
+index 39214abcfb18..192e4e9173c9 100644
+--- a/tests/view_tests/tests/test_debug.py
++++ b/tests/view_tests/tests/test_debug.py
+@@ -1119,7 +1119,7 @@ def __repr__(self):
+     def test_too_large_values_handling(self):
+         "Large values should not create a large HTML."
+         large = 256 * 1024
+-        repr_of_str_adds = len(repr(""))
++        repr_len = large + len(repr(""))
+         try:
+ 
+             class LargeOutput:
+@@ -1134,7 +1134,7 @@ def __repr__(self):
+         html = reporter.get_traceback_html()
+         self.assertEqual(len(html) // 1024 // 128, 0)  # still fit in 128Kb
+         self.assertIn(
+-            "&lt;trimmed %d bytes string&gt;" % (large + repr_of_str_adds,), html
++            "&lt;trimmed %d chars out of %d&gt;" % (repr_len - 4096, repr_len), html
+         )
+ 
+     def test_encoding_error(self):

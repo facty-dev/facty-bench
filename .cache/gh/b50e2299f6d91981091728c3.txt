@@ -1,0 +1,57 @@
+diff --git a/django/db/models/query.py b/django/db/models/query.py
+index bc881fced9e2..9891001caea6 100644
+--- a/django/db/models/query.py
++++ b/django/db/models/query.py
+@@ -3101,6 +3101,7 @@ def __init__(self, klass_info, select, db, fetch_mode):
+         self.related_populators = get_related_populators(
+             klass_info, select, self.db, fetch_mode
+         )
++        self.peers = []
+         self.local_setter = klass_info["local_setter"]
+         self.remote_setter = klass_info["remote_setter"]
+ 
+@@ -3117,6 +3118,9 @@ def populate(self, row, from_obj):
+                 self.init_list,
+                 obj_data,
+             )
++            if self.fetch_mode.track_peers:
++                self.peers.append(weak_ref(obj))
++                obj._state.peers = self.peers
+             for rel_iter in self.related_populators:
+                 rel_iter.populate(row, obj)
+         self.local_setter(from_obj, obj)
+diff --git a/docs/releases/6.1.2.txt b/docs/releases/6.1.2.txt
+index bc5f485c51b9..c79d4efcf47d 100644
+--- a/docs/releases/6.1.2.txt
++++ b/docs/releases/6.1.2.txt
+@@ -14,3 +14,6 @@ Bugfixes
+ 
+ * Fixed a bug in Django 6.1 where the ``fields.W225`` system check incorrectly
+   warned that ``null`` has no effect on ``GeneratedField`` (:ticket:`37348`).
++
++* Fixed a bug in Django 6.1 where ``FETCH_PEERS`` did not batch instances
++  loaded by ``select_related()``, causing unnecessary queries (#37344).
+diff --git a/tests/select_related/tests.py b/tests/select_related/tests.py
+index 47baaaa6642e..ec4ff5cf1934 100644
+--- a/tests/select_related/tests.py
++++ b/tests/select_related/tests.py
+@@ -281,6 +281,19 @@ def test_fetch_mode_copied_fetching_many(self):
+             FETCH_PEERS,
+         )
+ 
++    def test_fetch_peers_for_select_related_objects(self):
++        species = (
++            Species.objects.select_related("genus__family")
++            .fetch_mode(FETCH_PEERS)
++            .order_by("pk")
++        )
++        with self.assertNumQueries(2):
++            orders = [obj.genus.family.order.name for obj in species]
++            self.assertEqual(
++                orders,
++                ["Diptera", "Primates", "Fabales", "Agaricales"],
++            )
++
+ 
+ class SelectRelatedValidationTests(SimpleTestCase):
+     """

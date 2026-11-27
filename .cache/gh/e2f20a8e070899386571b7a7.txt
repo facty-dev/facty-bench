@@ -1,0 +1,57 @@
+diff --git a/django/core/paginator.py b/django/core/paginator.py
+index 4302eeb7ccc1..801c08813de8 100644
+--- a/django/core/paginator.py
++++ b/django/core/paginator.py
+@@ -10,6 +10,7 @@
+ from django.utils.functional import cached_property
+ from django.utils.inspect import method_has_no_args
+ from django.utils.translation import gettext_lazy as _
++from django.utils.warnings import django_file_prefixes
+ 
+ 
+ class UnorderedObjectListWarning(RuntimeWarning):
+@@ -87,7 +88,7 @@ def _check_object_list_is_ordered(self):
+                 "Pagination may yield inconsistent results with an unordered "
+                 "object_list: {}.".format(obj_list_repr),
+                 UnorderedObjectListWarning,
+-                stacklevel=3,
++                skip_file_prefixes=django_file_prefixes(),
+             )
+ 
+     def _get_elided_page_range(
+diff --git a/tests/pagination/tests.py b/tests/pagination/tests.py
+index 4417dcfa0fd4..f76ae880383d 100644
+--- a/tests/pagination/tests.py
++++ b/tests/pagination/tests.py
+@@ -1,6 +1,4 @@
+ import collections.abc
+-import inspect
+-import pathlib
+ import unittest.mock
+ import warnings
+ from contextlib import aclosing
+@@ -9,7 +7,6 @@
+ from django.core.paginator import (
+     AsyncPage,
+     AsyncPaginator,
+-    BasePaginator,
+     EmptyPage,
+     InvalidPage,
+     PageNotAnInteger,
+@@ -902,14 +899,8 @@ async def test_paginating_unordered_queryset_raises_warning_async(self):
+         )
+         with self.assertWarnsMessage(UnorderedObjectListWarning, msg) as cm:
+             AsyncPaginator(Article.objects.all(), 5)
+-        # The warning points at the BasePaginator caller.
+-        # The reason is that the UnorderedObjectListWarning occurs in
+-        # BasePaginator.
+-        base_paginator_path = pathlib.Path(inspect.getfile(BasePaginator))
+-        self.assertIn(
+-            cm.filename,
+-            [str(base_paginator_path), str(base_paginator_path.with_suffix(".py"))],
+-        )
++        # The warning points at the AsyncPaginator caller.
++        self.assertEqual(cm.filename, __file__)
+ 
+     def test_paginating_empty_queryset_does_not_warn(self):
+         with warnings.catch_warnings(record=True) as recorded:

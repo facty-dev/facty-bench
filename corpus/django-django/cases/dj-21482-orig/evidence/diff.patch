@@ -1,0 +1,91 @@
+diff --git a/django/forms/models.py b/django/forms/models.py
+index e16abc90fa84..3a7b7973e63c 100644
+--- a/django/forms/models.py
++++ b/django/forms/models.py
+@@ -736,7 +736,14 @@ def _construct_form(self, i, **kwargs):
+         pk_required = i < self.initial_form_count()
+         if pk_required:
+             if self.is_bound:
+-                pk_key = "%s-%s" % (self.add_prefix(i), self.model._meta.pk.name)
++                # Avoid initializing the form only to compute its prefix when
++                # it uses BaseForm.add_prefix().
++                if self.form.add_prefix is BaseForm.add_prefix:
++                    pk_key = "%s-%s" % (self.add_prefix(i), self.model._meta.pk.name)
++                else:
++                    form_kwargs = {"prefix": self.add_prefix(i), **kwargs}
++                    pk_form = self.form(**form_kwargs)
++                    pk_key = pk_form.add_prefix(self.model._meta.pk.name)
+                 try:
+                     pk = self.data[pk_key]
+                 except KeyError:
+diff --git a/tests/model_formsets/tests.py b/tests/model_formsets/tests.py
+index 590ebd530a44..edddace4ae18 100644
+--- a/tests/model_formsets/tests.py
++++ b/tests/model_formsets/tests.py
+@@ -2,6 +2,7 @@
+ import re
+ from datetime import date
+ from decimal import Decimal
++from unittest import mock
+ 
+ from django import forms
+ from django.core.exceptions import ImproperlyConfigured
+@@ -1988,6 +1989,58 @@ def test_prevent_change_outer_model_and_create_invalid_data(self):
+         # created.
+         self.assertSequenceEqual(Author.objects.all(), [author, other_author])
+ 
++    def test_overridden_add_prefix(self):
++        class AuthorForm(forms.ModelForm):
++            class Meta:
++                model = Author
++                fields = "__all__"
++
++            def add_prefix(self, field_name):
++                return f"{self.prefix}.{field_name}" if self.prefix else field_name
++
++        author = Author.objects.create(name="Charles Baudelaire")
++        AuthorFormSet = modelformset_factory(Author, form=AuthorForm)
++        data = {
++            "form-TOTAL_FORMS": "1",
++            "form-INITIAL_FORMS": "1",
++            "form-MAX_NUM_FORMS": "0",
++            "form-0.id": str(author.pk),
++            "form-0.name": "Charles P. Baudelaire",
++        }
++        formset = AuthorFormSet(data, queryset=Author.objects.all())
++
++        self.assertIs(formset.is_valid(), True)
++        self.assertEqual(formset.forms[0].instance, author)
++        formset.save()
++        author.refresh_from_db()
++        self.assertEqual(author.name, "Charles P. Baudelaire")
++
++    def test_form_initialized_once_with_default_add_prefix(self):
++        initialization = mock.Mock()
++
++        class AuthorForm(forms.ModelForm):
++            class Meta:
++                model = Author
++                fields = "__all__"
++
++            def __init__(self, *args, **kwargs):
++                super().__init__(*args, **kwargs)
++                initialization()
++
++        author = Author.objects.create(name="Charles Baudelaire")
++        AuthorFormSet = modelformset_factory(Author, form=AuthorForm)
++        formset = AuthorFormSet(
++            {
++                "form-TOTAL_FORMS": "1",
++                "form-INITIAL_FORMS": "1",
++                "form-0-id": str(author.pk),
++            },
++            queryset=Author.objects.all(),
++        )
++
++        self.assertEqual(formset.forms[0].instance, author)
++        initialization.assert_called_once_with()
++
+     def test_validation_without_id(self):
+         AuthorFormSet = modelformset_factory(Author, fields="__all__")
+         data = {

@@ -1,0 +1,81 @@
+diff --git a/django/utils/inspect.py b/django/utils/inspect.py
+index 1b4d5733fd87..27d66ae2ba9a 100644
+--- a/django/utils/inspect.py
++++ b/django/utils/inspect.py
+@@ -38,6 +38,13 @@ def _get_callable_parameters(meth_or_func):
+     }
+ )
+ 
++KEYWORD_ARG_KINDS = frozenset(
++    {
++        inspect.Parameter.KEYWORD_ONLY,
++        inspect.Parameter.POSITIONAL_OR_KEYWORD,
++    }
++)
++
+ 
+ def get_func_args(func):
+     params = _get_callable_parameters(func)
+@@ -87,7 +94,11 @@ def method_has_no_args(meth):
+ 
+ 
+ def func_supports_parameter(func, name):
+-    return any(param.name == name for param in _get_callable_parameters(func))
++    """Return True if function 'func' accepts a (keyword) argument 'name'."""
++    return any(
++        param.name == name and param.kind in KEYWORD_ARG_KINDS
++        for param in _get_callable_parameters(func)
++    )
+ 
+ 
+ def is_module_level_function(func):
+diff --git a/tests/utils_tests/test_inspect.py b/tests/utils_tests/test_inspect.py
+index f6e82e58083d..dbc44c37fa0b 100644
+--- a/tests/utils_tests/test_inspect.py
++++ b/tests/utils_tests/test_inspect.py
+@@ -23,6 +23,9 @@ def just_args(self, *args):
+     def all_kinds(self, name, address="home", age=25, *args, **kwargs):
+         return kwargs
+ 
++    def pos_and_kw_only(self, pos_only, /, normal, *, kw_only):
++        return pos_only, normal, kw_only
++
+     @classmethod
+     def cls_all_kinds(cls, name, address="home", age=25, *args, **kwargs):
+         return kwargs
+@@ -89,18 +92,23 @@ def test_method_has_no_args(self):
+         self.assertIs(inspect.method_has_no_args(Person().one_argument), False)
+ 
+     def test_func_supports_parameter(self):
+-        self.assertIs(
+-            inspect.func_supports_parameter(Person.all_kinds, "address"), True
+-        )
+-        self.assertIs(
+-            inspect.func_supports_parameter(Person().all_kinds, "address"),
+-            True,
+-        )
+-        self.assertIs(inspect.func_supports_parameter(Person.all_kinds, "zone"), False)
+-        self.assertIs(
+-            inspect.func_supports_parameter(Person().all_kinds, "zone"),
+-            False,
+-        )
++        cases = [
++            (Person.all_kinds, "address", True),
++            (Person().all_kinds, "address", True),
++            (Person.all_kinds, "zone", False),
++            (Person().all_kinds, "zone", False),
++            # Variable *args and **kwargs cannot be passed by name.
++            (Person.all_kinds, "args", False),
++            (Person.all_kinds, "kwargs", False),
++            # Positional-only arguments cannot be passed by name.
++            (Person.pos_and_kw_only, "pos_only", False),
++            # Regular and keyword-only arguments can be passed by name.
++            (Person.pos_and_kw_only, "normal", True),
++            (Person.pos_and_kw_only, "kw_only", True),
++        ]
++        for func, name, expected in cases:
++            with self.subTest(func=func.__name__, name=name):
++                self.assertIs(inspect.func_supports_parameter(func, name), expected)
+ 
+     def test_func_accepts_kwargs(self):
+         self.assertIs(inspect.func_accepts_kwargs(Person.just_args), False)

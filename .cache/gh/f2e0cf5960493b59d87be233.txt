@@ -1,0 +1,35 @@
+diff --git a/.github/workflows/tests.yml b/.github/workflows/tests.yml
+index 82f1b2058331..2d15e1e31cf2 100644
+--- a/.github/workflows/tests.yml
++++ b/.github/workflows/tests.yml
+@@ -38,7 +38,9 @@ jobs:
+           cache: 'pip'
+           cache-dependency-path: 'tests/requirements/py3.txt'
+       - name: Install gettext
+-        run: choco install gettext --no-progress -y
++        run: |
++          choco install gettext --no-progress -y
++          "C:\Program Files\gettext-iconv\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+       - name: Install and upgrade packaging tools
+         run: python -m pip install --upgrade pip wheel
+       - run: python -m pip install -r tests/requirements/py3.txt -e .
+diff --git a/tests/i18n/test_compilation.py b/tests/i18n/test_compilation.py
+index e99e3e4acc46..4e4af8055822 100644
+--- a/tests/i18n/test_compilation.py
++++ b/tests/i18n/test_compilation.py
+@@ -2,6 +2,7 @@
+ import os
+ import re
+ import stat
++import sys
+ import unittest
+ from io import StringIO
+ from pathlib import Path
+@@ -43,6 +44,7 @@ def test_bom_rejection(self):
+         self.assertIn("file has a BOM (Byte Order Mark)", stderr.getvalue())
+         self.assertFalse(os.path.exists(self.MO_FILE))
+ 
++    @unittest.skipIf(sys.platform == "win32", "Windows only partially supports chmod.")
+     def test_no_write_access(self):
+         mo_file_en = Path(self.MO_FILE_EN)
+         err_buffer = StringIO()

@@ -1,0 +1,7 @@
+{
+ "number": 22338,
+ "title": "[6.1.x] Removed UbuntuGIS Unstable PPA from postgis.yml.",
+ "body": "a658355eb51feccbe90b5ca2e3b7f3543cd99e01 added an unstable PPA\r\nto install a GEOS version of at least 3.9. ubuntu-latest is now at 26.04,\r\nwhich includes GEOS 3.12.2, and this PPA is not available there.\r\n\r\nTargeting 6.1.x as the main branch version already migrated to a new conda-based pattern.",
+ "diff": "diff --git a/.github/workflows/postgis.yml b/.github/workflows/postgis.yml\nindex 7f8d3155cad2..62e35c0e6291 100644\n--- a/.github/workflows/postgis.yml\n+++ b/.github/workflows/postgis.yml\n@@ -53,11 +53,7 @@ jobs:\n           sudo apt update\n           xargs -a .github/workflows/data/apt-packages.txt sudo apt install -y --no-install-recommends\n       - name: Install geospatial dependencies\n-        run: |\n-          sudo apt-get install -y --no-install-recommends software-properties-common\n-          sudo add-apt-repository -y ppa:ubuntugis/ubuntugis-unstable\n-          sudo apt-get update\n-          sudo apt-get install -y --no-install-recommends binutils libproj-dev gdal-bin\n+        run: sudo apt-get install -y --no-install-recommends binutils libproj-dev gdal-bin\n       - name: Print PostGIS versions\n         env:\n           POSTGRES_DB: geodjango\n",
+ "repo": "django/django"
+}

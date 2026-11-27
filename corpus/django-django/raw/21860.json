@@ -1,0 +1,7 @@
+{
+ "number": 21860,
+ "title": "Fixed gunicorn links in security policy.",
+ "body": "These links moved:\r\n\r\n**old**\r\nhttps://docs.gunicorn.org/en/stable/settings.html#limit-request-line\r\nhttps://docs.gunicorn.org/en/stable/settings.html#limit-request-field-size\r\n\r\n**new**\r\nhttps://gunicorn.org/reference/settings/#limit_request_line\r\nhttps://gunicorn.org/reference/settings/#limit_request_field_size",
+ "diff": "diff --git a/docs/internals/security.txt b/docs/internals/security.txt\nindex 3dd811fcd0ee..44f06d3280c7 100644\n--- a/docs/internals/security.txt\n+++ b/docs/internals/security.txt\n@@ -192,8 +192,8 @@ mitigated at the server level in production environments.\n     Django's built-in development server does not enforce these limits because\n     it is not designed to be a production server.\n \n-.. _`4k bytes for a URL`: https://docs.gunicorn.org/en/stable/settings.html#limit-request-line\n-.. _`8k bytes for a request header`: https://docs.gunicorn.org/en/stable/settings.html#limit-request-field-size\n+.. _`4k bytes for a URL`: https://gunicorn.org/reference/settings/#limit_request_line\n+.. _`8k bytes for a request header`: https://gunicorn.org/reference/settings/#limit_request_field_size\n \n The request body must be under 2.5 MB\n ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~\n",
+ "repo": "django/django"
+}

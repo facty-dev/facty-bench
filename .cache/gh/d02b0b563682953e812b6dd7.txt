@@ -1,0 +1,12 @@
+diff --git a/tests/schema/tests.py b/tests/schema/tests.py
+index 16fbe11078dc..b761ef933217 100644
+--- a/tests/schema/tests.py
++++ b/tests/schema/tests.py
+@@ -1113,6 +1113,7 @@ class Meta:
+ 
+     @isolate_apps("schema")
+     @skipUnlessDBFeature(
++        "supports_comments",
+         "supports_stored_generated_columns",
+         "supports_independent_comment_alteration",
+     )

@@ -1,0 +1,15 @@
+diff --git a/tests/gis_tests/gdal_tests/test_raster.py b/tests/gis_tests/gdal_tests/test_raster.py
+index dab055d76b6a..3a19686ee17c 100644
+--- a/tests/gis_tests/gdal_tests/test_raster.py
++++ b/tests/gis_tests/gdal_tests/test_raster.py
+@@ -60,7 +60,9 @@ def test_rs_driver_instantiated_from_index(self):
+                     ],
+                 }
+             )
+-        self.assertEqual(rs.driver.name, "GTiff")
++            self.assertEqual(rs.driver.name, "GTiff")
++            # Close the file before removing the tmp_dir.
++            del rs
+ 
+     def test_rs_size(self):
+         self.assertEqual(self.rs.width, 163)

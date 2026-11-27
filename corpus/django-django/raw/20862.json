@@ -1,0 +1,7 @@
+{
+ "number": 20862,
+ "title": "Optimized check_commit_messages GitHub action.",
+ "body": "Noticed this action was taking almost a minute to fetch branches. Now it fetches in about a second.\r\n\r\nFollow-up to c27d368b92f321e6f91704f554dccbc18df5b075.\r\n\r\nBefore:\r\nhttps://github.com/django/django/actions/runs/22803506630\r\n\r\nAfter:\r\nhttps://github.com/django/django/actions/runs/22803567021",
+ "diff": "diff --git a/.github/workflows/check_commit_messages.yml b/.github/workflows/check_commit_messages.yml\nindex 590cc58de3f5..0f38e7baa8bf 100644\n--- a/.github/workflows/check_commit_messages.yml\n+++ b/.github/workflows/check_commit_messages.yml\n@@ -43,8 +43,8 @@ jobs:\n \n       - name: Fetch relevant branches\n         run: |\n-          git fetch origin $BASE:base\n-          git fetch origin pull/${{ github.event.pull_request.number }}/head:pr\n+          git fetch origin $BASE:base --depth=1\n+          git fetch origin pull/${{ github.event.pull_request.number }}/head:pr --depth=1\n \n       - name: Check commit messages prefix\n         env:\n@@ -79,8 +79,8 @@ jobs:\n \n       - name: Fetch relevant branches\n         run: |\n-          git fetch origin $BASE:base\n-          git fetch origin pull/${{ github.event.pull_request.number }}/head:pr\n+          git fetch origin $BASE:base --depth=1\n+          git fetch origin pull/${{ github.event.pull_request.number }}/head:pr --depth=1\n \n       - name: Check commit messages suffix\n         run: |\n",
+ "repo": "django/django"
+}

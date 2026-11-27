@@ -1,0 +1,90 @@
+diff --git a/tests/gis_tests/gdal_tests/test_driver.py b/tests/gis_tests/gdal_tests/test_driver.py
+index 5c3c0e5c8d88..bb61a8fce9ba 100644
+--- a/tests/gis_tests/gdal_tests/test_driver.py
++++ b/tests/gis_tests/gdal_tests/test_driver.py
+@@ -60,6 +60,17 @@ def test03_aliases(self):
+             dr = Driver(alias)
+             self.assertEqual(full_name, str(dr))
+ 
++    def test_from_index(self):
++        # These indices vary by build.
++        self.assertTrue(
++            any(Driver(i).name == "MEM" for i in range(Driver.driver_count()))
++        )
++
++    def test_type_error(self):
++        msg = "Unrecognized input type for GDAL/OGR Driver: <class 'list'>"
++        with self.assertRaisesRegex(GDALException, msg):
++            Driver([])
++
+     @mock.patch("django.contrib.gis.gdal.driver.capi.get_driver_count")
+     @mock.patch("django.contrib.gis.gdal.driver.capi.register_all")
+     def test_registered(self, reg, count):
+diff --git a/tests/gis_tests/gdal_tests/test_raster.py b/tests/gis_tests/gdal_tests/test_raster.py
+index 48c2ef476b49..dab055d76b6a 100644
+--- a/tests/gis_tests/gdal_tests/test_raster.py
++++ b/tests/gis_tests/gdal_tests/test_raster.py
+@@ -7,6 +7,7 @@
+ from unittest import mock
+ 
+ from django.contrib.gis.gdal import GDAL_VERSION, GDALRaster, SpatialReference
++from django.contrib.gis.gdal.driver import Driver
+ from django.contrib.gis.gdal.error import GDALException
+ from django.contrib.gis.gdal.prototypes import raster as capi
+ from django.contrib.gis.gdal.raster.band import GDALBand
+@@ -40,6 +41,27 @@ def test_rs_name_repr(self):
+     def test_rs_driver(self):
+         self.assertEqual(self.rs.driver.name, "GTiff")
+ 
++    def test_rs_driver_instantiated_from_index(self):
++        tiff_index = next(
++            i for i in range(Driver.driver_count()) if Driver(i).name == "GTiff"
++        )
++        with tempfile.TemporaryDirectory() as tmp_dir:
++            rs = GDALRaster(
++                {
++                    "name": os.path.join(tmp_dir, "newraster.tif"),
++                    "driver": tiff_index,
++                    "width": 4,
++                    "height": 4,
++                    "srid": 4326,
++                    "bands": [
++                        {
++                            "data": range(16),
++                        }
++                    ],
++                }
++            )
++        self.assertEqual(rs.driver.name, "GTiff")
++
+     def test_rs_size(self):
+         self.assertEqual(self.rs.width, 163)
+         self.assertEqual(self.rs.height, 174)
+diff --git a/tests/gis_tests/rasterapp/test_rasterfield.py b/tests/gis_tests/rasterapp/test_rasterfield.py
+index af0bcd2c2044..f192c09569d8 100644
+--- a/tests/gis_tests/rasterapp/test_rasterfield.py
++++ b/tests/gis_tests/rasterapp/test_rasterfield.py
+@@ -9,6 +9,7 @@
+     RasterBandTransform,
+ )
+ from django.contrib.gis.gdal import GDALRaster
++from django.contrib.gis.gdal.driver import Driver
+ from django.contrib.gis.geos import GEOSGeometry
+ from django.contrib.gis.measure import D
+ from django.contrib.gis.shortcuts import numpy
+@@ -160,6 +161,15 @@ def test_implicit_raster_transformation(self):
+         for val, exp in zip(r.rast.geotransform, expected):
+             self.assertAlmostEqual(exp, val)
+ 
++    def test_instantiate_raster_driver_from_index(self):
++        rast = json.loads(JSON_RASTER)
++        # Update driver to the index for MEM (varies by build).
++        rast["driver"] = next(
++            i for i in range(Driver.driver_count()) if Driver(i).name == "MEM"
++        )
++        r = RasterModel.objects.create(rast=rast)
++        self.assertEqual(r.rast.driver.name, "MEM")
++
+     def test_verbose_name_arg(self):
+         """
+         RasterField should accept a positional verbose name argument.

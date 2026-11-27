@@ -1,0 +1,13 @@
+diff --git a/docs/topics/async.txt b/docs/topics/async.txt
+index d14482274db7..f0d61772bfee 100644
+--- a/docs/topics/async.txt
++++ b/docs/topics/async.txt
+@@ -126,7 +126,7 @@ asynchronous handlers, you will need to override ``dispatch`` to make it
+     class MyClass(View):
+         @method_decorator(never_cache)
+         async def dispatch(self, *args, **kwargs):
+-            return super().dispatch(*args, **kwargs)
++            return await super().dispatch(*args, **kwargs)
+ 
+         async def get(self, request): ...
+ 

@@ -1,0 +1,98 @@
+diff --git a/django/contrib/postgres/forms/hstore.py b/django/contrib/postgres/forms/hstore.py
+index f824f78c3e27..c5d418a83d6c 100644
+--- a/django/contrib/postgres/forms/hstore.py
++++ b/django/contrib/postgres/forms/hstore.py
+@@ -29,7 +29,7 @@ def to_python(self, value):
+         if not isinstance(value, dict):
+             try:
+                 value = json.loads(value)
+-            except json.JSONDecodeError:
++            except (json.JSONDecodeError, RecursionError):
+                 raise ValidationError(
+                     self.error_messages["invalid_json"],
+                     code="invalid_json",
+diff --git a/django/forms/fields.py b/django/forms/fields.py
+index ee8d87d92a65..97f6a8efdf10 100644
+--- a/django/forms/fields.py
++++ b/django/forms/fields.py
+@@ -1363,7 +1363,7 @@ def to_python(self, value):
+             return value
+         try:
+             converted = json.loads(value, cls=self.decoder)
+-        except json.JSONDecodeError:
++        except (json.JSONDecodeError, RecursionError):
+             raise ValidationError(
+                 self.error_messages["invalid"],
+                 code="invalid",
+@@ -1381,7 +1381,7 @@ def bound_data(self, data, initial):
+             return None
+         try:
+             return json.loads(data, cls=self.decoder)
+-        except json.JSONDecodeError:
++        except (json.JSONDecodeError, RecursionError):
+             return InvalidJSONInput(data)
+ 
+     def prepare_value(self, value):
+diff --git a/tests/forms_tests/field_tests/test_jsonfield.py b/tests/forms_tests/field_tests/test_jsonfield.py
+index 3224c4fb101a..afc8d99fe5d2 100644
+--- a/tests/forms_tests/field_tests/test_jsonfield.py
++++ b/tests/forms_tests/field_tests/test_jsonfield.py
+@@ -1,5 +1,6 @@
+ import json
+ import uuid
++from unittest import mock
+ 
+ from django.core.serializers.json import DjangoJSONEncoder
+ from django.forms import (
+@@ -29,6 +30,14 @@ def test_invalid(self):
+         with self.assertRaisesMessage(ValidationError, "Enter a valid JSON."):
+             field.clean("{some badly formed: json}")
+ 
++    def test_invalid_deeply_nested(self):
++        field = JSONField()
++        # json.loads() raises RecursionError when the nesting is too deep for
++        # the available stack.
++        with mock.patch.object(json, "loads", side_effect=RecursionError):
++            with self.assertRaisesMessage(ValidationError, "Enter a valid JSON."):
++                field.clean("[[[]]]")
++
+     def test_prepare_value(self):
+         field = JSONField()
+         self.assertEqual(field.prepare_value({"a": "b"}), '{"a": "b"}')
+@@ -140,3 +149,12 @@ class JSONForm(Form):
+         form = JSONForm({"name": "xy", "json_field": '{"foo"}'})
+         self.assertEqual(form.errors["json_field"], ["Enter a valid JSON."])
+         self.assertIn("{&quot;foo&quot;}</textarea>", form.as_p())
++
++    def test_redisplay_deeply_nested_input(self):
++        class JSONForm(Form):
++            json_field = JSONField()
++
++        form = JSONForm({"json_field": "[[[]]]"})
++        with mock.patch.object(json, "loads", side_effect=RecursionError):
++            self.assertEqual(form.errors["json_field"], ["Enter a valid JSON."])
++            self.assertIn("[[[]]]</textarea>", form.as_p())
+diff --git a/tests/postgres_tests/test_hstore.py b/tests/postgres_tests/test_hstore.py
+index 9fdb19aa36f8..1805ddfc8d93 100644
+--- a/tests/postgres_tests/test_hstore.py
++++ b/tests/postgres_tests/test_hstore.py
+@@ -1,4 +1,5 @@
+ import json
++from unittest import mock
+ 
+ from django.core import checks, exceptions, serializers
+ from django.db import connection
+@@ -373,6 +374,13 @@ def test_invalid_json(self):
+         self.assertEqual(cm.exception.messages[0], "Could not load JSON data.")
+         self.assertEqual(cm.exception.code, "invalid_json")
+ 
++    def test_invalid_json_deeply_nested(self):
++        field = forms.HStoreField()
++        with mock.patch.object(json, "loads", side_effect=RecursionError):
++            with self.assertRaises(exceptions.ValidationError) as cm:
++                field.clean('{"a": [[[]]]}')
++        self.assertEqual(cm.exception.code, "invalid_json")
++
+     def test_non_dict_json(self):
+         field = forms.HStoreField()
+         msg = "Input must be a JSON dictionary."

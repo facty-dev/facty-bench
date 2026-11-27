@@ -1,0 +1,246 @@
+diff --git a/AUTHORS b/AUTHORS
+index 825afb93b07d..c7492b4d483a 100644
+--- a/AUTHORS
++++ b/AUTHORS
+@@ -34,6 +34,7 @@ answer newbie questions, and generally made Django that much better:
+     Ahmad Alhashemi <trans@ahmadh.com>
+     Ahmad Al-Ibrahim
+     Ahmed Eltawela <https://github.com/ahmedabt>
++    Ahmed Lemine
+     Ahmed Mohamed <https://github.com/ahmed5145>
+     Ahmed Nassar <https://ahmednassar7.github.io/>
+     Aina Anjary Fenomamy R. <anja1catus@gmail.com>
+diff --git a/django/contrib/admin/helpers.py b/django/contrib/admin/helpers.py
+index 77f405e72815..2caa86efcfe3 100644
+--- a/django/contrib/admin/helpers.py
++++ b/django/contrib/admin/helpers.py
+@@ -457,6 +457,14 @@ def is_bound(self):
+     def total_form_count(self):
+         return self.formset.total_form_count
+ 
++    @property
++    def can_delete(self):
++        return (
++            self.formset.can_delete
++            and self.has_delete_permission
++            and bool(self.formset.initial_forms)
++        )
++
+     @property
+     def media(self):
+         media = self.opts.media + self.formset.media
+diff --git a/django/contrib/admin/static/admin/css/base.css b/django/contrib/admin/static/admin/css/base.css
+index 0476eb9ed613..8dbdf7cc0154 100644
+--- a/django/contrib/admin/static/admin/css/base.css
++++ b/django/contrib/admin/static/admin/css/base.css
+@@ -365,6 +365,7 @@ th {
+ }
+ 
+ thead th,
++thead td,
+ tfoot td {
+     color: var(--body-quiet-color);
+     padding: 5px 10px;
+@@ -402,6 +403,7 @@ tr:nth-child(odd) + .row-form-errors .errorlist {
+ 
+ /* SORTABLE TABLES */
+ 
++thead td,
+ thead th {
+     padding: 5px 10px;
+     line-height: normal;
+diff --git a/django/contrib/admin/templates/admin/edit_inline/tabular.html b/django/contrib/admin/templates/admin/edit_inline/tabular.html
+index 494d4677fae7..601c5e51ff20 100644
+--- a/django/contrib/admin/templates/admin/edit_inline/tabular.html
++++ b/django/contrib/admin/templates/admin/edit_inline/tabular.html
+@@ -24,7 +24,11 @@ <h2 id="{{ inline_admin_formset.formset.prefix }}-heading" class="inline-heading
+        {% if field.help_text %}<img src="{% static "admin/img/icon-unknown.svg" %}" class="help help-tooltip" width="10" height="10" alt="({{ field.help_text|striptags }})" title="{{ field.help_text|striptags }}">{% endif %}
+        </th>
+      {% endfor %}
+-     <th>{% if inline_admin_formset.formset.can_delete and inline_admin_formset.has_delete_permission %}{% translate "Delete?" %}{% endif %}</th>
++     {% if inline_admin_formset.can_delete %}
++       <th>{% translate "Delete?" %}</th>
++     {% else %}
++       <td></td>
++     {% endif %}
+      </tr></thead>
+ 
+      <tbody>
+@@ -59,7 +63,7 @@ <h2 id="{{ inline_admin_formset.formset.prefix }}-heading" class="inline-heading
+             {% endfor %}
+           {% endfor %}
+         {% endfor %}
+-        <td class="delete">{% if inline_admin_formset.formset.can_delete and inline_admin_formset.has_delete_permission and inline_admin_form.original %}{{ inline_admin_form.deletion_field.field }}{% endif %}</td>
++        <td class="delete">{% if inline_admin_formset.can_delete and inline_admin_form.original %}{{ inline_admin_form.deletion_field.field }}{% endif %}</td>
+         </tr>
+      {% endfor %}
+      </tbody>
+diff --git a/docs/intro/_images/admin11t.png b/docs/intro/_images/admin11t.png
+index 2dda5c0d0570..a5b444f12845 100644
+Binary files a/docs/intro/_images/admin11t.png and b/docs/intro/_images/admin11t.png differ
+diff --git a/docs/intro/tutorial07.txt b/docs/intro/tutorial07.txt
+index 3e963d32804e..80883d2d850a 100644
+--- a/docs/intro/tutorial07.txt
++++ b/docs/intro/tutorial07.txt
+@@ -182,7 +182,7 @@ related objects are displayed in a more compact, table-based format:
+ .. image:: _images/admin11t.png
+    :alt: Add question page now has more compact choices
+ 
+-Note that there is an extra "Delete?" column that allows removing rows added
++Note that there is an extra column that allows removing rows added
+ using the "Add another Choice" button and rows that have already been saved.
+ 
+ Customize the admin change list
+diff --git a/tests/admin_inlines/tests.py b/tests/admin_inlines/tests.py
+index 3c6b83a75928..b9f66e1516af 100644
+--- a/tests/admin_inlines/tests.py
++++ b/tests/admin_inlines/tests.py
+@@ -935,6 +935,118 @@ def test_delete_protected_message_lists_nothing_when_limit_zero(self):
+         self.assertNotIn("more objects.", error_message)
+ 
+ 
++@override_settings(ROOT_URLCONF="admin_inlines.urls")
++class TestTabularInlineDeleteRendering(TestCase):
++    """
++    The "Delete?" table heading & delete checkbox are rendered only if
++    user can delete related objects and at least one inline
++    object has been saved.
++    They should not be rendered if the user cannot delete. The checkboxes
++    are also not rendered for extra (unsaved) forms.
++    """
++
++    @classmethod
++    def setUpTestData(cls):
++        cls.user = User.objects.create_user(
++            username="testing",
++            password="password",
++            is_staff=True,
++        )
++
++        pc_permission = Permission.objects.filter(
++            content_type=ContentType.objects.get_for_model(ProfileCollection)
++        )
++        p_permission = Permission.objects.filter(
++            codename__in=["view_profile", "delete_profile"],
++            content_type=ContentType.objects.get_for_model(Profile),
++        )
++        pc = ProfileCollection.objects.create()
++        Profile.objects.create(collection=pc, first_name="John", last_name="Doe")
++
++        sp_permission = Permission.objects.filter(
++            content_type=ContentType.objects.get_for_model(SomeParentModel)
++        )
++        sc_permission = Permission.objects.filter(
++            codename__in=["view_somechildmodel"],
++            content_type=ContentType.objects.get_for_model(SomeChildModel),
++        )
++        sp = SomeParentModel.objects.create(name="p")
++        SomeChildModel.objects.create(name="c", position="0", parent=sp)
++
++        cls.user.user_permissions.add(
++            *pc_permission, *p_permission, *sp_permission, *sc_permission
++        )
++
++        cls.pc_url = reverse(
++            "admin:admin_inlines_profilecollection_change", args=(pc.pk,)
++        )
++        cls.sp_url = reverse(
++            "admin:admin_inlines_someparentmodel_change", args=(sp.pk,)
++        )
++
++        empty_pc = ProfileCollection.objects.create()
++        cls.empty_pc_url = reverse(
++            "admin:admin_inlines_profilecollection_change",
++            args=(empty_pc.pk,),
++        )
++
++        cls.add_delete_user = User.objects.create_user(
++            username="add_delete",
++            password="password",
++            is_staff=True,
++        )
++        cls.add_delete_user.user_permissions.add(
++            *pc_permission,
++            *Permission.objects.filter(
++                codename__in=["view_profile", "add_profile", "delete_profile"],
++                content_type=ContentType.objects.get_for_model(Profile),
++            ),
++        )
++
++    def setUp(self):
++        self.client.force_login(self.user)
++
++    def test_inline_delete_heading_rendered_only_when_delete_allowed(self):
++        response = self.client.get(self.pc_url)
++        self.assertContains(response, "<th>Delete?</th>", html=True)
++        # User can't delete, so no delete heading
++        response = self.client.get(self.sp_url)
++        self.assertNotContains(response, "<th>Delete?</th>", html=True)
++        # No saved inline objects, so no delete heading
++        self.client.force_login(self.add_delete_user)
++        response = self.client.get(self.empty_pc_url)
++        self.assertContains(response, 'name="profile_set-0-first_name"')
++        self.assertNotContains(response, "<th>Delete?</th>", html=True)
++
++    def test_inline_delete_checkbox_rendered_only_when_delete_allowed(self):
++        # 1 saved inline object exists and user can delete, checkbox rendered
++        response = self.client.get(self.pc_url)
++        self.assertContains(
++            response,
++            '<input type="checkbox" name="profile_set-0-DELETE" '
++            'id="id_profile_set-0-DELETE">',
++            html=True,
++        )
++        # User can't delete, so no delete checkbox
++        response = self.client.get(self.sp_url)
++        self.assertNotContains(response, 'name="somechildmodel_set-0-DELETE"')
++
++    def test_inline_delete_checkbox_not_rendered_for_extra_forms(self):
++        self.client.force_login(self.add_delete_user)
++        response = self.client.get(self.pc_url)
++        # Saved inline object has a delete checkbox
++        self.assertContains(
++            response,
++            '<input type="checkbox" name="profile_set-0-DELETE" '
++            'id="id_profile_set-0-DELETE">',
++            html=True,
++        )
++        # 1 saved inline object exists, extra unsaved form rendered
++        self.assertContains(response, 'name="profile_set-1-first_name"')
++        # ... but the extra unsaved form has no delete checkbox
++        self.assertNotContains(response, 'name="profile_set-1-DELETE"')
++
++
+ @override_settings(ROOT_URLCONF="admin_inlines.urls")
+ class TestInlineMedia(TestDataMixin, TestCase):
+     def setUp(self):
+@@ -2509,7 +2621,7 @@ def test_tabular_inline_layout(self):
+         )
+         tabular_inline = self.page.locator("[data-inline-type='tabular']")
+         headers = tabular_inline.locator("th")
+-        self.expect(headers).to_have_count(8)
++        self.expect(headers).to_have_count(7)
+         self.expect(headers).to_have_text(
+             [
+                 "",
+@@ -2519,7 +2631,6 @@ def test_tabular_inline_layout(self):
+                 "CREATION DATE",
+                 "UPDATE DATE",
+                 "UPDATED BY",
+-                "DELETE?",
+             ],
+             use_inner_text=True,
+         )
+@@ -2555,8 +2666,10 @@ def test_tabular_inline_delete_layout(self):
+         cf = ExtraTerrestrial.objects.create(name="test")
+         url = reverse("admin:admin_inlines_extraterrestrial_change", args=(cf.pk,))
+         self.page.goto(self.live_server_url + url)
+-        headers = self.page.locator("fieldset.module thead tr th")
+-        self.expect(headers.last).to_have_text("")
++        delete_placeholder_cell = self.page.locator(
++            "fieldset.module thead tr > td:last-child"
++        ).last
++        self.expect(delete_placeholder_cell).to_have_text("")
+         delete = self.page.locator(
+             "fieldset.module tbody" " tr.dynamic-sighting_set:not(.original) td.delete",
+         ).first

@@ -1,0 +1,141 @@
+{
+ "repo": "django/django",
+ "source": {
+  "path_pattern": "django/**",
+  "language": "Python"
+ },
+ "tests": {
+  "path_pattern": "tests/** (Python); js_tests/** (JavaScript)",
+  "framework": "unittest (Python suite under tests/); QUnit (js_tests/, run via grunt-contrib-qunit)",
+  "assertion_tokens": [
+   "assertEqual",
+   "assertNotEqual",
+   "assertTrue",
+   "assertFalse",
+   "assertIn",
+   "assertRaises",
+   "assertNumQueries"
+  ]
+ },
+ "config": {
+  "path_patterns": [
+   "docs/**",
+   "extras/**",
+   "scripts/**",
+   ".github/**",
+   ".tx/**",
+   "tests/requirements/**",
+   "tox.ini",
+   "pyproject.toml",
+   "package.json",
+   "Gruntfile.js",
+   "biome.json",
+   ".flake8",
+   ".pre-commit-config.yaml",
+   ".editorconfig",
+   ".readthedocs.yml",
+   "zizmor.yml",
+   ".npmrc",
+   "MANIFEST.in",
+   "AUTHORS",
+   "INSTALL",
+   "CONTRIBUTING.rst",
+   "README.rst",
+   "LICENSE",
+   "LICENSE.python",
+   ".gitattributes",
+   ".gitignore",
+   ".git-blame-ignore-revs"
+  ]
+ },
+ "build": {
+  "build_command": "",
+  "test_command": "npm test (package.json -> 'grunt test --verbose') for js_tests; Python test suite orchestrated via tox.ini"
+ },
+ "rules": [
+  {
+   "statement": "non-trivial pull requests (anything more than fixing a typo) without Trac tickets will be closed",
+   "source": "CONTRIBUTING.rst:18-19",
+   "enforced": true
+  },
+  {
+   "statement": "Patches can be submitted as pull requests, but if you don't file a ticket, it's unlikely that we'll notice your contribution",
+   "source": "CONTRIBUTING.rst:25-26",
+   "enforced": true
+  },
+  {
+   "statement": "Please read and follow our Code of Conduct",
+   "source": "CONTRIBUTING.rst:32",
+   "enforced": true
+  },
+  {
+   "statement": "Extensive contribution guidelines are available in the repository at docs/internals/contributing/",
+   "source": "CONTRIBUTING.rst:13-14",
+   "enforced": false
+  }
+ ],
+ "exemptions": [
+  {
+   "condition": "Typo-only fixes are exempt from the Trac-ticket requirement",
+   "source": "CONTRIBUTING.rst:18"
+  },
+  {
+   "condition": "CI/workflow chore changes (.github/workflows/*) merge with no source and no tests",
+   "source": "PR #22338 (changed only .github/workflows/postgis.yml)"
+  },
+  {
+   "condition": "Docs-only changes merge without code tests",
+   "source": "PR #22328 (docs/topics/cache.txt + tests/requirements/py3.txt)"
+  },
+  {
+   "condition": "Translation syncs from Transifex merge without tests",
+   "source": "merge-history: '[6.1.x] Updated translations from Transifex.'"
+  },
+  {
+   "condition": "Test-only fixes (adjusting/skipping existing tests) require no new tests",
+   "source": "PR #22335 (changed only tests/gis_tests/geos_tests/test_geos_limit.py)"
+  }
+ ],
+ "commit": {
+  "format": "Fixed #<TracID> -- <imperative sentence-case summary>. | Refs #<TracID> -- <summary>. | backports prefixed '[<X.Y>.x] '",
+  "source": "merge-history (PR titles)"
+ },
+ "priors": [
+  {
+   "convention": "PRs changing django/** source also add/modify tests under tests/**",
+   "observed_rate": 1.0,
+   "sample_size": 2,
+   "source": "merge-history"
+  },
+  {
+   "convention": "PRs changing django/** source also add a release-notes entry under docs/releases/<X.Y.Z>.txt",
+   "observed_rate": 1.0,
+   "sample_size": 2,
+   "source": "merge-history"
+  },
+  {
+   "convention": "Tests for a changed django/<app> module live in the mirrored tests/<app>/tests.py",
+   "observed_rate": 1.0,
+   "sample_size": 2,
+   "source": "merge-history"
+  },
+  {
+   "convention": "Commit/PR title references a Trac ticket via 'Fixed #N -- ' or 'Refs #N -- '",
+   "observed_rate": 0.67,
+   "sample_size": 15,
+   "source": "merge-history"
+  },
+  {
+   "convention": "Backport PRs carry a '[<major.minor>.x] ' title prefix",
+   "observed_rate": 0.2,
+   "sample_size": 15,
+   "source": "merge-history"
+  },
+  {
+   "convention": "PRs are narrowly scoped (<= 3 changed files)",
+   "observed_rate": 1.0,
+   "sample_size": 5,
+   "source": "merge-history"
+  }
+ ]
+}

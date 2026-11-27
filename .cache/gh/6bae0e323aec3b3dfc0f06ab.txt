@@ -1,0 +1,130 @@
+diff --git a/AUTHORS b/AUTHORS
+index 98b5d3a2544a..440b37a089e3 100644
+--- a/AUTHORS
++++ b/AUTHORS
+@@ -72,6 +72,7 @@ answer newbie questions, and generally made Django that much better:
+     Aljaž Košir <aljazkosir5@gmail.com>
+     Aljosa Mohorovic <aljosa.mohorovic@gmail.com>
+     Alokik Vijay <alokik.roe@gmail.com>
++    Aman Kumar Jain <https://github.com/amanjain>
+     Amir Karimi <https://github.com/amk9978>
+     Amit Chakradeo <https://amit.chakradeo.net/>
+     Amit Ramon <amit.ramon@gmail.com>
+diff --git a/django/db/migrations/serializer.py b/django/db/migrations/serializer.py
+index 8d361e00a2be..80b0b913b09d 100644
+--- a/django/db/migrations/serializer.py
++++ b/django/db/migrations/serializer.py
+@@ -19,7 +19,7 @@
+ from django.db.models.deletion import DatabaseOnDelete
+ from django.utils.functional import LazyObject, Promise
+ from django.utils.module_loading import qualname
+-from django.utils.version import get_docs_version
++from django.utils.version import PY315, get_docs_version
+ 
+ FUNCTION_TYPES = (types.FunctionType, types.BuiltinFunctionType, types.MethodType)
+ 
+@@ -154,6 +154,12 @@ def serialize(self):
+         return "{%s}" % (", ".join("%s: %s" % (k, v) for k, v in strings)), imports
+ 
+ 
++class FrozenDictionarySerializer(DictionarySerializer):
++    def serialize(self):
++        value, imports = super().serialize()
++        return f"frozendict({value})", imports
++
++
+ class EnumSerializer(BaseSerializer):
+     def serialize(self):
+         enum_class = self.value.__class__
+@@ -364,6 +370,7 @@ class Serializer:
+         list: SequenceSerializer,
+         set: SetSerializer,
+         tuple: TupleSerializer,
++        **({frozendict: FrozenDictionarySerializer} if PY315 else {}),
+         dict: DictionarySerializer,
+         models.Choices: ChoicesSerializer,
+         enum.Enum: EnumSerializer,
+diff --git a/docs/topics/migrations.txt b/docs/topics/migrations.txt
+index 0209c70ed5dd..61648a074903 100644
+--- a/docs/topics/migrations.txt
++++ b/docs/topics/migrations.txt
+@@ -854,7 +854,7 @@ for basic values, and doesn't specify import paths).
+ Django can serialize the following:
+ 
+ - ``int``, ``float``, ``bool``, ``str``, ``bytes``, ``None``, ``NoneType``
+-- ``list``, ``set``, ``tuple``, ``dict``, ``range``
++- ``list``, ``set``, ``tuple``, ``dict``, ``frozendict``, ``range``
+ - ``datetime.date``, ``datetime.time``, and ``datetime.datetime`` instances
+   (include those that are timezone-aware)
+ - :class:`zoneinfo.ZoneInfo` instances
+diff --git a/tests/migrations/test_writer.py b/tests/migrations/test_writer.py
+index c3f43afcb835..b98c1b63d2cb 100644
+--- a/tests/migrations/test_writer.py
++++ b/tests/migrations/test_writer.py
+@@ -11,7 +11,7 @@
+ import uuid
+ import zoneinfo
+ from types import NoneType
+-from unittest import mock
++from unittest import mock, skipUnless
+ 
+ import custom_migration_operations.more_operations
+ import custom_migration_operations.operations
+@@ -28,6 +28,7 @@
+ from django.utils.functional import SimpleLazyObject
+ from django.utils.timezone import get_default_timezone, get_fixed_timezone
+ from django.utils.translation import gettext_lazy as _
++from django.utils.version import PY315
+ 
+ from .models import FoodManager, FoodQuerySet
+ 
+@@ -359,11 +360,14 @@ def test_serialize_collections(self):
+         self.assertSerializedEqual(_("Hello"))
+ 
+     def test_serialize_builtin_types(self):
+-        self.assertSerializedEqual([list, tuple, dict, set, frozenset])
+-        self.assertSerializedResultEqual(
+-            [list, tuple, dict, set, frozenset],
+-            ("[list, tuple, dict, set, frozenset]", set()),
+-        )
++        builtin_types = [list, tuple, dict, set, frozenset]
++        expected = "[list, tuple, dict, set, frozenset]"
++        if PY315:
++            # When dropping support for 3.14, just inline below.
++            builtin_types = [list, tuple, dict, set, frozenset, frozendict]
++            expected = "[list, tuple, dict, set, frozenset, frozendict]"
++        self.assertSerializedEqual(builtin_types)
++        self.assertSerializedResultEqual(builtin_types, (expected, set()))
+ 
+     def test_serialize_lazy_objects(self):
+         pattern = re.compile(r"^foo$")
+@@ -894,6 +898,29 @@ def test_serialize_frozensets(self):
+             frozenset("cba"), ("frozenset(['a', 'b', 'c'])", set())
+         )
+ 
++    @skipUnless(PY315, "frozendict requires Python 3.15+")
++    def test_serialize_frozendict(self):
++        self.assertSerializedEqual(frozendict())
++        self.assertSerializedResultEqual(frozendict(), ("frozendict({})", set()))
++        self.assertSerializedEqual(frozendict(b=2, a=1))
++        self.assertSerializedResultEqual(
++            frozendict(b=2, a=1), ("frozendict({'a': 1, 'b': 2})", set())
++        )
++        self.assertSerializedResultEqual(
++            frozendict(created=datetime.date(2026, 1, 1)),
++            (
++                "frozendict({'created': datetime.date(2026, 1, 1)})",
++                {"import datetime"},
++            ),
++        )
++
++    @skipUnless(PY315, "frozendict requires Python 3.15+")
++    def test_serialize_frozendict_field_default(self):
++        field = models.JSONField(default=frozendict(answer=42))
++        result = self.serialize_round_trip(field)
++        self.assertIs(type(result.default), frozendict)
++        self.assertEqual(result.default, field.default)
++
+     def test_serialize_set(self):
+         self.assertSerializedEqual(set())
+         self.assertSerializedResultEqual(set(), ("set()", set()))

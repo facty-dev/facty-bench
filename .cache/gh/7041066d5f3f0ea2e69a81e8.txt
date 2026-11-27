@@ -1,0 +1,107 @@
+diff --git a/django/core/cache/backends/memcached.py b/django/core/cache/backends/memcached.py
+index 0e8f4435e12b..49689ad54348 100644
+--- a/django/core/cache/backends/memcached.py
++++ b/django/core/cache/backends/memcached.py
+@@ -159,11 +159,39 @@ def client_servers(self):
+             output.append(server.removeprefix("unix:"))
+         return output
+ 
++    def add(self, key, value, timeout=DEFAULT_TIMEOUT, version=None):
++        # get_backend_timeout() maps 0 to -1, which means expire immediately.
++        if timeout is not None and self.get_backend_timeout(timeout) < 0:
++            key = self.make_and_validate_key(key, version=version)
++            # Memcached can't immediately expire an added key, so add it for
++            # one second and delete it. The value may be briefly visible.
++            if ret := self._cache.add(key, value, 1):
++                self._cache.delete(key)
++            return ret
++        return super().add(key, value, timeout, version)
++
++    def set(self, key, value, timeout=DEFAULT_TIMEOUT, version=None):
++        # get_backend_timeout() maps 0 to -1, which means expire immediately.
++        if timeout is not None and self.get_backend_timeout(timeout) < 0:
++            key = self.make_and_validate_key(key, version=version)
++            self._cache.delete(key)
++        else:
++            super().set(key, value, timeout, version)
++
+     def touch(self, key, timeout=DEFAULT_TIMEOUT, version=None):
+-        key = self.make_and_validate_key(key, version=version)
+-        if timeout == 0:
++        # get_backend_timeout() maps 0 to -1, which means expire immediately.
++        if timeout is not None and self.get_backend_timeout(timeout) < 0:
++            key = self.make_and_validate_key(key, version=version)
+             return self._cache.delete(key)
+-        return self._cache.touch(key, self.get_backend_timeout(timeout))
++        return super().touch(key, timeout, version)
++
++    def set_many(self, data, timeout=DEFAULT_TIMEOUT, version=None):
++        # get_backend_timeout() maps 0 to -1, which means expire immediately.
++        if timeout is not None and self.get_backend_timeout(timeout) < 0:
++            self.delete_many(data)
++            return list(data)
++        else:
++            return super().set_many(data, timeout, version)
+ 
+     def close(self, **kwargs):
+         # libmemcached manages its own connections. Don't call disconnect_all()
+diff --git a/docs/releases/6.1.4.txt b/docs/releases/6.1.4.txt
+index 6c0e720f587b..8d85984c0066 100644
+--- a/docs/releases/6.1.4.txt
++++ b/docs/releases/6.1.4.txt
+@@ -30,3 +30,5 @@ Bugfixes
+   :meth:`.QuerySet.union`, :meth:`.QuerySet.intersection`, or
+   :meth:`.QuerySet.difference` could crash when the model's
+   :attr:`.Options.ordering` referenced related fields (:ticket:`37505`).
++
++* Added compatibility with :pypi:`pylibmc` 1.8.0 (:ticket:`37529`).
+diff --git a/docs/releases/6.2.txt b/docs/releases/6.2.txt
+index 69db8202ae13..c04ad3bf8607 100644
+--- a/docs/releases/6.2.txt
++++ b/docs/releases/6.2.txt
+@@ -541,6 +541,8 @@ Miscellaneous
+ * The minimum supported version of ``oracledb`` is increased from 2.3.0 to
+   4.0.2.
+ 
++* The minimum supported version of ``pylibmc`` is increased to 1.7.0.
++
+ * In the asynchronous request path, error responses (such as those rendered by
+   ``handler404`` and ``handler500``) are now rendered on the request's
+   thread-sensitive thread, rather than on a shared thread pool, so that
+diff --git a/tests/cache/tests.py b/tests/cache/tests.py
+index 11eb7be6e4a3..d9a716ccf802 100644
+--- a/tests/cache/tests.py
++++ b/tests/cache/tests.py
+@@ -671,12 +671,19 @@ def test_zero_timeout(self):
+         """
+         Passing in zero into timeout results in a value that is not cached
+         """
++        cache.set("key1", "eggs", 5)
+         cache.set("key1", "eggs", 0)
+         self.assertIsNone(cache.get("key1"))
+ 
+         self.assertIs(cache.add("key2", "ham", 0), True)
+         self.assertIsNone(cache.get("key2"))
+ 
++        # add() with a 0 timeout doesn't delete an existing key.
++        cache.set("key2", "salad", 5)
++        self.assertIs(cache.add("key2", "biscuits", 0), False)
++        self.assertEqual(cache.get("key2"), "salad")
++
++        cache.set_many({"key3": "sausage", "key4": "lobster bisque"}, 5)
+         cache.set_many({"key3": "sausage", "key4": "lobster bisque"}, 0)
+         self.assertIsNone(cache.get("key3"))
+         self.assertIsNone(cache.get("key4"))
+diff --git a/tests/requirements/py3.txt b/tests/requirements/py3.txt
+index 64f27deb758a..68404ff32958 100644
+--- a/tests/requirements/py3.txt
++++ b/tests/requirements/py3.txt
+@@ -9,7 +9,7 @@ jinja2 >= 2.11.0
+ numpy >= 1.26.0
+ Pillow >= 10.1.0
+ # pylibmc/libmemcached can't be built on Windows.
+-pylibmc; sys_platform != 'win32'
++pylibmc >= 1.7.0; sys_platform != 'win32'
+ pymemcache >= 3.4.0
+ pywatchman; sys_platform != 'win32'
+ PyYAML >= 6.0.2

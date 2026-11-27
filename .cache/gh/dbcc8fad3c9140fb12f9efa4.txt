@@ -1,0 +1,55 @@
+diff --git a/django/db/models/functions/uuid.py b/django/db/models/functions/uuid.py
+index 7059798ff32b..3ca46fa431cf 100644
+--- a/django/db/models/functions/uuid.py
++++ b/django/db/models/functions/uuid.py
+@@ -32,7 +32,16 @@ def as_oracle(self, compiler, connection, **extra_context):
+             raise NotSupportedError(
+                 "UUID4 requires Oracle version 23ai/26ai (23.9) or later."
+             )
+-        return self.as_sql(compiler, connection, function="UUID", **extra_context)
++        # UUID4() produces a RAW(16) on Oracle, which is implicitly uppercased
++        # via RAWTOHEX() when persisted to UUIDField's VARCHAR2(32) type. For
++        # parity with python UUID values, make explicit and wrap with LOWER().
++        return self.as_sql(
++            compiler,
++            connection,
++            function="UUID",
++            template=f"LOWER(RAWTOHEX({self.template}))",
++            **extra_context,
++        )
+ 
+ 
+ class UUID7(Func):
+diff --git a/docs/releases/6.1.2.txt b/docs/releases/6.1.2.txt
+index 7aedfda4b467..c5814dd1bca8 100644
+--- a/docs/releases/6.1.2.txt
++++ b/docs/releases/6.1.2.txt
+@@ -21,6 +21,12 @@ Bugfixes
+ * Fixed a bug in Django 6.1 where the ``fields.W225`` system check incorrectly
+   warned that ``null`` has no effect on ``GeneratedField`` (:ticket:`37348`).
+ 
++* Fixed a bug in Django 6.1 where the
++  :class:`~django.db.models.functions.UUID4` function persisted uppercase
++  values on Oracle. Any data already created using this function on Oracle
++  should be migrated to lowercase so that it can be queried correctly
++  (:ticket:`37376`).
++
+ * Fixed a bug in Django 6.1 where ``FETCH_PEERS`` did not batch instances
+   loaded by ``select_related()``, causing unnecessary queries
+   (:ticket:`37344`).
+diff --git a/tests/db_functions/test_uuid.py b/tests/db_functions/test_uuid.py
+index 601c5abe8d3d..64691abe8e22 100644
+--- a/tests/db_functions/test_uuid.py
++++ b/tests/db_functions/test_uuid.py
+@@ -21,6 +21,11 @@ def test_uuid4(self):
+         self.assertEqual(m1.uuid.version, 4)
+         self.assertNotEqual(m1.uuid, m2.uuid)
+ 
++    @skipUnlessDBFeature("supports_uuid4_function")
++    def test_uuid4_lookup(self):
++        m1 = UUIDModel.objects.create(uuid=UUID4())
++        self.assertEqual(UUIDModel.objects.get(uuid=m1.uuid), m1)
++
+     @skipUnlessDBFeature("supports_uuid7_function")
+     def test_uuid7(self):
+         m1 = UUIDModel.objects.create()

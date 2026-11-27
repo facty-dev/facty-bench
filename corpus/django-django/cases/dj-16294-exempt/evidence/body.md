@@ -1,0 +1,1 @@
+When running Sphinx in verbose mode I spotted that some of the module references required updating. I've not yet done a full audit (the output is _long_!), but wanted some validation before I put more time into it. 

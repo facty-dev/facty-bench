@@ -1,0 +1,26 @@
+diff --git a/.github/workflows/check_commit_messages.yml b/.github/workflows/check_commit_messages.yml
+index 590cc58de3f5..0f38e7baa8bf 100644
+--- a/.github/workflows/check_commit_messages.yml
++++ b/.github/workflows/check_commit_messages.yml
+@@ -43,8 +43,8 @@ jobs:
+ 
+       - name: Fetch relevant branches
+         run: |
+-          git fetch origin $BASE:base
+-          git fetch origin pull/${{ github.event.pull_request.number }}/head:pr
++          git fetch origin $BASE:base --depth=1
++          git fetch origin pull/${{ github.event.pull_request.number }}/head:pr --depth=1
+ 
+       - name: Check commit messages prefix
+         env:
+@@ -79,8 +79,8 @@ jobs:
+ 
+       - name: Fetch relevant branches
+         run: |
+-          git fetch origin $BASE:base
+-          git fetch origin pull/${{ github.event.pull_request.number }}/head:pr
++          git fetch origin $BASE:base --depth=1
++          git fetch origin pull/${{ github.event.pull_request.number }}/head:pr --depth=1
+ 
+       - name: Check commit messages suffix
+         run: |

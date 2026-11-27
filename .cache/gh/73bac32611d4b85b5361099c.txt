@@ -1,0 +1,43 @@
+diff --git a/docs/internals/howto-release-django.txt b/docs/internals/howto-release-django.txt
+index 36bc8e229e92..a707fc4b8687 100644
+--- a/docs/internals/howto-release-django.txt
++++ b/docs/internals/howto-release-django.txt
+@@ -539,8 +539,9 @@ Building the artifacts
+ 
+ #. Make sure you have an absolutely clean tree by running ``git clean -dfx``.
+ 
+-#. Run ``python -m build`` to generate the release packages. This will create
+-   the release artifacts (tarball and wheel) in a ``dist/`` directory.
++#. Run ``SOURCE_DATE_EPOCH=$(git log -1 --pretty=%ct) python -m
++   build`` to generate the release packages. This will create the
++   release artifacts (tarball and wheel) in a ``dist/`` directory.
+ 
+ #. Generate the hashes of the release packages:
+ 
+diff --git a/scripts/do_django_release.py b/scripts/do_django_release.py
+index aa4f61b92696..bc41c9c8285a 100755
+--- a/scripts/do_django_release.py
++++ b/scripts/do_django_release.py
+@@ -81,6 +81,12 @@ def get_commit_hash():
+     return subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+ 
+ 
++def get_commit_timestamp():
++    return subprocess.check_output(
++        ["git", "log", "HEAD", "-1", r"--pretty=%ct"], text=True
++    ).strip()
++
++
+ def parse_major_version(django_version):
+     major = ".".join(django_version.split(".")[:2])
+     match = re.search("[abrc]", major)
+@@ -157,6 +163,9 @@ def main():
+     subprocess.call(["git", "clean", "-fdx"])
+ 
+     commit_hash = get_commit_hash()
++    commit_timestamp = get_commit_timestamp()
++    assert commit_timestamp
++    os.environ["SOURCE_DATE_EPOCH"] = commit_timestamp
+ 
+     django_repo_path = os.path.abspath(os.path.curdir)
+     dist_path = os.path.join(django_repo_path, "dist")

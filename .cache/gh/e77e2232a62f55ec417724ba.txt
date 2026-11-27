@@ -1,0 +1,92 @@
+diff --git a/django/db/models/sql/compiler.py b/django/db/models/sql/compiler.py
+index a7078bfa6e1e..697d807989e3 100644
+--- a/django/db/models/sql/compiler.py
++++ b/django/db/models/sql/compiler.py
+@@ -506,6 +506,7 @@ def get_order_by(self):
+         """
+         result = []
+         seen = set()
++        order_by_idx = len(self.query.select)
+         for expr, is_ref in self._order_by_pairs():
+             resolved = expr.resolve_expression(self.query, allow_joins=True, reuse=None)
+             if not is_ref and self.query.combinator and self.select:
+@@ -528,9 +529,9 @@ def get_order_by(self):
+                         )
+                         break
+                 else:
+-                    # Add column used in ORDER BY clause to the selected
+-                    # columns and to each combined query.
+-                    order_by_idx = len(self.query.select) + 1
++                    # Ensure the ORDER BY column is selected by each combined
++                    # query.
++                    order_by_idx += 1
+                     col_alias = f"__orderbycol{order_by_idx}"
+                     for q in self.query.combined_queries:
+                         # If fields were explicitly selected through values()
+@@ -541,7 +542,11 @@ def get_order_by(self):
+                                 "the result set."
+                             )
+                         q.add_annotation(expr_src, col_alias)
+-                    self.query.add_select_col(resolved, col_alias)
++                    # Without an explicit selection, the ordering column is
++                    # supplied by the annotations added to the combined
++                    # queries.
++                    if self.query.selected is not None:
++                        self.query.add_select_col(resolved, col_alias)
+                     resolved.set_source_expressions([Ref(col_alias, src)])
+             sql, params = self.compile(resolved)
+             # Don't add the same column twice, but the order direction is
+diff --git a/docs/releases/6.1.4.txt b/docs/releases/6.1.4.txt
+index 8b66ff592b1e..54d2e7733c83 100644
+--- a/docs/releases/6.1.4.txt
++++ b/docs/releases/6.1.4.txt
+@@ -19,3 +19,8 @@ Bugfixes
+   :exc:`~django.core.exceptions.ValidationError` by the
+   :class:`~django.contrib.gis.forms.GeometryField` form field
+   (:ticket:`37491`).
++
++* Fixed a regression in Django 6.1 where combining querysets with
++  :meth:`.QuerySet.union`, :meth:`.QuerySet.intersection`, or
++  :meth:`.QuerySet.difference` could crash when the model's
++  :attr:`.Options.ordering` referenced related fields (:ticket:`37505`).
+diff --git a/tests/queries/test_qs_combinators.py b/tests/queries/test_qs_combinators.py
+index 9a0eb8144666..8adf1934f98a 100644
+--- a/tests/queries/test_qs_combinators.py
++++ b/tests/queries/test_qs_combinators.py
+@@ -25,6 +25,7 @@
+     ExtraInfo,
+     Note,
+     Number,
++    Ranking,
+     Report,
+     ReservedName,
+     Tag,
+@@ -446,6 +447,28 @@ def test_union_applies_default_ordering_afterward(self):
+         qs2 = Tag.objects.filter(name__in=["C"])[:1]
+         self.assertSequenceEqual(qs1.union(qs2), [a, c])
+ 
++    @skipUnlessDBFeature(
++        "supports_select_difference",
++        "supports_select_intersection",
++        "supports_slicing_ordering_in_compound",
++    )
++    def test_combined_default_ordering_by_related_fields(self):
++        note = Note.objects.create(note="n1", misc="m1")
++        extra = ExtraInfo.objects.create(info="e1", note=note)
++        author_b = Author.objects.create(name="b", num=1, extra=extra)
++        author_a = Author.objects.create(name="a", num=2, extra=extra)
++        r1 = Ranking.objects.create(rank=1, author=author_b)
++        r2 = Ranking.objects.create(rank=2, author=author_a)
++
++        qs = Ranking.objects.all()
++        for combined in [
++            qs.union(qs),
++            qs.intersection(qs),
++            qs.difference(qs.filter(rank=3)),
++        ]:
++            with self.subTest(combinator=combined.query.combinator):
++                self.assertSequenceEqual(list(combined), [r2, r1])
++
+     def test_union_multiple_models_with_values_list_and_order(self):
+         reserved_name = ReservedName.objects.create(name="rn1", order=0)
+         qs1 = Celebrity.objects.all()

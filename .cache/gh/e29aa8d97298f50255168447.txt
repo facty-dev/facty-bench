@@ -1,0 +1,13 @@
+diff --git a/docs/ref/models/querysets.txt b/docs/ref/models/querysets.txt
+index fe97a2ea79f5..cdab837328cc 100644
+--- a/docs/ref/models/querysets.txt
++++ b/docs/ref/models/querysets.txt
+@@ -4344,7 +4344,7 @@ attribute:
+ 
+     >>> prefetch = Prefetch("choice_set", queryset=voted_choices, to_attr="voted_choices")
+     >>> Question.objects.prefetch_related(prefetch).get().voted_choices
+-    <QuerySet [<Choice: The sky>]>
++    [<Choice: The sky>]
+     >>> Question.objects.prefetch_related(prefetch).get().choice_set.all()
+     <QuerySet [<Choice: Not much>, <Choice: The sky>, <Choice: Just hacking again>]>
+ 

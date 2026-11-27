@@ -1,0 +1,7 @@
+{
+ "number": 21989,
+ "title": "Refs #36947 -- Added missing max_length in GeneratedField test for Oracle.",
+ "body": "This was missed because the model was defined inline without running system checks, where we would have seen:\r\n\r\n```py\r\n<Error: level=40, msg=\"GeneratedField.output_field has errors:\\n    CharFields must define a 'max_length' attribute. (fields.E120)\", hint=None, obj=<django.db.models.fields.generated.GeneratedField: name_lower>, id='fields.E223'>]\r\n```\r\n\r\nFollow-up to 64edef37e7b419dd584307d84650a192fb47dc4c.\r\n\r\nGood timing: we just enabled daily test runs on Oracle 26ai on a [mirror](https://github.com/django-sandbox/django/actions/workflows/oracle.yml). \ud83c\udf81 ",
+ "diff": "diff --git a/tests/schema/tests.py b/tests/schema/tests.py\nindex c5b94ccc281a..16fbe11078dc 100644\n--- a/tests/schema/tests.py\n+++ b/tests/schema/tests.py\n@@ -1120,7 +1120,9 @@ def test_alter_generated_field_base_field_comment(self):\n         class GenFieldModelComment(Model):\n             name = CharField(max_length=100)\n             name_lower = GeneratedField(\n-                expression=Lower(\"name\"), db_persist=True, output_field=CharField()\n+                expression=Lower(\"name\"),\n+                db_persist=True,\n+                output_field=CharField(max_length=100),\n             )\n \n             class Meta:\n",
+ "repo": "django/django"
+}

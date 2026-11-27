@@ -1,0 +1,7 @@
+{
+ "number": 22066,
+ "title": "Fixed decimal comparison in RelatedGeoModelTest.test_related_union_aggregate().",
+ "body": "Follow-up to #19976. This should compare with a tolerance of 1e-6, not 6.",
+ "diff": "diff --git a/tests/gis_tests/relatedapp/tests.py b/tests/gis_tests/relatedapp/tests.py\nindex a7d1ecac55ab..ba96e685edba 100644\n--- a/tests/gis_tests/relatedapp/tests.py\n+++ b/tests/gis_tests/relatedapp/tests.py\n@@ -116,7 +116,7 @@ def test_related_union_aggregate(self):\n         ]\n         for union, ref in tests:\n             for point, ref_point in zip(sorted(union), sorted(ref), strict=True):\n-                self.assertIs(point.equals_exact(ref_point, tolerance=6), True)\n+                self.assertIs(point.equals_exact(ref_point, tolerance=1e-6), True)\n \n     def test05_select_related_fk_to_subclass(self):\n         \"\"\"\n",
+ "repo": "django/django"
+}

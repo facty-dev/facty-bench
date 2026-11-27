@@ -1,0 +1,192 @@
+diff --git a/AUTHORS b/AUTHORS
+index ecf4f144b571..98b5d3a2544a 100644
+--- a/AUTHORS
++++ b/AUTHORS
+@@ -1061,6 +1061,7 @@ answer newbie questions, and generally made Django that much better:
+     Tim Givois <tim.givois.mendez@gmail.com>
+     Tim Graham <timograham@gmail.com>
+     Tim Heap <tim@timheap.me>
++    Tim Kedmenec <kedmenec@gmail.com>
+     Tim McCurrach <tim.mccurrach@gmail.com>
+     Tim Saylor <tim.saylor@gmail.com>
+     Toan Vuong <me@toanvuong.io>
+diff --git a/django/db/models/fields/related_descriptors.py b/django/db/models/fields/related_descriptors.py
+index 32bc8d56c5c9..2fdd24801c88 100644
+--- a/django/db/models/fields/related_descriptors.py
++++ b/django/db/models/fields/related_descriptors.py
+@@ -744,14 +744,14 @@ def _check_fk_val(self):
+                         f'"{field.attname}" before this relationship can be used.'
+                     )
+ 
++        def _empty_strings_as_null(self):
++            db = self._db or router.db_for_read(self.model, instance=self.instance)
++            return connections[db].features.interprets_empty_strings_as_nulls
++
+         def _apply_rel_filters(self, queryset):
+             """
+             Filter the queryset for the instance this manager is bound to.
+             """
+-            db = self._db or router.db_for_read(self.model, instance=self.instance)
+-            empty_strings_as_null = connections[
+-                db
+-            ].features.interprets_empty_strings_as_nulls
+             with queryset._avoid_cloning():
+                 queryset._add_hints(instance=self.instance)
+                 if self._db:
+@@ -759,10 +759,16 @@ def _apply_rel_filters(self, queryset):
+                 queryset._fetch_mode = self.instance._state.fetch_mode
+                 queryset._defer_next_filter = True
+                 queryset = queryset.filter(**self.core_filters)
++            empty_strings_as_null = None
+             for field in self.field.foreign_related_fields:
+                 val = getattr(self.instance, field.attname)
+-                if val is None or (val == "" and empty_strings_as_null):
++                if val is None:
+                     return queryset.none()
++                if val == "":
++                    if empty_strings_as_null is None:
++                        empty_strings_as_null = self._empty_strings_as_null()
++                    if empty_strings_as_null:
++                        return queryset.none()
+             if self.field.many_to_one:
+                 # Guard against field-like objects such as GenericRelation
+                 # that abuse create_reverse_many_to_one_manager() with reverse
+@@ -1081,38 +1087,41 @@ def create_forward_many_to_many_manager(superclass, rel, reverse):
+     """
+ 
+     class ManyRelatedManager(superclass, AltersData):
++        if not reverse:
++            model = rel.model
++            query_field_name = rel.field.related_query_name()
++            prefetch_cache_name = rel.field.name
++            source_field_name = rel.field.m2m_field_name()
++            target_field_name = rel.field.m2m_reverse_field_name()
++            symmetrical = rel.symmetrical
++        else:
++            model = rel.related_model
++            query_field_name = rel.field.name
++            prefetch_cache_name = rel.field.related_query_name()
++            source_field_name = rel.field.m2m_reverse_field_name()
++            target_field_name = rel.field.m2m_field_name()
++            symmetrical = False
++
++        through = rel.through
++        source_field = through._meta.get_field(source_field_name)
++        target_field = through._meta.get_field(target_field_name)
++        pk_field_names = {
++            lh_field.name: rh_field.name
++            for lh_field, rh_field in source_field.related_fields
++        }
++
+         def __init__(self, instance=None):
+             super().__init__()
+ 
++            # BaseManager.__init__() sets the instance's model to None.
++            self.model = self.__class__.model
+             self.instance = instance
+-
+-            if not reverse:
+-                self.model = rel.model
+-                self.query_field_name = rel.field.related_query_name()
+-                self.prefetch_cache_name = rel.field.name
+-                self.source_field_name = rel.field.m2m_field_name()
+-                self.target_field_name = rel.field.m2m_reverse_field_name()
+-                self.symmetrical = rel.symmetrical
+-            else:
+-                self.model = rel.related_model
+-                self.query_field_name = rel.field.name
+-                self.prefetch_cache_name = rel.field.related_query_name()
+-                self.source_field_name = rel.field.m2m_reverse_field_name()
+-                self.target_field_name = rel.field.m2m_field_name()
+-                self.symmetrical = False
+-
+-            self.through = rel.through
+             self.reverse = reverse
+ 
+-            self.source_field = self.through._meta.get_field(self.source_field_name)
+-            self.target_field = self.through._meta.get_field(self.target_field_name)
+-
+             self.core_filters = {}
+-            self.pk_field_names = {}
+-            for lh_field, rh_field in self.source_field.related_fields:
++            for rh_field in self.source_field.foreign_related_fields:
+                 core_filter_key = "%s__%s" % (self.query_field_name, rh_field.name)
+                 self.core_filters[core_filter_key] = getattr(instance, rh_field.attname)
+-                self.pk_field_names[lh_field.name] = rh_field.name
+ 
+             self.related_val = self.source_field.get_foreign_related_value(instance)
+             if None in self.related_val:
+diff --git a/tests/multiple_database/models.py b/tests/multiple_database/models.py
+index 7de784e14910..761a48595917 100644
+--- a/tests/multiple_database/models.py
++++ b/tests/multiple_database/models.py
+@@ -68,6 +68,18 @@ def __str__(self):
+ class Pet(models.Model):
+     name = models.CharField(max_length=100)
+     owner = models.ForeignKey(Person, models.CASCADE)
++    owner_first_name = models.CharField(
++        max_length=150, null=True, blank=True, default=None
++    )
++    related_user = models.ForeignObject(
++        User,
++        on_delete=models.CASCADE,
++        from_fields=("name", "owner_first_name"),
++        to_fields=("username", "first_name"),
++        related_name="related_pets",
++        null=True,
++        blank=True,
++    )
+ 
+     class Meta:
+         ordering = ("name",)
+diff --git a/tests/multiple_database/tests.py b/tests/multiple_database/tests.py
+index 60207ac9a4b8..a7f31cae5b63 100644
+--- a/tests/multiple_database/tests.py
++++ b/tests/multiple_database/tests.py
+@@ -10,7 +10,7 @@
+ from django.db import DEFAULT_DB_ALIAS, router, transaction
+ from django.db.models import signals
+ from django.db.utils import ConnectionRouter
+-from django.test import SimpleTestCase, TestCase, override_settings
++from django.test import SimpleTestCase, TestCase, override_settings, skipIfDBFeature
+ 
+ from .models import Book, Person, Pet, Review, UserProfile
+ from .routers import AuthRouter, TestRouter, WriteRouter
+@@ -1966,6 +1966,37 @@ def test_deferred_models(self):
+             datetime.date(2009, 5, 4),
+         )
+ 
++    @skipIfDBFeature("interprets_empty_strings_as_nulls")
++    def test_reverse_foreign_object_related_queryset_routes_once(self):
++        """
++        Queryset construction only consults the router for empty related
++        fields, and does so once even when both related fields are empty.
++        """
++
++        class SpyRouter(TestRouter):
++            def db_for_read(self, model, instance=None, **hints):
++                spy.append(model)
++                return super().db_for_read(model, instance=instance, **hints)
++
++        owner = Person.objects.create(name="Bob")
++        for name, first_name, expected_read_router_calls in [
++            ("Wart", "Bob", []),
++            ("", "", [Pet]),
++        ]:
++            with self.subTest(name=name, first_name=first_name):
++                user = User.objects.create(username=name, first_name=first_name)
++                pet = Pet.objects.create(
++                    name=name, owner=owner, owner_first_name=first_name
++                )
++
++                spy = []
++                with override_settings(DATABASE_ROUTERS=[SpyRouter()]):
++                    queryset = user.related_pets.all()
++                    self.assertEqual(spy, expected_read_router_calls)
++                    spy.clear()
++                    self.assertEqual(list(queryset), [pet])
++                    self.assertEqual(spy, [Pet])
++
+ 
+ @override_settings(DATABASE_ROUTERS=[AuthRouter()])
+ class AuthTestCase(TestCase):

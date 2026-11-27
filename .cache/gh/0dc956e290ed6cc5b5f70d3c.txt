@@ -1,0 +1,25 @@
+diff --git a/django/utils/cache.py b/django/utils/cache.py
+index 22c72c74df3f..4c5844596290 100644
+--- a/django/utils/cache.py
++++ b/django/utils/cache.py
+@@ -447,5 +447,5 @@ def learn_cache_key(request, response, cache_timeout=None, key_prefix=None, cach
+ def _to_tuple(s):
+     t = s.split("=", 1)
+     if len(t) == 2:
+-        return t[0].lower(), t[1]
++        return t[0].strip().lower(), t[1]
+     return t[0].lower(), True
+diff --git a/tests/cache/tests.py b/tests/cache/tests.py
+index 96385fd084de..76b8e3333536 100644
+--- a/tests/cache/tests.py
++++ b/tests/cache/tests.py
+@@ -2330,6 +2330,9 @@ def test_get_max_age_strips_whitespace(self):
+             ("no-cache,\tmax-age=600", 600),
+             # Whitespace after the value is handled by int() transparently.
+             ("max-age=300 ", 300),
++            # Whitespace preceding the =.
++            ("max-age =300", 300),
++            ("max-age\t=300", 300),
+         ]
+         for header_value, expected in tests:
+             with self.subTest(header_value=header_value):

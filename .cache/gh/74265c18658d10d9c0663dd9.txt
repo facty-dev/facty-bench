@@ -1,0 +1,31 @@
+diff --git a/tests/backends/oracle/test_creation.py b/tests/backends/oracle/test_creation.py
+index 6f6b9fd23325..87866e50ce80 100644
+--- a/tests/backends/oracle/test_creation.py
++++ b/tests/backends/oracle/test_creation.py
+@@ -1,3 +1,4 @@
++import os
+ import unittest
+ from io import StringIO
+ from unittest import mock
+@@ -41,6 +42,10 @@ def patch_execute_statements(self, execute_statements):
+         )
+ 
+     @mock.patch.object(DatabaseCreation, "_test_user_create", return_value=False)
++    @unittest.skipUnless(
++        os.environ.get("TESTPILOT_USER") is not None,
++        "Not possible with Oracle Test Pilot",
++    )
+     def test_create_test_db(self, *mocked_objects):
+         creation = DatabaseCreation(connection)
+         # Simulate test database creation raising "tablespace already exists"
+@@ -62,6 +67,10 @@ def test_create_test_db(self, *mocked_objects):
+                 creation._create_test_db(verbosity=0, keepdb=True)
+ 
+     @mock.patch.object(DatabaseCreation, "_test_database_create", return_value=False)
++    @unittest.skipUnless(
++        os.environ.get("TESTPILOT_USER") is not None,
++        "Not possible with Oracle Test Pilot",
++    )
+     def test_create_test_user(self, *mocked_objects):
+         creation = DatabaseCreation(connection)
+         with mock.patch.object(

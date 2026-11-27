@@ -1,0 +1,169 @@
+diff --git a/tests/gis_tests/distapp/fixtures/initial.json b/tests/gis_tests/distapp/fixtures/distapp_initial.json
+similarity index 100%
+rename from tests/gis_tests/distapp/fixtures/initial.json
+rename to tests/gis_tests/distapp/fixtures/distapp_initial.json
+diff --git a/tests/gis_tests/distapp/tests.py b/tests/gis_tests/distapp/tests.py
+index 8b0611f9efd8..42a6663afb3e 100644
+--- a/tests/gis_tests/distapp/tests.py
++++ b/tests/gis_tests/distapp/tests.py
+@@ -35,7 +35,7 @@
+ 
+ 
+ class DistanceTest(TestCase):
+-    fixtures = ["initial"]
++    fixtures = ["distapp_initial"]
+ 
+     def setUp(self):
+         # A point we are testing distances with -- using a WGS84
+@@ -400,7 +400,7 @@ def test_dwithin_with_expression_rhs_not_supported(self):
+ 
+ 
+ class DistanceFunctionsTests(FuncTestMixin, TestCase):
+-    fixtures = ["initial"]
++    fixtures = ["distapp_initial"]
+ 
+     @skipUnlessDBFeature("has_Area_function")
+     def test_area(self):
+diff --git a/tests/gis_tests/geoapp/fixtures/initial.json.gz b/tests/gis_tests/geoapp/fixtures/geoapp_initial.json.gz
+similarity index 100%
+rename from tests/gis_tests/geoapp/fixtures/initial.json.gz
+rename to tests/gis_tests/geoapp/fixtures/geoapp_initial.json.gz
+diff --git a/tests/gis_tests/geoapp/test_expressions.py b/tests/gis_tests/geoapp/test_expressions.py
+index a93bffdbbcc9..11bb89e24332 100644
+--- a/tests/gis_tests/geoapp/test_expressions.py
++++ b/tests/gis_tests/geoapp/test_expressions.py
+@@ -8,7 +8,7 @@
+ 
+ 
+ class GeoExpressionsTests(TestCase):
+-    fixtures = ["initial"]
++    fixtures = ["geoapp_initial"]
+ 
+     def test_geometry_value_annotation(self):
+         p = Point(1, 1, srid=4326)
+diff --git a/tests/gis_tests/geoapp/test_feeds.py b/tests/gis_tests/geoapp/test_feeds.py
+index b927571a29f4..8e878147fd62 100644
+--- a/tests/gis_tests/geoapp/test_feeds.py
++++ b/tests/gis_tests/geoapp/test_feeds.py
+@@ -10,7 +10,7 @@
+ @modify_settings(INSTALLED_APPS={"append": "django.contrib.sites"})
+ @override_settings(ROOT_URLCONF="gis_tests.geoapp.urls")
+ class GeoFeedTest(TestCase):
+-    fixtures = ["initial"]
++    fixtures = ["geoapp_initial"]
+ 
+     @classmethod
+     def setUpTestData(cls):
+diff --git a/tests/gis_tests/geoapp/test_functions.py b/tests/gis_tests/geoapp/test_functions.py
+index d945c60b51c4..b029f3d62f8d 100644
+--- a/tests/gis_tests/geoapp/test_functions.py
++++ b/tests/gis_tests/geoapp/test_functions.py
+@@ -40,7 +40,7 @@ class GISFunctionsTests(FuncTestMixin, TestCase):
+     Please keep the tests in function's alphabetic order.
+     """
+ 
+-    fixtures = ["initial"]
++    fixtures = ["geoapp_initial"]
+ 
+     def test_asgeojson(self):
+         if not connection.features.has_AsGeoJSON_function:
+diff --git a/tests/gis_tests/geoapp/test_regress.py b/tests/gis_tests/geoapp/test_regress.py
+index 78f022b6aafc..d970432dd3d7 100644
+--- a/tests/gis_tests/geoapp/test_regress.py
++++ b/tests/gis_tests/geoapp/test_regress.py
+@@ -10,7 +10,7 @@
+ 
+ 
+ class GeoRegressionTests(TestCase):
+-    fixtures = ["initial"]
++    fixtures = ["geoapp_initial"]
+ 
+     def test_update(self):
+         "Testing QuerySet.update() (#10411)."
+diff --git a/tests/gis_tests/geoapp/test_serializers.py b/tests/gis_tests/geoapp/test_serializers.py
+index d57d221add61..17b0fef01c3a 100644
+--- a/tests/gis_tests/geoapp/test_serializers.py
++++ b/tests/gis_tests/geoapp/test_serializers.py
+@@ -8,7 +8,7 @@
+ 
+ 
+ class GeoJSONSerializerTests(TestCase):
+-    fixtures = ["initial"]
++    fixtures = ["geoapp_initial"]
+ 
+     def test_builtin_serializers(self):
+         """
+diff --git a/tests/gis_tests/geoapp/tests.py b/tests/gis_tests/geoapp/tests.py
+index ec7f42054e2d..9e8866d41268 100644
+--- a/tests/gis_tests/geoapp/tests.py
++++ b/tests/gis_tests/geoapp/tests.py
+@@ -45,7 +45,7 @@
+ 
+ 
+ class GeoModelTest(TestCase):
+-    fixtures = ["initial"]
++    fixtures = ["geoapp_initial"]
+ 
+     def test_fixtures(self):
+         "Testing geographic model initialization from fixtures."
+@@ -363,7 +363,7 @@ def test_geometrycollectionfield_max(self):
+ 
+ 
+ class GeoLookupTest(TestCase):
+-    fixtures = ["initial"]
++    fixtures = ["geoapp_initial"]
+ 
+     @skipUnlessGISLookup("disjoint")
+     def test_disjoint_lookup(self):
+@@ -840,7 +840,7 @@ def test_lookup_against_nested_geometry_collection(self):
+ 
+ class GeoQuerySetTest(TestCase):
+     # TODO: GeoQuerySet is removed, organize these test better.
+-    fixtures = ["initial"]
++    fixtures = ["geoapp_initial"]
+ 
+     @skipUnlessDBFeature("supports_extent_aggr")
+     def test_extent(self):
+diff --git a/tests/gis_tests/geogapp/fixtures/initial.json b/tests/gis_tests/geogapp/fixtures/geogapp_initial.json
+similarity index 100%
+rename from tests/gis_tests/geogapp/fixtures/initial.json
+rename to tests/gis_tests/geogapp/fixtures/geogapp_initial.json
+diff --git a/tests/gis_tests/geogapp/tests.py b/tests/gis_tests/geogapp/tests.py
+index 229ce8858655..1b980e6d3b37 100644
+--- a/tests/gis_tests/geogapp/tests.py
++++ b/tests/gis_tests/geogapp/tests.py
+@@ -18,7 +18,7 @@
+ 
+ 
+ class GeographyTest(TestCase):
+-    fixtures = ["initial"]
++    fixtures = ["geogapp_initial"]
+ 
+     def test01_fixture_load(self):
+         "Ensure geography features loaded properly."
+@@ -116,7 +116,7 @@ def test05_geography_layermapping(self):
+ 
+ 
+ class GeographyFunctionTests(FuncTestMixin, TestCase):
+-    fixtures = ["initial"]
++    fixtures = ["geogapp_initial"]
+ 
+     @skipUnlessDBFeature("supports_extent_aggr")
+     def test_cast_aggregate(self):
+diff --git a/tests/gis_tests/relatedapp/fixtures/initial.json b/tests/gis_tests/relatedapp/fixtures/relatedapp_initial.json
+similarity index 100%
+rename from tests/gis_tests/relatedapp/fixtures/initial.json
+rename to tests/gis_tests/relatedapp/fixtures/relatedapp_initial.json
+diff --git a/tests/gis_tests/relatedapp/tests.py b/tests/gis_tests/relatedapp/tests.py
+index ba96e685edba..befcc24336d7 100644
+--- a/tests/gis_tests/relatedapp/tests.py
++++ b/tests/gis_tests/relatedapp/tests.py
+@@ -12,7 +12,7 @@
+ 
+ 
+ class RelatedGeoModelTest(TestCase):
+-    fixtures = ["initial"]
++    fixtures = ["relatedapp_initial"]
+ 
+     def test02_select_related(self):
+         "Testing `select_related` on geographic models (see #7126)."

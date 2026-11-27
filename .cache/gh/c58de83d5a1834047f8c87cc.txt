@@ -1,0 +1,54 @@
+diff --git a/docs/ref/contrib/gis/install/index.txt b/docs/ref/contrib/gis/install/index.txt
+index 642d414a8495..d50034d023c3 100644
+--- a/docs/ref/contrib/gis/install/index.txt
++++ b/docs/ref/contrib/gis/install/index.txt
+@@ -393,17 +393,16 @@ the default option for all four is "No".
+ OSGeo4W
+ ~~~~~~~
+ 
+-The `OSGeo4W installer`_ helps to install the PROJ, GDAL, and GEOS libraries
+-required by GeoDjango. First, download the `OSGeo4W installer`_, and
+-run it. Select :menuselection:`Express Web-GIS Install` and click next. In the
++The `OSGeo4W installer <https://trac.osgeo.org/osgeo4w/>`__ helps to install
++the PROJ, GDAL, and GEOS libraries required by GeoDjango. First, download the
++`OSGeo4W installer <https://trac.osgeo.org/osgeo4w/>`__, and run it. Select
++:menuselection:`Express Web-GIS Install` and click next. In the
+ 'Select Packages' list, ensure that GDAL is selected. If any other packages are
+ enabled by default, they are not required by GeoDjango and may be unchecked
+ safely. After clicking next and accepting the license agreements, the packages
+ will be automatically downloaded and installed, after which you may exit the
+ installer.
+ 
+-.. _OSGeo4W installer: https://trac.osgeo.org/osgeo4w/
+-
+ Modify Windows environment
+ ~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 
+diff --git a/docs/ref/contrib/postgres/indexes.txt b/docs/ref/contrib/postgres/indexes.txt
+index 6feea56d78cf..b895afb6126b 100644
+--- a/docs/ref/contrib/postgres/indexes.txt
++++ b/docs/ref/contrib/postgres/indexes.txt
+@@ -146,10 +146,14 @@ available from the ``django.contrib.postgres.indexes`` module.
+ .. class:: OpClass(expression, name)
+ 
+     An ``OpClass()`` expression represents the ``expression`` with a custom
+-    `operator class`_ that can be used to define functional indexes, functional
+-    unique constraints, or exclusion constraints. To use it, you need to add
++    `operator class
++    <https://www.postgresql.org/docs/current/indexes-opclass.html>`__
++    that can be used to define functional indexes, functional unique
++    constraints, or exclusion constraints. To use it, you need to add
+     ``'django.contrib.postgres'`` in your :setting:`INSTALLED_APPS`. Set the
+-    ``name`` parameter to the name of the `operator class`_.
++    ``name`` parameter to the name of the
++    `operator class
++    <https://www.postgresql.org/docs/current/indexes-opclass.html>`__.
+ 
+     For example::
+ 
+@@ -178,5 +182,3 @@ available from the ``django.contrib.postgres.indexes`` module.
+         )
+ 
+     creates an exclusion constraint on ``circle`` using ``circle_ops``.
+-
+-    .. _operator class: https://www.postgresql.org/docs/current/indexes-opclass.html

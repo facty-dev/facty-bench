@@ -1,0 +1,32 @@
+diff --git a/django/template/defaulttags.py b/django/template/defaulttags.py
+index fd799ab9daf4..74fa9be3bf20 100644
+--- a/django/template/defaulttags.py
++++ b/django/template/defaulttags.py
+@@ -803,6 +803,10 @@ def firstof(parser, token):
+     if len(bits) >= 2 and bits[-2] == "as":
+         asvar = bits[-1]
+         bits = bits[:-2]
++    if not bits:
++        raise TemplateSyntaxError(
++            "'firstof' statement requires at least one argument before 'as'"
++        )
+     return FirstOfNode([parser.compile_filter(bit) for bit in bits], asvar)
+ 
+ 
+diff --git a/tests/template_tests/syntax_tests/test_firstof.py b/tests/template_tests/syntax_tests/test_firstof.py
+index 72f0223d5d2a..764c5af2eb0f 100644
+--- a/tests/template_tests/syntax_tests/test_firstof.py
++++ b/tests/template_tests/syntax_tests/test_firstof.py
+@@ -50,6 +50,12 @@ def test_firstof09(self):
+         with self.assertRaises(TemplateSyntaxError):
+             self.engine.get_template("firstof09")
+ 
++    @setup({"firstof_asvar_no_args": "{% firstof as myvar %}"})
++    def test_firstof_asvar_no_args(self):
++        msg = "'firstof' statement requires at least one argument before 'as'"
++        with self.assertRaisesMessage(TemplateSyntaxError, msg):
++            self.engine.get_template("firstof_asvar_no_args")
++
+     @setup({"firstof10": "{% firstof a %}"})
+     def test_firstof10(self):
+         output = self.engine.render_to_string("firstof10", {"a": "<"})

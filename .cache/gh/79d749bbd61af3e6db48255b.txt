@@ -1,0 +1,62 @@
+diff --git a/django/core/management/commands/makemessages.py b/django/core/management/commands/makemessages.py
+index 2a2d3ade72f4..40a45f850d91 100644
+--- a/django/core/management/commands/makemessages.py
++++ b/django/core/management/commands/makemessages.py
+@@ -440,11 +440,17 @@ def handle(self, *args, **options):
+                     if match:
+                         locale_parts = match.groupdict()
+                         language = locale_parts["language"].lower()
+-                        territory = (
+-                            locale_parts["territory"][:2].upper()
+-                            + locale_parts["territory"][2:]
++                        territory, x, private = locale_parts["territory"].partition(
++                            "-x-"
+                         )
+-                        proposed_locale = f"{language}_{territory}"
++                        # Two-letter subtags are region codes (e.g. GB), which
++                        # are uppercased. Others, such as scripts (e.g. Hans),
++                        # are title-cased.
++                        if len(territory) == 2:
++                            territory = territory.upper()
++                        else:
++                            territory = territory.title()
++                        proposed_locale = f"{language}_{territory}" + x + private
+                     else:
+                         # It could be a language in uppercase
+                         proposed_locale = locale.lower()
+diff --git a/tests/i18n/test_extraction.py b/tests/i18n/test_extraction.py
+index deac15ef8f32..65acaa705e9a 100644
+--- a/tests/i18n/test_extraction.py
++++ b/tests/i18n/test_extraction.py
+@@ -192,6 +192,15 @@ def test_valid_locale_with_numeric_region_code(self):
+         self.assertIn("processing locale ar_002", out.getvalue())
+         self.assertIs(Path("locale/ar_002/LC_MESSAGES/django.po").exists(), True)
+ 
++    def test_valid_locale_with_numeric_region_code_en_001(self):
++        out = StringIO()
++        management.call_command(
++            "makemessages", locale=["en_001"], stdout=out, verbosity=1
++        )
++        self.assertNotIn("invalid locale en_001", out.getvalue())
++        self.assertIn("processing locale en_001", out.getvalue())
++        self.assertIs(Path("locale/en_001/LC_MESSAGES/django.po").exists(), True)
++
+     def test_valid_locale_tachelhit_latin_morocco(self):
+         out = StringIO()
+         management.call_command(
+@@ -228,6 +237,15 @@ def test_invalid_locale_hyphen(self):
+         self.assertNotIn("processing locale pl-PL", out.getvalue())
+         self.assertIs(Path("locale/pl-PL/LC_MESSAGES/django.po").exists(), False)
+ 
++    def test_invalid_locale_mixed_case_script(self):
++        out = StringIO()
++        management.call_command(
++            "makemessages", locale=["zh-hans"], stdout=out, verbosity=1
++        )
++        self.assertIn("invalid locale zh-hans, did you mean zh_Hans?", out.getvalue())
++        self.assertNotIn("processing locale zh-hans", out.getvalue())
++        self.assertIs(Path("locale/zh-hans/LC_MESSAGES/django.po").exists(), False)
++
+     def test_invalid_locale_lower_country(self):
+         out = StringIO()
+         management.call_command(

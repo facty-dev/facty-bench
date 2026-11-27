@@ -1,0 +1,126 @@
+diff --git a/AUTHORS b/AUTHORS
+index 581037bff1cd..d811bcf8aa3d 100644
+--- a/AUTHORS
++++ b/AUTHORS
+@@ -254,6 +254,7 @@ answer newbie questions, and generally made Django that much better:
+     Chris Wilson <chris+github@qwirx.com>
+     Ciaran McCormick <ciaran@ciaranmccormick.com>
+     Claude Paroz <claude@2xlibre.net>
++    Cleisson <https://github.com/cleissonom>
+     Clifford Gama <cliffygamy@gmail.com>
+     Clint Ecker
+     Colleen Dunlap <https://medium.com/@colleen85052>
+diff --git a/django/template/base.py b/django/template/base.py
+index 628aaeaf3017..ac99c02ba876 100644
+--- a/django/template/base.py
++++ b/django/template/base.py
+@@ -468,28 +468,33 @@ def _raw_end_tag_re(self, token_string):
+         if not token_string.startswith(BLOCK_TAG_START):
+             return None
+ 
+-        bits = token_string[2:-2].strip().split()
++        # RemovedInDjango2029Warning: When the deprecation ends, replace with:
++        # bits = token_string[2:-2].strip().split()
++        contents = token_string[2:-2].strip()
++        bits = contents.split()
+         if not bits or bits[0] not in ("comment", "verbatim"):
+             return None
+-        if bits[0] == "comment":
+-            return self._comment_end_re
+-        if len(bits) == 1:
+-            return self._verbatim_end_re
+-        # RemovedInDjango2029Warning: When the deprecation ends, replace with:
+-        # end_bits = ["endverbatim", *bits[1:]]
+-        # end_content = r"\s*".join(re.escape(bit) for bit in end_bits)
++        # RemovedInDjango2029Warning: When the deprecation ends, remove the
++        # else branch.
+         if self.allow_multiline_tags:
++            if bits[0] == "comment":
++                return self._comment_end_re
++            if len(bits) == 1:
++                return self._verbatim_end_re
+             end_bits = ["endverbatim", *bits[1:]]
+-            end_content = r"\s*".join(re.escape(bit) for bit in end_bits)
++            end_content = r"\s+".join(re.escape(bit) for bit in end_bits)
++            padding = r"\s*"
+         else:
+-            end_content = re.escape("end" + token_string[2:-2].strip())
+-        return re.compile(
+-            r"%s\s*%s\s*%s"
+-            % (
+-                re.escape(BLOCK_TAG_START),
+-                end_content,
+-                re.escape(BLOCK_TAG_END),
++            end_content = (
++                "endcomment" if bits[0] == "comment" else re.escape("end" + contents)
+             )
++            padding = r"[^\S\n]*"
++        return re.compile(
++            re.escape(BLOCK_TAG_START)
++            + padding
++            + end_content
++            + padding
++            + re.escape(BLOCK_TAG_END)
+         )
+ 
+     def _tag_re_split(self):
+diff --git a/tests/template_tests/syntax_tests/test_basic.py b/tests/template_tests/syntax_tests/test_basic.py
+index 9a56c5534fdc..6a8697b9433a 100644
+--- a/tests/template_tests/syntax_tests/test_basic.py
++++ b/tests/template_tests/syntax_tests/test_basic.py
+@@ -500,6 +500,35 @@ def test_allow_multiline_tags_disabled(self):
+                         template = engine.from_string(source)
+                         self.assertEqual(template.render(Context()), source)
+ 
++    # RemovedInDjango2029Warning.
++    @ignore_warnings(category=RemovedInDjango2029Warning)
++    def test_multiline_raw_closing_tags_disabled(self):
++        for debug in (False, True):
++            engine = Engine(debug=debug, allow_multiline_tags=False)
++            cases = (
++                ("comment", "{% comment %}", "{% endcomment %}", "after"),
++                (
++                    'comment "note"',
++                    '{% comment "note" %}',
++                    "{% endcomment %}",
++                    "after",
++                ),
++                ("verbatim", "{% verbatim %}", "{% endverbatim %}", None),
++                (
++                    "verbatim example",
++                    "{% verbatim example %}",
++                    "{% endverbatim example %}",
++                    None,
++                ),
++            )
++            for tag, opening_tag, closing_tag, expected in cases:
++                with self.subTest(debug=debug, tag=tag):
++                    body = "{%\nend" + tag + " %}{% end" + tag + "\n%}"
++                    source = opening_tag + body + closing_tag + "after"
++                    template = engine.from_string(source)
++                    expected = expected if expected is not None else body + "after"
++                    self.assertEqual(template.render(Context()), expected)
++
+     @setup({"template": "{% block content %}"})
+     def test_unclosed_block(self):
+         msg = "Unclosed tag on line 1: 'block'. Looking for one of: endblock."
+diff --git a/tests/template_tests/syntax_tests/test_verbatim.py b/tests/template_tests/syntax_tests/test_verbatim.py
+index 26e8a83f8ce1..6a2f64bc842c 100644
+--- a/tests/template_tests/syntax_tests/test_verbatim.py
++++ b/tests/template_tests/syntax_tests/test_verbatim.py
+@@ -181,3 +181,15 @@ def test_tags_without_spaces(self):
+             with self.subTest(template_name=template_name):
+                 output = self.engine.render_to_string(template_name)
+                 self.assertEqual(output, "{{ x }}")
++
++    @setup(
++        {
++            "closing_tag_without_separator": (
++                "{% verbatim note %}before {% endverbatimnote %} after"
++                "{% endverbatim note %}"
++            ),
++        }
++    )
++    def test_closing_tag_requires_separator(self):
++        output = self.engine.render_to_string("closing_tag_without_separator")
++        self.assertEqual(output, "before {% endverbatimnote %} after")

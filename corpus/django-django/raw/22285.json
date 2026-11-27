@@ -1,0 +1,7 @@
+{
+ "number": 22285,
+ "title": "Removed functions deprecated on Python 3.15 or lower.",
+ "body": "Cherry-picked from #22259",
+ "diff": "diff --git a/django/db/transaction.py b/django/db/transaction.py\nindex 4b5c75d4e157..f0a8a70b5802 100644\n--- a/django/db/transaction.py\n+++ b/django/db/transaction.py\n@@ -1,7 +1,7 @@\n import warnings\n-from asyncio import iscoroutinefunction\n from contextlib import ContextDecorator, contextmanager\n from functools import wraps\n+from inspect import iscoroutinefunction\n \n from django.db import (\n     DEFAULT_DB_ALIAS,\ndiff --git a/tests/i18n/utils.py b/tests/i18n/utils.py\nindex 625f4a884170..ab49cc310327 100644\n--- a/tests/i18n/utils.py\n+++ b/tests/i18n/utils.py\n@@ -56,9 +56,6 @@ def setUp(self):\n         os.chdir(self.test_dir)\n \n     def _rmrf(self, dname):\n-        if (\n-            os.path.commonprefix([self.test_dir, os.path.abspath(dname)])\n-            != self.test_dir\n-        ):\n+        if os.path.commonpath([self.test_dir, os.path.abspath(dname)]) != self.test_dir:\n             return\n         shutil.rmtree(dname)\n",
+ "repo": "django/django"
+}

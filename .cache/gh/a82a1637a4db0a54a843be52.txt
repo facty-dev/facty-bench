@@ -1,0 +1,26 @@
+diff --git a/tests/backends/oracle/test_creation.py b/tests/backends/oracle/test_creation.py
+index 87866e50ce80..e6b62b07e829 100644
+--- a/tests/backends/oracle/test_creation.py
++++ b/tests/backends/oracle/test_creation.py
+@@ -42,8 +42,8 @@ def patch_execute_statements(self, execute_statements):
+         )
+ 
+     @mock.patch.object(DatabaseCreation, "_test_user_create", return_value=False)
+-    @unittest.skipUnless(
+-        os.environ.get("TESTPILOT_USER") is not None,
++    @unittest.skipIf(
++        os.environ.get("TESTPILOT_USERNAME") is not None,
+         "Not possible with Oracle Test Pilot",
+     )
+     def test_create_test_db(self, *mocked_objects):
+@@ -67,8 +67,8 @@ def test_create_test_db(self, *mocked_objects):
+                 creation._create_test_db(verbosity=0, keepdb=True)
+ 
+     @mock.patch.object(DatabaseCreation, "_test_database_create", return_value=False)
+-    @unittest.skipUnless(
+-        os.environ.get("TESTPILOT_USER") is not None,
++    @unittest.skipIf(
++        os.environ.get("TESTPILOT_USERNAME") is not None,
+         "Not possible with Oracle Test Pilot",
+     )
+     def test_create_test_user(self, *mocked_objects):

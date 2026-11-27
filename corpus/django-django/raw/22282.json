@@ -1,0 +1,7 @@
+{
+ "number": 22282,
+ "title": "Added a cooldown for JavaScript dependencies.",
+ "body": "Thanks @jefftriplett for forwarding a suggestion from Hugo van Kemenade that we protect CI (as well as developers running `tox` etc to run javascript tests) against supply chain attacks over npm. I'm leaving Python dependencies out of scope right now.\r\n\r\nHugo noted we had CI runs dating from the window that the npm `debug` package was compromised in September 2025.\r\n\r\nFollowing this [example](https://cooldowns.dev/#npm-javascriptnodejs). I tested by editing our `biome` pin to use a caret range, and verified that biome 2.6.6 was installed instead of yesterday's biome 2.6.7.",
+ "diff": "diff --git a/.npmrc b/.npmrc\nnew file mode 100644\nindex 000000000000..72301050b5f4\n--- /dev/null\n+++ b/.npmrc\n@@ -0,0 +1 @@\n+min-release-age = 7 # days\n",
+ "repo": "django/django"
+}

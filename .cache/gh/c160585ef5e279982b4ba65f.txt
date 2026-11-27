@@ -1,0 +1,15 @@
+diff --git a/tests/schema/tests.py b/tests/schema/tests.py
+index c5b94ccc281a..16fbe11078dc 100644
+--- a/tests/schema/tests.py
++++ b/tests/schema/tests.py
+@@ -1120,7 +1120,9 @@ def test_alter_generated_field_base_field_comment(self):
+         class GenFieldModelComment(Model):
+             name = CharField(max_length=100)
+             name_lower = GeneratedField(
+-                expression=Lower("name"), db_persist=True, output_field=CharField()
++                expression=Lower("name"),
++                db_persist=True,
++                output_field=CharField(max_length=100),
+             )
+ 
+             class Meta:

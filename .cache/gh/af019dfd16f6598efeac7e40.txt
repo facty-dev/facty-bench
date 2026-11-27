@@ -1,0 +1,44 @@
+diff --git a/.github/workflows/check_commit_messages.yml b/.github/workflows/check_commit_messages.yml
+index 2be113810101..fad011d1308c 100644
+--- a/.github/workflows/check_commit_messages.yml
++++ b/.github/workflows/check_commit_messages.yml
+@@ -98,7 +98,7 @@ jobs:
+           for SHA in $COMMITS; do
+             MSG=$(git log -1 --pretty=%s $SHA)
+             echo "Checking commit $SHA: $MSG"
+-            if [[ "${MSG: -1}" != "." ]]; then
++            if [[ "$MSG" != *. && "$MSG" != *.\" ]]; then
+               echo "❌ Commit $SHA must end with a period."
+               echo "Refer to the guidelines linked in the PR checklist for commit message format."
+               echo "For how to rewrite commit messages, see https://docs.djangoproject.com/en/dev/internals/contributing/writing-code/working-with-git/#editing-commit-messages"
+diff --git a/scripts/prepare_commit_msg.py b/scripts/prepare_commit_msg.py
+index 65f4ac2ab5e6..16d08569594c 100755
+--- a/scripts/prepare_commit_msg.py
++++ b/scripts/prepare_commit_msg.py
+@@ -65,8 +65,8 @@ def process_commit_message(lines, branch, cherry_sha=None):
+ 
+     summary = body_lines[0].strip()
+ 
+-    # Ensure summary ends with a period.
+-    if not summary.endswith("."):
++    # Ensure summary ends with a period, possibly inside a closing quote.
++    if not (summary.endswith(".") or summary.endswith('."')):
+         summary += "."
+ 
+     # On stable branches, add the [A.B.x] prefix if missing.
+diff --git a/scripts/tests.py b/scripts/tests.py
+index 66b5fa00bdf2..e445b3ae40d0 100644
+--- a/scripts/tests.py
++++ b/scripts/tests.py
+@@ -181,6 +181,11 @@ def test_does_not_double_add_trailing_period(self):
+         result = process_commit_message(lines, "stable/5.2.x")
+         self.assertIs(result[0].rstrip("\n").endswith(".."), False)
+ 
++    def test_does_not_re_add_trailing_period_after_closing_quote(self):
++        lines = ['Reverted "Fixed #123 -- Added a feature."\n']
++        result = process_commit_message(lines, "stable/5.2.x")
++        self.assertIs(result[0].rstrip("\n").endswith('.".'), False)
++
+     def test_adds_backport_note(self):
+         sha = "abc123def456"
+         lines = ["Fixed #123 -- Added a feature.\n"]

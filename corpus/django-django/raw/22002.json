@@ -1,0 +1,7 @@
+{
+ "number": 22002,
+ "title": "Refs #36947 -- Added supports_comments skip to test_alter_generated_field_base_field_comment.",
+ "body": "",
+ "diff": "diff --git a/tests/schema/tests.py b/tests/schema/tests.py\nindex 16fbe11078dc..b761ef933217 100644\n--- a/tests/schema/tests.py\n+++ b/tests/schema/tests.py\n@@ -1113,6 +1113,7 @@ class Meta:\n \n     @isolate_apps(\"schema\")\n     @skipUnlessDBFeature(\n+        \"supports_comments\",\n         \"supports_stored_generated_columns\",\n         \"supports_independent_comment_alteration\",\n     )\n",
+ "repo": "django/django"
+}

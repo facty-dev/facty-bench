@@ -1,0 +1,48 @@
+diff --git a/django/contrib/admindocs/templates/admin_doc/model_index.html b/django/contrib/admindocs/templates/admin_doc/model_index.html
+index 590cb34b953c..82f0a9cb8a8a 100644
+--- a/django/contrib/admindocs/templates/admin_doc/model_index.html
++++ b/django/contrib/admindocs/templates/admin_doc/model_index.html
+@@ -6,7 +6,7 @@
+ {% block breadcrumbs %}
+ <ol class="breadcrumbs">
+ <li><a href="{% url 'admin:index' %}">{% translate 'Home' %}</a></li>
+-<li><a href="{% url 'django-admindocs-docroot' %}">{% translate 'Documentation' %}</a><li>
++<li><a href="{% url 'django-admindocs-docroot' %}">{% translate 'Documentation' %}</a></li>
+ <li aria-current="page">{% translate 'Models' %}</li>
+ </ol>
+ {% endblock %}
+diff --git a/docs/releases/6.1.2.txt b/docs/releases/6.1.2.txt
+index a382523e80a6..3adc56c7d887 100644
+--- a/docs/releases/6.1.2.txt
++++ b/docs/releases/6.1.2.txt
+@@ -21,3 +21,6 @@ Bugfixes
+ * Fixed a bug in Django 6.1 where ``FETCH_PEERS`` did not batch instances
+   loaded by ``select_related()``, causing unnecessary queries
+   (:ticket:`37344`).
++
++* Fixed a visual regression in Django 6.1 where an extra empty breadcrumb was
++  rendered on the admindocs model index page (:ticket:`37378`).
+diff --git a/tests/admin_docs/test_views.py b/tests/admin_docs/test_views.py
+index 7dee7ae98a1f..97371ccffbb3 100644
+--- a/tests/admin_docs/test_views.py
++++ b/tests/admin_docs/test_views.py
+@@ -589,6 +589,19 @@ def test_model_index_with_model_permission(self):
+             html=True,
+         )
+ 
++    def test_model_index_breadcrumbs(self):
++        self.client.force_login(self.superuser)
++        response = self.client.get(reverse("django-admindocs-models-index"))
++        self.assertContains(
++            response,
++            '<ol class="breadcrumbs">'
++            '<li><a href="/admin/">Home</a></li>'
++            '<li><a href="/admindocs/">Documentation</a></li>'
++            '<li aria-current="page">Models</li>'
++            "</ol>",
++            html=True,
++        )
++
+ 
+ class CustomField(models.Field):
+     description = "A custom field type"

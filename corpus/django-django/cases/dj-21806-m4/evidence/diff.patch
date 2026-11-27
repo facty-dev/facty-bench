@@ -1,0 +1,125 @@
+diff --git a/django/db/models/fields/tuple_lookups.py b/django/db/models/fields/tuple_lookups.py
+index 19f05963bcb4..ff0224cb6242 100644
+--- a/django/db/models/fields/tuple_lookups.py
++++ b/django/db/models/fields/tuple_lookups.py
+@@ -1,4 +1,5 @@
+ import itertools
++from collections.abc import Iterable
+ 
+ from django.core.exceptions import EmptyResultSet
+ from django.db import NotSupportedError, models
+@@ -85,9 +86,12 @@ def check_rhs_is_supported_expression(self):
+     def get_lhs_str(self):
+         if isinstance(self.lhs, ColPairs):
+             return repr(self.lhs.field.name)
+-        else:
++        elif isinstance(self.lhs, Iterable):
+             names = ", ".join(repr(f.name) for f in self.lhs)
+             return f"({names})"
++        elif hasattr(self.lhs, "name"):
++            return repr(self.lhs.name)
++        return repr(self.lhs)
+ 
+     def get_prep_lhs(self):
+         if isinstance(self.lhs, (tuple, list)):
+diff --git a/docs/releases/6.1.2.txt b/docs/releases/6.1.2.txt
+index a382523e80a6..0c550e63fc84 100644
+--- a/docs/releases/6.1.2.txt
++++ b/docs/releases/6.1.2.txt
+@@ -6,8 +6,8 @@ Django 6.1.2 release notes
+ 
+ Django 6.1.2 fixes one security issue with severity "low", three security
+ issues with severity "moderate", and provides a fix for an insufficient
+-security mitigation in 6.1. It also fixes one data loss issue in 4.0 and
+-several bugs in 6.1.1.
++security mitigation in 6.1. It also fixes one data loss issue in 4.0, one
++infinite loop in 5.2, and several bugs in 6.1.1.
+ 
+ Bugfixes
+ ========
+@@ -15,6 +15,9 @@ Bugfixes
+ * Fixed a data loss issue in Django 4.0 where :ref:`network rasters
+   <gdal-raster-network>` were deleted by GeoDjango when closed.
+ 
++* Fixed an infinite loop in Django 5.2 in tuple lookups (e.g. ``TupleIn``) when
++  an ``F()`` expression was used as the left-hand side (:ticket:`37291`).
++
+ * Fixed a bug in Django 6.1 where the ``fields.W225`` system check incorrectly
+   warned that ``null`` has no effect on ``GeneratedField`` (:ticket:`37348`).
+ 
+diff --git a/tests/composite_pk/test_filter.py b/tests/composite_pk/test_filter.py
+index 98153e3975ee..b37d76392af3 100644
+--- a/tests/composite_pk/test_filter.py
++++ b/tests/composite_pk/test_filter.py
+@@ -1,3 +1,4 @@
++import unittest
+ from unittest.mock import patch
+ 
+ from django.db import NotSupportedError, connection
+@@ -12,6 +13,7 @@
+     Value,
+     When,
+ )
++from django.db.models.fields.tuple_lookups import TupleIn
+ from django.db.models.functions import Cast
+ from django.db.models.lookups import Exact
+ from django.test import TestCase, skipIfDBFeature, skipUnlessDBFeature
+@@ -545,6 +547,16 @@ def test_filter_by_pk_exact_rhs_f_object(self):
+             Comment.objects.count(),
+         )
+ 
++    @unittest.expectedFailure
++    def test_filter_by_pk_in_rhs_f_object_lhs(self):
++        # This no longer hangs, but it should not raise ValueError (#37383).
++        self.assertCountEqual(
++            Comment.objects.filter(
++                TupleIn(F("pk"), Comment.objects.values("pk").query)
++            ),
++            Comment.objects.all(),
++        )
++
+     @skipUnlessDBFeature("allow_sliced_subqueries_with_in")
+     def test_filter_comments_by_pk_exact_subquery(self):
+         self.assertSequenceEqual(
+diff --git a/tests/foreign_object/test_tuple_lookups.py b/tests/foreign_object/test_tuple_lookups.py
+index 008f1189948a..97235ad6aa05 100644
+--- a/tests/foreign_object/test_tuple_lookups.py
++++ b/tests/foreign_object/test_tuple_lookups.py
+@@ -1,4 +1,5 @@
+ import itertools
++import unittest
+ 
+ from django.db.models import F
+ from django.db.models.fields.tuple_lookups import (
+@@ -168,6 +169,31 @@ def test_tuple_in_subquery(self):
+             with self.subTest(customer=customer.id, query=str(qs.query)):
+                 self.assertSequenceEqual(qs, contacts)
+ 
++    @unittest.expectedFailure
++    def test_tuple_in_subquery_lhs_f_pk(self):
++        # This no longer hangs, but it should not raise ValueError (#37383).
++        self.assertCountEqual(
++            Contact.objects.filter(
++                TupleIn(F("pk"), Contact.objects.values("customer").query)
++            ),
++            Contact.objects.all(),
++        )
++
++    def test_tuple_lookups_f_invalid_rhs(self):
++        lookups = (
++            TupleExact,
++            TupleGreaterThan,
++            TupleGreaterThanOrEqual,
++            TupleIn,
++            TupleLessThan,
++            TupleLessThanOrEqual,
++        )
++        for lookup in lookups:
++            with self.subTest(lookup=lookup.lookup_name):
++                msg = f"{lookup.lookup_name!r} lookup of 'pk' must be a tuple or a list"
++                with self.assertRaisesMessage(ValueError, msg):
++                    lookup(F("pk"), 1)
++
+     def test_tuple_in_rhs_must_be_collection_of_tuples_or_lists(self):
+         test_cases = (
+             (1, 2, 3),

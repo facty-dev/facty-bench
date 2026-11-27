@@ -1,0 +1,7 @@
+{
+ "number": 22067,
+ "title": "Limited postgis.yml CI action to GIS tests.",
+ "body": "See https://github.com/django/django/pull/21457#discussion_r3440909498 where we discussed starting to limit the `geodjango` workflow to only the GIS tests.\r\n\r\nOn Jenkins, we run all tests again on a GIS backend for PostGIS and SpatiaLite. (We only run GIS tests on the MySQL and Oracle spatial backends.) There is some theoretical value to running all tests on the GIS backends, but we can probably let that be covered by the remaining Jenkins jobs for now.\r\n\r\nAfter we added free-threaded Python to this job's matrix, this has become quite wasteful particularly for the private security fork where we have a limited number of minutes. So I'd like to take some action here without blocking on a holistic refactor.",
+ "diff": "diff --git a/.github/workflows/postgis.yml b/.github/workflows/postgis.yml\nindex 0d6b829af64b..2d10c07b7369 100644\n--- a/.github/workflows/postgis.yml\n+++ b/.github/workflows/postgis.yml\n@@ -70,5 +70,5 @@ jobs:\n       - name: Print geospatial versions\n         run: |\n           python -c \"from django.contrib.gis import gdal, geos; print(f'GDAL: {gdal.gdal_version()}'); print(f'GEOS: {geos.geos_version()}')\"\n-      - name: Run PostGIS tests\n-        run: python -Wall tests/runtests.py -v2 --settings=test_postgis\n+      - name: Run GIS tests\n+        run: python -Wall tests/runtests.py -v2 gis_tests --settings=test_postgis\n",
+ "repo": "django/django"
+}

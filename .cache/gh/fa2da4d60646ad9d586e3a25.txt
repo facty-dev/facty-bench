@@ -1,0 +1,355 @@
+diff --git a/AUTHORS b/AUTHORS
+index d07da65a41cb..ecf4f144b571 100644
+--- a/AUTHORS
++++ b/AUTHORS
+@@ -1103,6 +1103,7 @@ answer newbie questions, and generally made Django that much better:
+     Vibhu Agarwal <vibhu-agarwal.github.io>
+     Victor Andrée
+     viestards.lists@gmail.com
++    Vignesh A <https://github.com/VIZZARD-X>
+     Viktor Danyliuk <v.v.danyliuk@gmail.com>
+     Viktor Grabov <viktor@grabov.ru>
+     Ville Säävuori <https://www.unessa.net/>
+diff --git a/django/core/mail/__init__.py b/django/core/mail/__init__.py
+index 2bf57c6687c0..f50c76577eed 100644
+--- a/django/core/mail/__init__.py
++++ b/django/core/mail/__init__.py
+@@ -3,6 +3,7 @@
+ """
+ 
+ import warnings
++from email.headerregistry import Address
+ 
+ from django.conf import settings
+ from django.core.exceptions import ImproperlyConfigured
+@@ -304,10 +305,11 @@ def _send_server_message(
+         recipients = [a[1] for a in recipients]
+ 
+     if not isinstance(recipients, (list, tuple)) or not all(
+-        isinstance(address, (str, Promise)) for address in recipients
++        isinstance(address, (str, Promise, Address)) for address in recipients
+     ):
+         raise ImproperlyConfigured(
+-            f"The {setting_name} setting must be a list of email address strings."
++            f"The {setting_name} setting must be a list of email address "
++            "strings or Address objects."
+         )
+ 
+     mail = EmailMultiAlternatives(
+diff --git a/django/core/mail/message.py b/django/core/mail/message.py
+index 105ce2af6ce1..d78bb82673e9 100644
+--- a/django/core/mail/message.py
++++ b/django/core/mail/message.py
+@@ -342,7 +342,12 @@ def message(self, *, policy=email.policy.default):
+         self._add_attachments(msg)
+ 
+         msg["Subject"] = str(self.subject)
+-        msg["From"] = str(self.extra_headers.get("From", self.from_email))
++
++        from_header = self.extra_headers.get("From", self.from_email)
++        msg["From"] = (
++            from_header if isinstance(from_header, Address) else str(from_header)
++        )
++
+         self._set_list_header_if_not_empty(msg, "To", self.to)
+         self._set_list_header_if_not_empty(msg, "Cc", self.cc)
+         self._set_list_header_if_not_empty(msg, "Reply-To", self.reply_to)
+@@ -566,7 +571,11 @@ def _set_list_header_if_not_empty(self, msg, header, values):
+             msg[header] = self.extra_headers[header]
+         except KeyError:
+             if values:
+-                msg[header] = ", ".join(str(v) for v in values)
++                msg[header] = (
++                    values
++                    if all(isinstance(v, Address) for v in values)
++                    else ", ".join(str(v) for v in values)
++                )
+ 
+     def _idna_encode_address_header_domains(self, msg):
+         """
+diff --git a/docs/ref/settings.txt b/docs/ref/settings.txt
+index 304bb75ca320..674f6760130b 100644
+--- a/docs/ref/settings.txt
++++ b/docs/ref/settings.txt
+@@ -52,14 +52,17 @@ A list of all the people who get code error notifications. When
+ is configured in :setting:`LOGGING` (done by default), Django emails these
+ people the details of exceptions raised in the request/response cycle.
+ 
+-Each item in the list should be an email address string. Example::
++Each item in the list should be an email address string or
++:class:`~email.headerregistry.Address` object. Example::
+ 
+     ADMINS = ["john@example.com", '"Ng, Mary" <mary@example.com>']
+ 
+ To safely build an address with a display name from variable content, see
+-:ref:`formatting-addresses`, which recommends using
+-:class:`~email.headerregistry.Address` over string formatting, but since this
+-setting requires a list of strings, wrap each ``Address`` in ``str(...)``.
++:ref:`formatting-addresses`.
++
++.. versionchanged:: 6.2
++
++    Support for :class:`~email.headerregistry.Address` objects was added.
+ 
+ .. setting:: ALLOWED_HOSTS
+ 
+@@ -1359,6 +1362,10 @@ This doesn't affect error messages sent to :setting:`ADMINS` and
+ To build an address with a display name from variable content, see
+ :ref:`formatting-addresses`.
+ 
++.. versionchanged:: 6.2
++
++    Support for :class:`~email.headerregistry.Address` objects was added.
++
+ .. setting:: DEFAULT_INDEX_TABLESPACE
+ 
+ ``DEFAULT_INDEX_TABLESPACE``
+@@ -2250,6 +2257,10 @@ A list in the same format as :setting:`ADMINS` that specifies who should get
+ broken link notifications when
+ :class:`~django.middleware.common.BrokenLinkEmailsMiddleware` is enabled.
+ 
++.. versionchanged:: 6.2
++
++    Support for :class:`~email.headerregistry.Address` objects was added.
++
+ .. setting:: MEDIA_ROOT
+ 
+ ``MEDIA_ROOT``
+@@ -2818,6 +2829,10 @@ To build an address with a display name from variable content, see
+     regular email messages sent with :func:`~django.core.mail.send_mail`
+     come from; for that, see :setting:`DEFAULT_FROM_EMAIL`.
+ 
++.. versionchanged:: 6.2
++
++    Support for :class:`~email.headerregistry.Address` objects was added.
++
+ .. setting:: SHORT_DATE_FORMAT
+ 
+ ``SHORT_DATE_FORMAT``
+diff --git a/docs/releases/6.2.txt b/docs/releases/6.2.txt
+index 31eb7a33f061..5d57f7838b4d 100644
+--- a/docs/releases/6.2.txt
++++ b/docs/releases/6.2.txt
+@@ -147,7 +147,9 @@ Decorators
+ Email
+ ~~~~~
+ 
+-* ...
++* The :setting:`ADMINS`, :setting:`DEFAULT_FROM_EMAIL`, :setting:`MANAGERS`,
++  and :setting:`SERVER_EMAIL` settings now support
++  :class:`~email.headerregistry.Address` objects.
+ 
+ Error Reporting
+ ~~~~~~~~~~~~~~~
+diff --git a/docs/topics/email.txt b/docs/topics/email.txt
+index f2bda1bda87c..baf10a03d914 100644
+--- a/docs/topics/email.txt
++++ b/docs/topics/email.txt
+@@ -223,11 +223,13 @@ are required.
+ 
+ * ``subject``: A string.
+ * ``message``: A string.
+-* ``from_email``: A string. If ``None``, Django will use the value of the
++* ``from_email``: A string or :class:`~email.headerregistry.Address` object.
++  If ``None``, Django will use the value of the
+   :setting:`DEFAULT_FROM_EMAIL` setting.
+-* ``recipient_list``: A list of strings, each an email address. Each
+-  member of ``recipient_list`` will see the other recipients in the "To:"
+-  field of the email message.
++* ``recipient_list``: A list of strings or
++  :class:`~email.headerregistry.Address` objects, each an email address.
++  Each member of ``recipient_list`` will see the other recipients in the
++  "To:" field of the email message.
+ 
+ The following parameters are optional, and must be given as keyword arguments
+ if used.
+@@ -280,6 +282,11 @@ can be ``0`` or ``1`` since it can only send one message).
+     and ``auth_password`` when a ``connection`` was also provided.
+     This now raises a ``TypeError``.
+ 
++.. versionchanged:: 6.2
++
++    The ``from_email`` and ``recipient_list`` arguments now support
++    :class:`~email.headerregistry.Address` objects in place of strings.
++
+ ``send_mass_mail()``
+ --------------------
+ 
+@@ -291,6 +298,9 @@ can be ``0`` or ``1`` since it can only send one message).
+ 
+     (subject, message, from_email, recipient_list)
+ 
++``from_email`` and ``recipient_list`` accept the same values as in
++:func:`send_mail`, including :class:`~email.headerregistry.Address` objects.
++
+ ``fail_silently``, ``auth_user``, ``auth_password`` and ``connection`` have the
+ same functions as in :func:`send_mail`. They must be given as keyword arguments
+ if used, and are not allowed with the ``using`` argument.
+@@ -345,6 +355,11 @@ The return value will be the number of successfully delivered messages.
+     and ``auth_password`` when a ``connection`` was also provided.
+     This now raises a ``TypeError``.
+ 
++.. versionchanged:: 6.2
++
++    The ``from_email`` and ``recipient_list`` arguments now support
++    :class:`~email.headerregistry.Address` objects in place of strings.
++
+ ``send_mass_mail()`` vs. ``send_mail()``
+ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ 
+@@ -494,12 +509,14 @@ email backend API :ref:`provides an alternative
+ 
+     * ``body``: The body text. This should be a plain text message.
+ 
+-    * ``from_email``: The sender's address. Both ``fred@example.com`` and
+-      ``"Fred" <fred@example.com>`` forms are supported (see
++    * ``from_email``: The sender's address, as a string or
++      :class:`~email.headerregistry.Address` object. Both ``fred@example.com``
++      and ``"Fred" <fred@example.com>`` forms are supported (see
+       :ref:`formatting-addresses`). If omitted, the
+       :setting:`DEFAULT_FROM_EMAIL` setting is used.
+ 
+-    * ``to``: A list or tuple of recipient addresses.
++    * ``to``: A list or tuple of recipient addresses, each a string or
++      :class:`~email.headerregistry.Address` object.
+ 
+     The following parameters must be given as keyword arguments if used:
+ 
+@@ -544,6 +561,12 @@ email backend API :ref:`provides an alternative
+         Passing all except the first four parameters as positional arguments is
+         deprecated.
+ 
++    .. versionchanged:: 6.2
++
++        The ``from_email``, ``to``, ``cc``, ``bcc``, and ``reply_to`` arguments
++        now support :class:`~email.headerregistry.Address` objects in place of
++        strings.
++
+     For example::
+ 
+         from django.core.mail import EmailMessage
+diff --git a/tests/mail/tests.py b/tests/mail/tests.py
+index b41864391514..886d5f7297fc 100644
+--- a/tests/mail/tests.py
++++ b/tests/mail/tests.py
+@@ -464,6 +464,63 @@ def test_recipients_as_string(self):
+                 with self.assertRaisesMessage(TypeError, message):
+                     EmailMessage(**params)
+ 
++    def test_email_message_with_address_objects(self):
++        email = EmailMessage(
++            "Subject",
++            "Content",
++            from_email=Address("From Name", "from", "example.com"),
++            to=[Address("To Name", "to", "example.com")],
++            cc=[Address("Cc Name", "cc", "example.com")],
++            bcc=[Address("Bcc Name", "bcc", "example.com")],
++            reply_to=[Address("Reply Name", "reply", "example.com")],
++        )
++        message = email.message()
++
++        self.assertEqual(message["From"], "From Name <from@example.com>")
++        self.assertEqual(message["To"], "To Name <to@example.com>")
++        self.assertEqual(message["Cc"], "Cc Name <cc@example.com>")
++        self.assertEqual(message["Reply-To"], "Reply Name <reply@example.com>")
++        self.assertEqual(
++            email.recipients(),
++            [
++                Address("To Name", "to", "example.com"),
++                Address("Cc Name", "cc", "example.com"),
++                Address("Bcc Name", "bcc", "example.com"),
++            ],
++        )
++
++    def test_email_message_mixed_address_and_str(self):
++        email = EmailMessage(
++            "Subject",
++            "Content",
++            to=[Address("Jane", "jane", "example.com"), "john@example.com"],
++        )
++        message = email.message()
++        self.assertEqual(message["To"], "Jane <jane@example.com>, john@example.com")
++
++    def test_message_keeps_address_objects_unconverted(self):
++        # Address objects are handed to Python's email API as-is, rather than
++        # cast to a string and reparsed. The resulting header is identical
++        # either way, so capture the values at header-store time to confirm.
++        seen_header_values = {}
++
++        class CapturingPolicy(policy.EmailPolicy):
++            def header_store_parse(self, name, value):
++                seen_header_values.setdefault(name.lower(), []).append(value)
++                return super().header_store_parse(name, value)
++
++        email = EmailMessage(
++            "Subject",
++            "Content",
++            from_email=Address("From", "from", "example.com"),
++            to=[Address("To", "to", "example.com")],
++        )
++        email.message(policy=CapturingPolicy())
++
++        self.assertIsInstance(seen_header_values["from"][0], Address)
++        self.assertIsInstance(seen_header_values["to"][0], list)
++        self.assertIsInstance(seen_header_values["to"][0][0], Address)
++
+     def test_header_injection(self):
+         msg = "Header values may not contain linefeed or carriage return characters"
+         cases = [
+@@ -558,6 +615,15 @@ def test_from_header(self):
+         message = email.message()
+         self.assertEqual(message.get_all("From"), ["from@example.com"])
+ 
++    def test_default_from_email_with_address_object(self):
++        address = Address("Default Sender", "default", "example.com")
++        with self.settings(DEFAULT_FROM_EMAIL=address):
++            email = EmailMessage("Subject", "Content", to=["to@example.com"])
++            message = email.message()
++            self.assertEqual(
++                message.get_all("From"), ["Default Sender <default@example.com>"]
++            )
++
+     def test_to_header(self):
+         """
+         Make sure we can manually set the To header (#17444)
+@@ -2400,6 +2466,28 @@ def test_mail_admins_and_managers(self):
+                     expected_to = ", ".join([str(address) for address in value])
+                     self.assertEqual(message.get_all("to"), [expected_to])
+ 
++    def test_mail_admins_and_managers_with_address_objects(self):
++        address = Address("Admin Name", "admin", "example.com")
++        for setting, mail_func in (
++            ("ADMINS", mail_admins),
++            ("MANAGERS", mail_managers),
++        ):
++            mail.outbox = []
++            with self.subTest(setting=setting), self.settings(**{setting: [address]}):
++                mail_func("subject", "content")
++                message = self.get_outbox_message()
++                self.assertEqual(
++                    message.get_all("To"), ["Admin Name <admin@example.com>"]
++                )
++
++    def test_server_email_with_address_object(self):
++        address = Address("Server", "server", "example.com")
++        with self.settings(SERVER_EMAIL=address, ADMINS=["admin@example.com"]):
++            mail.outbox = []
++            mail_admins("subject", "content")
++            message = self.get_outbox_message()
++            self.assertEqual(message.get_all("From"), ["Server <server@example.com>"])
++
+     @override_settings(MANAGERS=["nobody@example.com"])
+     def test_html_mail_managers(self):
+         """Test html_message argument to mail_managers"""
+@@ -2519,7 +2607,10 @@ def test_wrong_admins_managers(self):
+             ("ADMINS", mail_admins),
+             ("MANAGERS", mail_managers),
+         ):
+-            msg = f"The {setting} setting must be a list of email address strings."
++            msg = (
++                f"The {setting} setting must be a list of email address "
++                "strings or Address objects."
++            )
+             for value in tests:
+                 mail.outbox = []
+                 with (

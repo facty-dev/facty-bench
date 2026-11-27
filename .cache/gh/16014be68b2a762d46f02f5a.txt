@@ -1,0 +1,269 @@
+diff --git a/django/contrib/admin/options.py b/django/contrib/admin/options.py
+index 818b816cf08d..4be39b92f39b 100644
+--- a/django/contrib/admin/options.py
++++ b/django/contrib/admin/options.py
+@@ -2786,9 +2786,9 @@ def get_formset(self, request, obj=None, **kwargs):
+         can_change = self.has_change_permission(request, obj) if request else True
+         can_add = self.has_add_permission(request, obj) if request else True
+         delete_confirmation_max_display = (
+-            self.delete_confirmation_max_display
+-            if self.delete_confirmation_max_display
+-            else sys.maxsize
++            sys.maxsize
++            if self.delete_confirmation_max_display is None
++            else self.delete_confirmation_max_display
+         )
+ 
+         class DeleteProtectedModelForm(base_model_form):
+@@ -2821,6 +2821,16 @@ def hand_clean_DELETE(self):
+                             "class_name": self._meta.model._meta.verbose_name,
+                             "instance": self.instance,
+                         }
++                        if delete_confirmation_max_display == 0:
++                            raise ValidationError(
++                                _(
++                                    "Deleting %(class_name)s %(instance)s would "
++                                    "require deleting some protected related "
++                                    "objects."
++                                ),
++                                code="deleting_protected",
++                                params=params,
++                            )
+                         remaining_object_count = (
+                             len(collector.protected) - delete_confirmation_max_display
+                         )
+diff --git a/django/contrib/admin/templates/admin/delete_confirmation.html b/django/contrib/admin/templates/admin/delete_confirmation.html
+index 7797f44eb394..ddecd13337aa 100644
+--- a/django/contrib/admin/templates/admin/delete_confirmation.html
++++ b/django/contrib/admin/templates/admin/delete_confirmation.html
+@@ -27,8 +27,12 @@
+   {% endblock %}
+ {% elif protected %}
+   {% block delete_protected %}
+-    <p>{% blocktranslate %}Deleting the {{ object_name }} “{{ escaped_object }}” would require deleting the following protected related objects:{% endblocktranslate %}</p>
+-    <ul id="deleted-objects">{{ protected|truncated_unordered_list:delete_confirmation_max_display }}</ul>
++    {% if delete_confirmation_max_display == 0 %}
++      <p>{% blocktranslate %}Deleting the {{ object_name }} “{{ escaped_object }}” would require deleting some protected related objects.{% endblocktranslate %}</p>
++    {% else %}
++      <p>{% blocktranslate %}Deleting the {{ object_name }} “{{ escaped_object }}” would require deleting the following protected related objects:{% endblocktranslate %}</p>
++      <ul id="deleted-objects">{{ protected|truncated_unordered_list:delete_confirmation_max_display }}</ul>
++    {% endif %}
+   {% endblock %}
+ {% else %}
+   {% block delete_confirm %}
+diff --git a/django/contrib/admin/templates/admin/delete_selected_confirmation.html b/django/contrib/admin/templates/admin/delete_selected_confirmation.html
+index cf503ec1230b..e05be4b0abd4 100644
+--- a/django/contrib/admin/templates/admin/delete_selected_confirmation.html
++++ b/django/contrib/admin/templates/admin/delete_selected_confirmation.html
+@@ -23,15 +23,21 @@
+     <p>{% blocktranslate %}Deleting the selected {{ objects_name }} would result in deleting related objects, but your account doesn't have permission to delete the following types of objects:{% endblocktranslate %}</p>
+     <ul>{{ perms_lacking|truncated_unordered_list:delete_confirmation_max_display }}</ul>
+ {% elif protected %}
+-    <p>{% blocktranslate %}Deleting the selected {{ objects_name }} would require deleting the following protected related objects:{% endblocktranslate %}</p>
+-    <ul>{{ protected|truncated_unordered_list:delete_confirmation_max_display }}</ul>
++    {% if delete_confirmation_max_display == 0 %}
++        <p>{% blocktranslate %}Deleting the selected {{ objects_name }} would require deleting some protected related objects.{% endblocktranslate %}</p>
++    {% else %}
++        <p>{% blocktranslate %}Deleting the selected {{ objects_name }} would require deleting the following protected related objects:{% endblocktranslate %}</p>
++        <ul>{{ protected|truncated_unordered_list:delete_confirmation_max_display }}</ul>
++    {% endif %}
+ {% else %}
+     <p>{% blocktranslate %}Are you sure you want to delete the selected {{ objects_name }}? All of the following objects and their related items will be deleted:{% endblocktranslate %}</p>
+     {% include "admin/includes/object_delete_summary.html" %}
++    {% if delete_confirmation_max_display is None or delete_confirmation_max_display > 0 %}
+     <h2>{% translate "Objects" %}</h2>
+     {% for deletable_object in deletable_objects %}
+         <ul>{{ deletable_object|truncated_unordered_list:delete_confirmation_max_display }}</ul>
+     {% endfor %}
++    {% endif %}
+     <form method="post">{% csrf_token %}
+     <div>
+     {% for obj in queryset %}
+diff --git a/docs/releases/6.1.2.txt b/docs/releases/6.1.2.txt
+index c29ceb6bdd7a..dba77eefb61c 100644
+--- a/docs/releases/6.1.2.txt
++++ b/docs/releases/6.1.2.txt
+@@ -27,6 +27,11 @@ Bugfixes
+   should be migrated to lowercase so that it can be queried correctly
+   (:ticket:`37376`).
+ 
++* Fixed a bug in Django 6.1 where the admin still displayed objects in inline
++  error messages and on the delete confirmation pages when setting
++  :attr:`~django.contrib.admin.ModelAdmin.delete_confirmation_max_display` to 0
++  (:ticket:`37386`).
++
+ * Fixed a bug in Django 6.1 where ``FETCH_PEERS`` did not batch instances
+   loaded by ``select_related()``, causing unnecessary queries
+   (:ticket:`37344`).
+diff --git a/tests/admin_inlines/admin.py b/tests/admin_inlines/admin.py
+index 4ab00b1df6eb..ac8f3e3b3767 100644
+--- a/tests/admin_inlines/admin.py
++++ b/tests/admin_inlines/admin.py
+@@ -317,6 +317,11 @@ class NovelReadonlyChapterAdmin(admin.ModelAdmin):
+     inlines = [ReadOnlyChapterInline]
+ 
+ 
++class ZeroDisplayChapterInline(admin.TabularInline):
++    model = Chapter
++    delete_confirmation_max_display = 0
++
++
+ class ConsigliereInline(admin.TabularInline):
+     model = Consigliere
+ 
+@@ -538,3 +543,5 @@ def get_inlines(self, request, obj):
+ site3.register(SomeParentModel, inlines=[ChildHiddenFieldInFieldsGroupStackedInline])
+ site4 = admin.AdminSite(name="stacked_inline_hidden_field_on_single_line_admin")
+ site4.register(SomeParentModel, inlines=[ChildHiddenFieldOnSingleLineStackedInline])
++site5 = admin.AdminSite(name="zero_display_site")
++site5.register(Novel, inlines=[ZeroDisplayChapterInline])
+diff --git a/tests/admin_inlines/tests.py b/tests/admin_inlines/tests.py
+index 7ec2b5e09fe9..3c6b83a75928 100644
+--- a/tests/admin_inlines/tests.py
++++ b/tests/admin_inlines/tests.py
+@@ -902,6 +902,38 @@ def test_delete_protected_message_does_not_limit_small_amount_of_objects(self):
+         self.assertEqual(error_message.count("FootNote object"), 3)
+         self.assertNotIn("more", error_message)
+ 
++    def test_delete_protected_message_lists_nothing_when_limit_zero(self):
++        novel = Novel.objects.create()
++        chapter = Chapter.objects.create(novel=novel)
++        footnotes = [FootNote(chapter=chapter) for i in range(3)]
++        FootNote.objects.bulk_create(footnotes)
++
++        response = self.client.post(
++            reverse("zero_display_site:admin_inlines_novel_change", args=(novel.pk,)),
++            data={
++                "show_inlines": "on",
++                "chapter_set-TOTAL_FORMS": "1",
++                "chapter_set-INITIAL_FORMS": "1",
++                "chapter_set-MAX_NUM_FORMS": "1000",
++                "chapter_set-MIN_NUM_FORMS": "0",
++                "chapter_set-0-id": chapter.id,
++                "chapter_set-0-name": chapter.name,
++                "chapter_set-0-novel": novel.id,
++                "chapter_set-0-DELETE": "on",
++            },
++        )
++        self.assertEqual(response.status_code, 200)
++        inline_formset = response.context_data["inline_admin_formsets"][0]
++        self.assertEqual(1, len(inline_formset.non_form_errors()))
++        error_message = inline_formset.non_form_errors()[0]
++        self.assertEqual(
++            f"Deleting chapter Chapter object ({chapter.pk}) would require "
++            "deleting some protected related objects.",
++            error_message,
++        )
++        self.assertNotIn("FootNote object", error_message)
++        self.assertNotIn("more objects.", error_message)
++
+ 
+ @override_settings(ROOT_URLCONF="admin_inlines.urls")
+ class TestInlineMedia(TestDataMixin, TestCase):
+diff --git a/tests/admin_inlines/urls.py b/tests/admin_inlines/urls.py
+index 7427c84bf9b9..4d18df8708f3 100644
+--- a/tests/admin_inlines/urls.py
++++ b/tests/admin_inlines/urls.py
+@@ -7,4 +7,5 @@
+     path("admin2/", admin.site2.urls),
+     path("admin3/", admin.site3.urls),
+     path("admin4/", admin.site4.urls),
++    path("admin5/", admin.site5.urls),
+ ]
+diff --git a/tests/admin_views/customadmin.py b/tests/admin_views/customadmin.py
+index 9621cb4d5246..29edc840ea71 100644
+--- a/tests/admin_views/customadmin.py
++++ b/tests/admin_views/customadmin.py
+@@ -75,6 +75,10 @@ class BookAdminZeroDisplay(BookAdmin):
+     delete_confirmation_max_display = 0
+ 
+ 
++class QuestionAdminZeroDisplay(base_admin.QuestionAdmin):
++    delete_confirmation_max_display = 0
++
++
+ site = Admin2(name="admin2")
+ 
+ site.register(models.Article, base_admin.ArticleAdmin)
+@@ -94,3 +98,4 @@ class BookAdminZeroDisplay(BookAdmin):
+ 
+ zero_display_site = Admin2(name="admin_zero_display")
+ zero_display_site.register(models.Book, BookAdminZeroDisplay)
++zero_display_site.register(models.Question, QuestionAdminZeroDisplay)
+diff --git a/tests/admin_views/test_actions.py b/tests/admin_views/test_actions.py
+index c76c7fda3e68..da0b13910341 100644
+--- a/tests/admin_views/test_actions.py
++++ b/tests/admin_views/test_actions.py
+@@ -181,6 +181,26 @@ def test_model_admin_default_delete_action_protected(self):
+         )
+         self.assertEqual(Question.objects.count(), 2)
+ 
++    def test_delete_protected_message_lists_nothing_when_limit_zero(self):
++        question = Question.objects.create(question="Why?")
++        Answer.objects.bulk_create(
++            [Answer(question=question, answer=f"Because {i}.") for i in range(3)]
++        )
++        response = self.client.post(
++            reverse("admin_zero_display:admin_views_question_changelist"),
++            {
++                ACTION_CHECKBOX_NAME: [question.pk],
++                "action": "delete_selected",
++                "index": 0,
++            },
++        )
++        self.assertContains(
++            response,
++            "Deleting the selected question would require deleting some "
++            "protected related objects.",
++        )
++        self.assertNotContains(response, "Because")
++
+     def test_model_admin_default_delete_action_no_change_url(self):
+         """
+         The default delete action doesn't break if a ModelAdmin removes the
+@@ -241,6 +261,21 @@ def test_delete_selected_uses_delete_confirmation_max_display(self):
+         self.assertNotContains(response, "another object")
+         self.assertNotContains(response, "last object")
+ 
++    def test_delete_selected_hides_objects_when_limit_zero(self):
++        book = Book.objects.create(name="Test Book")
++        response = self.client.post(
++            reverse("admin_zero_display:admin_views_book_changelist"),
++            {
++                ACTION_CHECKBOX_NAME: [book.pk],
++                "action": "delete_selected",
++                "index": 0,
++            },
++        )
++        self.assertContains(response, "<h2>Summary</h2>", html=True)
++        self.assertContains(response, "<ul", count=1)
++        self.assertNotContains(response, "<h2>Objects</h2>", html=True)
++        self.assertNotContains(response, "a deletable object")
++
+     def test_custom_function_mail_action(self):
+         """A custom action may be defined in a function."""
+         action_data = {
+diff --git a/tests/admin_views/tests.py b/tests/admin_views/tests.py
+index 35a8895ca534..6bc9050aafa3 100644
+--- a/tests/admin_views/tests.py
++++ b/tests/admin_views/tests.py
+@@ -4191,6 +4191,19 @@ def test_protected(self):
+             % reverse("admin:admin_views_answer_change", args=(a2.pk,)),
+         )
+ 
++    def test_protected_zero_display(self):
++        question = Question.objects.create(question="Why?")
++        Answer.objects.create(question=question, answer="Because.")
++        response = self.client.get(
++            reverse(
++                "admin_zero_display:admin_views_question_delete", args=(question.pk,)
++            )
++        )
++        self.assertContains(
++            response, "would require deleting some protected related objects."
++        )
++        self.assertNotContains(response, 'id="deleted-objects"')
++
+     def test_post_delete_protected(self):
+         """
+         A POST request to delete protected objects should display the page

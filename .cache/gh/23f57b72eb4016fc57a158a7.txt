@@ -1,0 +1,155 @@
+diff --git a/django/contrib/gis/gdal/libgdal.py b/django/contrib/gis/gdal/libgdal.py
+index 38554458daee..4ab0406e11a4 100644
+--- a/django/contrib/gis/gdal/libgdal.py
++++ b/django/contrib/gis/gdal/libgdal.py
+@@ -31,8 +31,6 @@
+         "gdal307",
+         "gdal306",
+         "gdal305",
+-        "gdal304",
+-        "gdal303",
+     ]
+ elif os.name == "posix":
+     # *NIX library names.
+@@ -48,8 +46,6 @@
+         "gdal3.7.0",
+         "gdal3.6.0",
+         "gdal3.5.0",
+-        "gdal3.4.0",
+-        "gdal3.3.0",
+     ]
+ else:
+     raise ImproperlyConfigured('GDAL is unsupported on OS "%s".' % os.name)
+diff --git a/django/contrib/gis/gdal/raster/const.py b/django/contrib/gis/gdal/raster/const.py
+index a1ab62f37aa2..b158478d2865 100644
+--- a/django/contrib/gis/gdal/raster/const.py
++++ b/django/contrib/gis/gdal/raster/const.py
+@@ -29,8 +29,8 @@
+     9: "GDT_CInt32",  # Complex Int32
+     10: "GDT_CFloat32",  # Complex Float32
+     11: "GDT_CFloat64",  # Complex Float64
+-    12: "GDT_UInt64",  # 64 bit unsigned integer (GDAL 3.5+).
+-    13: "GDT_Int64",  # 64 bit signed integer (GDAL 3.5+).
++    12: "GDT_UInt64",  # 64 bit unsigned integer
++    13: "GDT_Int64",  # 64 bit signed integer
+     14: "GDT_Int8",  # 8 bit signed integer (GDAL 3.7+).
+ }
+ 
+diff --git a/docs/ref/contrib/gis/gdal.txt b/docs/ref/contrib/gis/gdal.txt
+index ee1850be5ee1..67c67381db82 100644
+--- a/docs/ref/contrib/gis/gdal.txt
++++ b/docs/ref/contrib/gis/gdal.txt
+@@ -1946,8 +1946,8 @@ Key               Default  Usage
+     5     GDT_Int32       32 bit signed integer
+     6     GDT_Float32     32 bit floating point
+     7     GDT_Float64     64 bit floating point
+-    12    GDT_UInt64      64 bit unsigned integer (GDAL 3.5+)
+-    13    GDT_Int64       64 bit signed integer (GDAL 3.5+)
++    12    GDT_UInt64      64 bit unsigned integer
++    13    GDT_Int64       64 bit signed integer
+     14    GDT_Int8        8 bit signed integer (GDAL 3.7+)
+     ===== =============== ===================================
+ 
+diff --git a/docs/ref/contrib/gis/install/geolibs.txt b/docs/ref/contrib/gis/install/geolibs.txt
+index f4733ae1762c..99a3125cbd0d 100644
+--- a/docs/ref/contrib/gis/install/geolibs.txt
++++ b/docs/ref/contrib/gis/install/geolibs.txt
+@@ -10,16 +10,16 @@ Geospatial libraries
+ GeoDjango uses and/or provides interfaces for the following open source
+ geospatial libraries:
+ 
+-==============================  ====================================  ================================  =========================================================
++==============================  ====================================  ================================  ===============================================
+ Program                         Description                           Required                          Supported Versions
+-==============================  ====================================  ================================  =========================================================
++==============================  ====================================  ================================  ===============================================
+ :ref:`GEOS <geos-overview>`     Geometry Engine Open Source           Yes                               3.15, 3.14, 3.13, 3.12, 3.11
+ `PROJ`_                         Cartographic Projections library      Yes (PostgreSQL and SQLite only)  9.x, 8.x, 7.x, 6.x
+-:ref:`GDAL <gdal-overview>`     Geospatial Data Abstraction Library   Yes                               3.13, 3.12, 3.11, 3.10, 3.9, 3.8, 3.7, 3.6, 3.5, 3.4, 3.3
++:ref:`GDAL <gdal-overview>`     Geospatial Data Abstraction Library   Yes                               3.13, 3.12, 3.11, 3.10, 3.9, 3.8, 3.7, 3.6, 3.5
+ :ref:`GeoIP <geoip2-overview>`  IP-based geolocation library          No                                2
+ `PostGIS`__                     Spatial extensions for PostgreSQL     Yes (PostgreSQL only)             3.6, 3.5, 3.4, 3.3
+ `SpatiaLite`__                  Spatial extensions for SQLite         Yes (SQLite only)                 5.1, 5.0, 4.3
+-==============================  ====================================  ================================  =========================================================
++==============================  ====================================  ================================  ===============================================
+ 
+ Note that older or more recent versions of these libraries *may* also work
+ totally fine with GeoDjango. Your mileage may vary.
+@@ -31,8 +31,6 @@ totally fine with GeoDjango. Your mileage may vary.
+     GEOS 3.13.0 2024-09-06
+     GEOS 3.14.0 2025-08-21
+     GEOS 3.15.0 2026-09-01
+-    GDAL 3.3.0 2021-05-03
+-    GDAL 3.4.0 2021-11-04
+     GDAL 3.5.0 2022-05-13
+     GDAL 3.6.0 2022-11-03
+     GDAL 3.7.0 2023-05-10
+diff --git a/docs/releases/6.2.txt b/docs/releases/6.2.txt
+index 2995b049f5c2..776caf684cac 100644
+--- a/docs/releases/6.2.txt
++++ b/docs/releases/6.2.txt
+@@ -300,14 +300,16 @@ backends.
+ :mod:`django.contrib.gis`
+ -------------------------
+ 
+-* Support for GEOS 3.10 is removed.
+-
+ * The seconds value returned by
+   :meth:`~django.contrib.gis.gdal.Field.as_datetime` is now a ``c_float``
+   rather than a ``c_int``.
+ 
+ * Support for PostGIS 3.2 is removed.
+ 
++* Support for GDAL 3.3 and 3.4 is removed.
++
++* Support for GEOS 3.10 is removed.
++
+ Models
+ ------
+ 
+diff --git a/tests/gis_tests/inspectapp/tests.py b/tests/gis_tests/inspectapp/tests.py
+index fd6fec32d991..e4373331618b 100644
+--- a/tests/gis_tests/inspectapp/tests.py
++++ b/tests/gis_tests/inspectapp/tests.py
+@@ -2,7 +2,7 @@
+ import re
+ from io import StringIO
+ 
+-from django.contrib.gis.gdal import GDAL_VERSION, Driver, GDALException
++from django.contrib.gis.gdal import Driver, GDALException
+ from django.contrib.gis.utils.ogrinspect import ogrinspect
+ from django.core.management import call_command
+ from django.db import connection, connections
+@@ -142,26 +142,17 @@ def test_time_field(self):
+             )
+         )
+ 
+-        # The ordering of model fields might vary depending on several factors
+-        # (version of GDAL, etc.).
+-        if connection.vendor == "sqlite" and GDAL_VERSION < (3, 4):
+-            # SpatiaLite introspection is somewhat lacking on GDAL < 3.4
+-            # (#29461).
+-            self.assertIn("    f_decimal = models.CharField(max_length=0)", model_def)
+-        else:
+-            self.assertIn(
+-                "    f_decimal = models.DecimalField(max_digits=0, decimal_places=0)",
+-                model_def,
+-            )
++        # The ordering of model fields might vary depending on several factors.
++        self.assertIn(
++            "    f_decimal = models.DecimalField(max_digits=0, decimal_places=0)",
++            model_def,
++        )
+         self.assertIn("    f_int = models.IntegerField()", model_def)
+         if not connection.ops.mariadb:
+             # Probably a bug between GDAL and MariaDB on time fields.
+             self.assertIn("    f_datetime = models.DateTimeField()", model_def)
+             self.assertIn("    f_time = models.TimeField()", model_def)
+-        if connection.vendor == "sqlite" and GDAL_VERSION < (3, 4):
+-            self.assertIn("    f_float = models.CharField(max_length=0)", model_def)
+-        else:
+-            self.assertIn("    f_float = models.FloatField()", model_def)
++        self.assertIn("    f_float = models.FloatField()", model_def)
+         max_length = 0 if connection.vendor == "sqlite" else 10
+         self.assertIn(
+             "    f_char = models.CharField(max_length=%s)" % max_length, model_def

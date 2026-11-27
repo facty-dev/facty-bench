@@ -24,6 +24,7 @@ DIFF_ACCEPT = "application/vnd.github.v3.diff"
 REPO_CONFIG = {
     "jquery/jquery": {"src": ("src/", ".js"), "tests": ("test/unit/", ".js")},
     "expressjs/express": {"src": ("lib/", ".js"), "tests": ("test/", ".js")},
+    "django/django": {"src": ("django/", ".py"), "tests": ("tests/", ".py")},
 }
 
 

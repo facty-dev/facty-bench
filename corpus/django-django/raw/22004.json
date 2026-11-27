@@ -1,0 +1,7 @@
+{
+ "number": 22004,
+ "title": "Corrected output of Prefetch.to_attr example.",
+ "body": "Just like ba7a420012799b26ec9e969d0276d2ccee93c1f5.\r\nRegressed in d6cca8b904de144946453aea93dd627c09abfca9.\r\n\r\nThe reason this result is a list is given right below in the documentation.\r\n\r\n#### AI Assistance Disclosure (REQUIRED)\r\n<!-- Select exactly ONE of the following: -->\r\n- [ ] **No AI tools were used** in preparing this PR.\r\n- [x] **If AI tools were used**, I have disclosed which ones, and fully reviewed and verified their output.\r\nFound by an AI scan. (Codex)",
+ "diff": "diff --git a/docs/ref/models/querysets.txt b/docs/ref/models/querysets.txt\nindex fe97a2ea79f5..cdab837328cc 100644\n--- a/docs/ref/models/querysets.txt\n+++ b/docs/ref/models/querysets.txt\n@@ -4344,7 +4344,7 @@ attribute:\n \n     >>> prefetch = Prefetch(\"choice_set\", queryset=voted_choices, to_attr=\"voted_choices\")\n     >>> Question.objects.prefetch_related(prefetch).get().voted_choices\n-    <QuerySet [<Choice: The sky>]>\n+    [<Choice: The sky>]\n     >>> Question.objects.prefetch_related(prefetch).get().choice_set.all()\n     <QuerySet [<Choice: Not much>, <Choice: The sky>, <Choice: Just hacking again>]>\n \n",
+ "repo": "django/django"
+}

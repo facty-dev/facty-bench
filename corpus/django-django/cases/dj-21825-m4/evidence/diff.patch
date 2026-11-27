@@ -1,0 +1,113 @@
+diff --git a/django/db/models/fields/json.py b/django/db/models/fields/json.py
+index 2d5f51d4f320..5858253c3952 100644
+--- a/django/db/models/fields/json.py
++++ b/django/db/models/fields/json.py
+@@ -291,6 +291,26 @@ class HasKeyOrArrayIndex(HasKey):
+     def compile_json_path_final_key(self, connection, key_transform):
+         return connection.ops.compile_json_path([key_transform], include_root=False)
+ 
++    def as_oracle(self, compiler, connection):
++        min_value, max_value = connection.ops.integer_field_range("IntegerField")
++        keys = [self.rhs]
++        previous = self.lhs
++        while isinstance(previous, KeyTransform):
++            keys.append(previous.key_name)
++            previous = previous.lhs
++        for key in keys:
++            try:
++                index = int(key)
++            except ValueError:
++                continue
++            if not (min_value <= index <= max_value):
++                # Oracle's JSON path parser cannot lex an array subscript
++                # this long ("ORA-40597: Array subscript too long"). An
++                # index this large can never exist in any real array, so
++                # the key/index can never be present.
++                return "(1=0)", ()
++        return super().as_oracle(compiler, connection)
++
+ 
+ class CaseInsensitiveMixin:
+     """
+@@ -498,6 +518,18 @@ def as_mysql(self, compiler, connection):
+ 
+     def as_oracle(self, compiler, connection):
+         lhs, params, key_transforms = self.preprocess_lhs(compiler, connection)
++        min_value, max_value = connection.ops.integer_field_range("IntegerField")
++        for key_transform in key_transforms:
++            try:
++                index = int(key_transform)
++            except ValueError:
++                continue
++            if not (min_value <= index <= max_value):
++                # Oracle's JSON path parser cannot lex an array subscript
++                # this long ("ORA-40597: Array subscript too long"). Treat
++                # it as a non-matching index, the same as Oracle itself
++                # treats an in-bounds-length but out-of-bounds index.
++                return "NULL", params
+         return self._process_as_oracle(lhs, params, connection, key_transforms)
+ 
+     def as_postgresql(self, compiler, connection):
+@@ -507,6 +539,11 @@ def as_postgresql(self, compiler, connection):
+             return sql, (*params, key_transforms)
+         try:
+             lookup = int(self.key_name)
++            min_value, max_value = connection.ops.integer_field_range("IntegerField")
++            if not (min_value <= lookup <= max_value):
++                # No int4 overload of the operator can be bound to a value
++                # this large. Treat it as a non-matching index.
++                return "(%s %s NULL::integer)" % (lhs, self.postgres_operator), params
+         except ValueError:
+             lookup = self.key_name
+         return "(%s %s %%s)" % (lhs, self.postgres_operator), (*params, lookup)
+diff --git a/tests/model_fields/test_jsonfield.py b/tests/model_fields/test_jsonfield.py
+index 6171fa7c6d4c..c148ae75237c 100644
+--- a/tests/model_fields/test_jsonfield.py
++++ b/tests/model_fields/test_jsonfield.py
+@@ -1152,6 +1152,46 @@ def test_key_quoted_string(self):
+             self.objs[4],
+         )
+ 
++    def test_key_transform_int4_range_overflow(self):
++        # A purely numeric key segment is parsed as an array index. If that
++        # index is outside the range of integer this database's JSON path
++        # support can handle natively (PostgreSQL's int4 range; Oracle's JSON
++        # path parser has its own, much larger, limit), the lookup must not
++        # match rather than error.
++        out_of_range_key = max(connection.ops.integer_field_range("IntegerField")) + 1
++        key = str(out_of_range_key)
++        obj = NullableJSONModel.objects.create(value={key: "x"})
++        self.assertFalse(
++            NullableJSONModel.objects.filter(**{f"value__{key}": "x"}).exists()
++        )
++        if connection.features.supports_json_field_contains:
++            self.assertCountEqual(
++                NullableJSONModel.objects.filter(value__contains={key: "x"}), [obj]
++            )
++
++    def test_key_transform_int4_range_overflow_isnull(self):
++        # __isnull on a key segment outside the range in
++        # test_key_transform_int4_range_overflow() must not match rather than
++        # error, the same as an ordinary exact lookup on that key.
++        out_of_range_key = max(connection.ops.integer_field_range("IntegerField")) + 1
++        key = str(out_of_range_key)
++        obj = NullableJSONModel.objects.create(value={key: "x"})
++        self.assertTrue(
++            NullableJSONModel.objects.filter(
++                pk=obj.pk, **{f"value__{key}__isnull": True}
++            ).exists(),
++        )
++
++    def test_key_transform_int4_range_overflow_isnull_ancestor(self):
++        out_of_range_key = max(connection.ops.integer_field_range("IntegerField")) + 1
++        key = str(out_of_range_key)
++        obj = NullableJSONModel.objects.create(value={"other": {"x": "y"}})
++        self.assertTrue(
++            NullableJSONModel.objects.filter(
++                pk=obj.pk, **{f"value__{key}__x__isnull": True}
++            ).exists(),
++        )
++
+     @skipUnlessDBFeature("has_json_operators")
+     def test_key_sql_injection(self):
+         with CaptureQueriesContext(connection) as queries:

@@ -1,0 +1,110 @@
+diff --git a/AUTHORS b/AUTHORS
+index 438e77092894..d07da65a41cb 100644
+--- a/AUTHORS
++++ b/AUTHORS
+@@ -1045,6 +1045,7 @@ answer newbie questions, and generally made Django that much better:
+     Terry Huang <terryh.tp@gmail.com>
+     thebjorn <bp@datakortet.no>
+     Thejaswi Puthraya <thejaswi.puthraya@gmail.com>
++    Thibaut Decombe <thibaut.decombe@gmail.com>
+     Thijs van Dien <thijs@vandien.net>
+     Thom Wiggers
+     Thomas Chaumeny <t.chaumeny@gmail.com>
+diff --git a/django/db/models/fields/__init__.py b/django/db/models/fields/__init__.py
+index 0ad614a70036..b9cb0466cde9 100644
+--- a/django/db/models/fields/__init__.py
++++ b/django/db/models/fields/__init__.py
+@@ -2366,14 +2366,7 @@ def get_db_prep_value(self, value, connection, prepared=False):
+ 
+     def get_prep_value(self, value):
+         value = super().get_prep_value(value)
+-        if value is None:
+-            return None
+-        if value and ":" in value:
+-            try:
+-                return clean_ipv6_address(value, self.unpack_ipv4)
+-            except exceptions.ValidationError:
+-                pass
+-        return str(value)
++        return self.to_python(value)
+ 
+     def formfield(self, **kwargs):
+         return super().formfield(
+diff --git a/docs/releases/6.2.txt b/docs/releases/6.2.txt
+index 4690c110b71d..5b9e9c70ac79 100644
+--- a/docs/releases/6.2.txt
++++ b/docs/releases/6.2.txt
+@@ -312,6 +312,11 @@ Models
+ * Unsaved instances with a composite primary key or a ``db_default`` primary
+   key no longer compare equal to other instances.
+ 
++* :class:`django.db.models.GenericIPAddressField` now validates IPv6 input
++  strictly when saving and querying. Invalid IPv6 addresses now raise
++  ``ValidationError`` instead of being silently accepted, and surrounding
++  whitespace is stripped.
++
+ Tests
+ -----
+ 
+diff --git a/tests/model_fields/test_genericipaddressfield.py b/tests/model_fields/test_genericipaddressfield.py
+index 76845238e54f..a2b7cc6610d8 100644
+--- a/tests/model_fields/test_genericipaddressfield.py
++++ b/tests/model_fields/test_genericipaddressfield.py
+@@ -1,3 +1,5 @@
++from ipaddress import IPv4Address, IPv6Address
++
+ from django.core.exceptions import ValidationError
+ from django.db import models
+ from django.test import TestCase
+@@ -40,3 +42,51 @@ def test_save_load(self):
+         instance = GenericIPAddress.objects.create(ip="::1")
+         loaded = GenericIPAddress.objects.get()
+         self.assertEqual(loaded.ip, instance.ip)
++
++    def test_save_load_ipaddress(self):
++        """
++        Inserts, updates, and lookups accept ipaddress objects.
++        """
++        tests = [
++            (IPv4Address("192.0.2.1"), IPv4Address("192.0.2.2")),
++            (IPv6Address("2001:db8::1"), IPv6Address("2001:db8::2")),
++        ]
++        for value, updated in tests:
++            with self.subTest(value=value):
++                instance = GenericIPAddress.objects.create(ip=value)
++                instance.refresh_from_db()
++                self.assertEqual(instance.ip, str(value))
++
++                instance.ip = updated
++                instance.save()
++                instance.refresh_from_db()
++                self.assertEqual(instance.ip, str(updated))
++
++                GenericIPAddress.objects.filter(pk=instance.pk).update(ip=value)
++                self.assertSequenceEqual(
++                    GenericIPAddress.objects.filter(ip=value), [instance]
++                )
++
++    def test_save_load_strips_whitespace(self):
++        instance = GenericIPAddress.objects.create(ip=" 192.0.2.1 ")
++        instance.refresh_from_db()
++        self.assertEqual(instance.ip, "192.0.2.1")
++        self.assertSequenceEqual(
++            GenericIPAddress.objects.filter(ip=" 192.0.2.1 "), [instance]
++        )
++
++    def test_save_invalid_ipv6(self):
++        with self.assertRaisesMessage(ValidationError, "Enter a valid IPv6 address."):
++            GenericIPAddress.objects.create(ip="not:valid")
++
++    def test_get_prep_value(self):
++        field = models.GenericIPAddressField()
++        tests = [
++            (IPv4Address("192.0.2.1"), "192.0.2.1"),
++            (IPv6Address("::ffff:192.0.2.1"), "::ffff:192.0.2.1"),
++            (" 192.0.2.1 ", "192.0.2.1"),
++            ("2001:0db8:0000::0001", "2001:db8::1"),
++        ]
++        for value, expected in tests:
++            with self.subTest(value=value):
++                self.assertEqual(field.get_prep_value(value), expected)

@@ -1,0 +1,33 @@
+diff --git a/django/utils/dateparse.py b/django/utils/dateparse.py
+index b95fb2110214..965c95bd86a4 100644
+--- a/django/utils/dateparse.py
++++ b/django/utils/dateparse.py
+@@ -82,11 +82,10 @@ def parse_date(value):
+ def parse_time(value):
+     """Parse a string and return a datetime.time.
+ 
+-    This function doesn't support time zone offsets.
++    This function doesn't support time zone offsets: an offset is ignored.
+ 
+     Raise ValueError if the input is well formatted but not a valid time.
+-    Return None if the input isn't well formatted, in particular if it
+-    contains an offset.
++    Return None if the input isn't well formatted.
+     """
+     try:
+         # The fromisoformat() method takes time zone info into account and
+diff --git a/docs/ref/utils.txt b/docs/ref/utils.txt
+index 07547c772630..63c2b3ba354f 100644
+--- a/docs/ref/utils.txt
++++ b/docs/ref/utils.txt
+@@ -154,8 +154,8 @@ The functions defined in this module share the following properties:
+ 
+     Parses a string and returns a :class:`datetime.time`.
+ 
+-    UTC offsets aren't supported; if ``value`` describes one, the result is
+-    ``None``.
++    UTC offsets aren't supported; if ``value`` describes one, the offset is
++    ignored and a naive :class:`datetime.time` is returned.
+ 
+ .. function:: parse_datetime(value)
+ 

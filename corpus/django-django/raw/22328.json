@@ -1,0 +1,7 @@
+{
+ "number": 22328,
+ "title": "[6.0.x] Refs #37529 -- Doc'd that pylibmc < 1.8.0 is required.",
+ "body": "ticket-37529\n\nTo avoid test failures on older stable branches.\nTo be backported to 5.2.x also.\n\nSimilar to 99e033694c54b5d0e2cfd796ce598cc1e6c9af4a",
+ "diff": "diff --git a/docs/topics/cache.txt b/docs/topics/cache.txt\nindex 271bfe56ef10..5d5ef0c4851d 100644\n--- a/docs/topics/cache.txt\n+++ b/docs/topics/cache.txt\n@@ -78,7 +78,8 @@ database or filesystem usage.\n \n After installing Memcached itself, you'll need to install a Memcached\n binding. There are several Python Memcached bindings available; the\n-two supported by Django are :pypi:`pylibmc` and :pypi:`pymemcache`.\n+two supported by Django are :pypi:`pylibmc` (below version 1.8.0) and\n+:pypi:`pymemcache`.\n \n To use Memcached with Django:\n \ndiff --git a/tests/requirements/py3.txt b/tests/requirements/py3.txt\nindex cc73e0cd8566..ab88b1f92fa3 100644\n--- a/tests/requirements/py3.txt\n+++ b/tests/requirements/py3.txt\n@@ -9,7 +9,7 @@ jinja2 >= 2.11.0\n numpy >= 1.26.0\n Pillow >= 10.1.0\n # pylibmc/libmemcached can't be built on Windows.\n-pylibmc; sys_platform != 'win32'\n+pylibmc < 1.8.0; sys_platform != 'win32'\n pymemcache >= 3.4.0\n pywatchman; sys_platform != 'win32'\n PyYAML >= 6.0.2\n",
+ "repo": "django/django"
+}

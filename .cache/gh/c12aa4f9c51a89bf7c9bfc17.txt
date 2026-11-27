@@ -1,0 +1,288 @@
+diff --git a/django/contrib/auth/management/__init__.py b/django/contrib/auth/management/__init__.py
+index a91fbab39632..ed5ccd4bd144 100644
+--- a/django/contrib/auth/management/__init__.py
++++ b/django/contrib/auth/management/__init__.py
+@@ -141,63 +141,79 @@ def rename_permissions_after_model_rename(
+     # django.contrib.auth is NOT installed.
+     try:
+         Permission = apps.get_model("auth", "Permission")
++        ContentType = apps.get_model("contenttypes", "ContentType")
+     except LookupError:
+         return
+-    if not router.allow_migrate_model(using, Permission):
+-        return
+-
+     db = using or router.db_for_write(Permission)
++    if not router.allow_migrate_model(db, Permission):
++        return
+ 
+     app_label = app_config.label
+ 
+     # Collect (from_model, to_model) pairs
+-    renames = [
+-        (op.new_name, op.old_name) if backward else (op.old_name, op.new_name)
+-        for migration, backward in (plan or [])
+-        for op in migration.operations
+-        if isinstance(op, migrations.RenameModel)
+-        and migration.app_label == app_config.label
+-    ]
++    renames = []
++    for migration, backward in plan or []:
++        if migration.app_label != app_label:
++            continue
++        operations = migration.operations
++        if backward:
++            operations = reversed(operations)
++        for op in operations:
++            if not isinstance(op, migrations.RenameModel):
++                continue
++            if backward:
++                renames.append((op.new_name, op.old_name))
++            else:
++                renames.append((op.old_name, op.new_name))
+ 
+     if not renames:
+         return
+ 
+-    planned = []
+-    conflicts = []
+-
++    # Collapse chains of renames (e.g. A -> B -> C) into one rename per model
++    # (A -> C). post_migrate runs after every RenameContentType operation, so
++    # each content type is already stored under the model's final name.
++    original_names = {}
+     for old_name, new_name in renames:
+-        old_suffix = f"_{old_name.lower()}"
+-        new_suffix = f"_{new_name.lower()}"
+-
+-        actions, verbose_name_raw = _get_permission_metadata(apps, app_label, new_name)
+-        perms = Permission.objects.using(db).filter(
+-            content_type__app_label=app_label,
+-            codename__in=[f"{action}{old_suffix}" for action in actions],
+-        )
+-
+-        for perm in perms:
+-            for action in actions:
+-                if not perm.codename.startswith(action + "_"):
+-                    continue
++        old_name, new_name = old_name.lower(), new_name.lower()
++        original_names[new_name] = original_names.pop(old_name, old_name)
++    # Final model names as written in the migrations, for the permission names.
++    final_names = {new_name.lower(): new_name for _, new_name in renames}
++
++    content_types = (
++        ContentType.objects.using(db)
++        .filter(app_label=app_label, model__in=original_names.keys())
++        .prefetch_related("permission_set")
++    )
++    perms_by_model = {
++        ct.model: {perm.codename: perm for perm in ct.permission_set.all()}
++        for ct in content_types
++    }
+ 
+-                old_codename = perm.codename
+-                new_codename = f"{action}{new_suffix}"
+-                new_name_str = f"Can {action} {verbose_name_raw}"
++    planned = []
++    conflicts = []
+ 
+-                planned.append((perm, old_codename, new_codename, new_name_str))
++    for new_name, old_name in original_names.items():
++        codenames = perms_by_model.get(new_name)
++        if codenames is None:
++            # Perhaps RenameContentType aborted due to a conflict?
++            continue
+ 
+-    existing = {
+-        p.codename
+-        for p in Permission.objects.using(db).filter(
+-            content_type__app_label=app_label,
+-            codename__in=[new for _, _, new, _ in planned],
++        actions, verbose_name_raw = _get_permission_metadata(
++            apps, app_label, final_names[new_name]
+         )
+-    }
+-
+-    # Look for conflicts
+-    for perm, old, new, _ in planned:
+-        if new in existing and perm.codename != new:
+-            conflicts.append((perm.pk, old, new))
++        for action in actions:
++            old_codename = f"{action}_{old_name}"
++            new_codename = f"{action}_{new_name}"
++            new_name_str = f"Can {action} {verbose_name_raw}"
++
++            perm = codenames.get(old_codename)
++            if perm is None:
++                continue
++            if codenames.get(new_codename, perm) is not perm:
++                conflicts.append((perm.pk, old_codename, new_codename))
++                continue
++
++            planned.append((perm, old_codename, new_codename, new_name_str))
+ 
+     # Raise error if conflicts found
+     if conflicts:
+diff --git a/docs/releases/6.1.2.txt b/docs/releases/6.1.2.txt
+index c5814dd1bca8..c29ceb6bdd7a 100644
+--- a/docs/releases/6.1.2.txt
++++ b/docs/releases/6.1.2.txt
+@@ -31,5 +31,10 @@ Bugfixes
+   loaded by ``select_related()``, causing unnecessary queries
+   (:ticket:`37344`).
+ 
++* Fixed a bug in Django 6.1 where permissions were not renamed for chained
++  :class:`~django.db.migrations.operations.RenameModel` operations, and where
++  permissions with matching codenames on other models in the same app were
++  also renamed (:ticket:`37361`).
++
+ * Fixed a visual regression in Django 6.1 where an extra empty breadcrumb was
+   rendered on the admindocs model index page (:ticket:`37378`).
+diff --git a/tests/auth_tests/operations_migrations/0003_rename_newmodel_to_anothermodel.py b/tests/auth_tests/operations_migrations/0003_rename_newmodel_to_anothermodel.py
+new file mode 100644
+index 000000000000..f832fda34232
+--- /dev/null
++++ b/tests/auth_tests/operations_migrations/0003_rename_newmodel_to_anothermodel.py
+@@ -0,0 +1,18 @@
++from django.db import migrations
++
++
++class Migration(migrations.Migration):
++    dependencies = [
++        ("auth_tests", "0002_rename_oldmodel_to_newmodel"),
++    ]
++
++    operations = [
++        migrations.RenameModel(
++            old_name="NewModel",
++            new_name="IntermediateModel",
++        ),
++        migrations.RenameModel(
++            old_name="IntermediateModel",
++            new_name="AnotherModel",
++        ),
++    ]
+diff --git a/tests/auth_tests/test_management.py b/tests/auth_tests/test_management.py
+index 6d009e32d9ab..32e675fc1cff 100644
+--- a/tests/auth_tests/test_management.py
++++ b/tests/auth_tests/test_management.py
+@@ -1614,11 +1614,13 @@ def setUp(self):
+         self.stdout = StringIO()
+         self.addCleanup(self.stdout.close)
+ 
+-    def test_permission_rename(self):
++    def test_permission_rename_chain(self):
+         # Create initial content type and permissions for OldModel.
+         call_command("migrate", "auth_tests", "0001", verbosity=0)
+-        # Apply the migration that renames OldModel to NewModel.
+-        call_command("migrate", "auth_tests", "0002", verbosity=0)
++        content_type = ContentType.objects.get(app_label="auth_tests", model="oldmodel")
++        # Rename OldModel to NewModel in 0002, then NewModel to
++        # IntermediateModel to AnotherModel within 0003.
++        call_command("migrate", "auth_tests", "0003", verbosity=0)
+ 
+         actions = ContentType._meta.default_permissions
+ 
+@@ -1626,11 +1628,21 @@ def test_permission_rename(self):
+             self.assertFalse(
+                 Permission.objects.filter(codename=f"{action}_oldmodel").exists()
+             )
+-            self.assertTrue(
++            self.assertFalse(
+                 Permission.objects.filter(codename=f"{action}_newmodel").exists()
+             )
++            self.assertFalse(
++                Permission.objects.filter(
++                    codename=f"{action}_intermediatemodel"
++                ).exists()
++            )
++            self.assertTrue(
++                Permission.objects.filter(
++                    content_type=content_type, codename=f"{action}_anothermodel"
++                ).exists()
++            )
+ 
+-        # Unapply that migration, renaming NewModel back to OldModel.
++        # Unapply migrations back to 0001.
+         call_command(
+             "migrate",
+             "auth_tests",
+@@ -1642,11 +1654,21 @@ def test_permission_rename(self):
+ 
+         for action in actions:
+             self.assertTrue(
+-                Permission.objects.filter(codename=f"{action}_oldmodel").exists()
++                Permission.objects.filter(
++                    content_type=content_type, codename=f"{action}_oldmodel"
++                ).exists()
+             )
+             self.assertFalse(
+                 Permission.objects.filter(codename=f"{action}_newmodel").exists()
+             )
++            self.assertFalse(
++                Permission.objects.filter(
++                    codename=f"{action}_intermediatemodel"
++                ).exists()
++            )
++            self.assertFalse(
++                Permission.objects.filter(codename=f"{action}_anothermodel").exists()
++            )
+ 
+         call_command(
+             "migrate",
+@@ -1657,6 +1679,55 @@ def test_permission_rename(self):
+             verbosity=0,
+         )
+ 
++    def test_permission_rename_duplicate_codename_across_content_types(self):
++        # Create initial content type and permissions for OldModel.
++        call_command("migrate", "auth_tests", "0001", verbosity=0)
++        other_ct = ContentType.objects.create(
++            app_label="auth_tests", model="othermodel"
++        )
++        Permission.objects.create(
++            name="Can add oldmodel", codename="add_oldmodel", content_type=other_ct
++        )
++        # Apply migrations that rename OldModel to NewModel to AnotherModel.
++        call_command("migrate", "auth_tests", "0003", verbosity=0)
++
++        # Nothing about "othermodel"'s add_oldmodel permission has changed.
++        self.assertEqual(
++            Permission.objects.get(
++                content_type=other_ct, codename="add_oldmodel"
++            ).content_type.model,
++            "othermodel",
++        )
++        # The rename took effect.
++        self.assertEqual(
++            Permission.objects.get(codename="add_anothermodel").content_type.model,
++            "anothermodel",
++        )
++
++        call_command(
++            "migrate",
++            "auth_tests",
++            "zero",
++            database="default",
++            interactive=False,
++            verbosity=0,
++        )
++
++    def test_permission_rename_chain_to_zero_uninterrupted(self):
++        call_command("migrate", "auth_tests", "0003", verbosity=0)
++        call_command(
++            "migrate",
++            "auth_tests",
++            "zero",
++            database="default",
++            interactive=False,
++            verbosity=0,
++        )
++
++        self.assertEqual(
++            Permission.objects.get(codename="add_oldmodel").name, "Can add OldModel"
++        )
++
+     @mock.patch(
+         "django.db.router.allow_migrate_model",
+         return_value=False,

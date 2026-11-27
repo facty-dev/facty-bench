@@ -1,0 +1,7 @@
+{
+ "number": 22196,
+ "title": "Refs #36664 -- Fixed python version labels in GeoDjango CI workflow.",
+ "body": "The Postgres 17 jobs were intentionally left on Python 3.14, so the label should say \"3.14\".\n\nFollow-up to c6ebf51871fa149e88f39ea44aaf700590366607.\n\nSee recent [run](https://github.com/django/django/actions/runs/39958072722)",
+ "diff": "diff --git a/.github/workflows/postgis.yml b/.github/workflows/postgis.yml\nindex 123472b41dbe..77c09b5e18b5 100644\n--- a/.github/workflows/postgis.yml\n+++ b/.github/workflows/postgis.yml\n@@ -27,10 +27,10 @@ jobs:\n         include:\n           - conda-environment-file: \".github/workflows/data/conda/geolibs-pg17-gil.yml\"\n             pg_major: \"17\"\n-            python: \"3.15\"\n+            python: \"3.14\"\n           - conda-environment-file: \".github/workflows/data/conda/geolibs-pg17-freethreading.yml\"\n             pg_major: \"17\"\n-            python: \"3.15t\"\n+            python: \"3.14t\"\n           - conda-environment-file: \".github/workflows/data/conda/geolibs-pg18-gil.yml\"\n             pg_major: \"18\"\n             python: \"3.15\"\n",
+ "repo": "django/django"
+}

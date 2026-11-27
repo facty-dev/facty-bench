@@ -1,0 +1,105 @@
+diff --git a/django/db/models/fields/json.py b/django/db/models/fields/json.py
+index 509a905509ea..4b4b46fb7ffc 100644
+--- a/django/db/models/fields/json.py
++++ b/django/db/models/fields/json.py
+@@ -412,6 +412,14 @@ def resolve_expression_parameter(self, compiler, connection, sql, param):
+         if not connection.features.has_native_json_field and (
+             not hasattr(param, "as_sql") or isinstance(param, expressions.Value)
+         ):
++            if isinstance(param, expressions.Value) and not isinstance(
++                param._output_field_or_none, JSONField
++            ):
++                output_field = param._output_field_or_none
++                value = param.value
++                if output_field is not None:
++                    value = output_field.get_prep_value(value)
++                params = [connection.ops.adapt_json_value(value, None)]
+             if connection.vendor == "oracle":
+                 value = param.value if hasattr(param, "value") else json.loads(param)
+                 sql = "%s(JSON_OBJECT('value' VALUE %%s FORMAT JSON), '$.value')"
+@@ -433,6 +441,13 @@ def process_lhs(self, compiler, connection):
+         if isinstance(self.lhs, KeyTransform):
+             return sql, params
+         if connection.vendor == "mysql":
++            if connection.mysql_is_mariadb:
++                # lookup_cast() has applied JSON_UNQUOTE() to the lhs, so
++                # build the extract-then-unquote order from the raw column.
++                sql, params = compiler.compile(self.lhs)
++                sql, params = self._process_as_mysql(sql, params, connection)
++                sql = "JSON_UNQUOTE(%s)" % sql
++                return sql, params
+             return self._process_as_mysql(sql, params, connection)
+         elif connection.vendor == "oracle":
+             return self._process_as_oracle(sql, params, connection)
+diff --git a/docs/releases/6.1.2.txt b/docs/releases/6.1.2.txt
+index c29ceb6bdd7a..df84b101d64b 100644
+--- a/docs/releases/6.1.2.txt
++++ b/docs/releases/6.1.2.txt
+@@ -38,3 +38,9 @@ Bugfixes
+ 
+ * Fixed a visual regression in Django 6.1 where an extra empty breadcrumb was
+   rendered on the admindocs model index page (:ticket:`37378`).
++
++* Fixed a regression in Django 6.1 where a :class:`~django.db.models.Value`
++  expression without an explicit ``JSONField`` output field crashed or returned
++  an incorrect result when used in a top-level
++  :class:`~django.db.models.JSONField` :lookup:`in` lookup on databases without
++  native JSON support (:ticket:`37377`).
+diff --git a/tests/model_fields/test_jsonfield.py b/tests/model_fields/test_jsonfield.py
+index 163f01356c77..264b88a23d8e 100644
+--- a/tests/model_fields/test_jsonfield.py
++++ b/tests/model_fields/test_jsonfield.py
+@@ -1029,6 +1029,53 @@ def test_in(self):
+                     NullableJSONModel.objects.filter(value__in=lookup_value), expected
+                 )
+ 
++    @skipUnlessDBFeature("supports_primitives_in_json_field")
++    @skipIfDBFeature("has_native_json_field")
++    def test_in_value_without_explicit_output_field(self):
++        tests = [
++            ([Value(True)], [self.objs[8]]),
++            ([Value(False)], [self.objs[9]]),
++            ([Value("yes")], [self.objs[10]]),
++            ([Value(7)], [self.objs[11]]),
++            ([Value(9.6)], [self.objs[12]]),
++        ]
++        for lookup_value, expected in tests:
++            with self.subTest(value__in=lookup_value), transaction.atomic():
++                self.assertSequenceEqual(
++                    NullableJSONModel.objects.filter(value__in=lookup_value), expected
++                )
++
++    @skipUnlessDBFeature("supports_primitives_in_json_field")
++    @skipIfDBFeature("has_native_json_field")
++    def test_in_value_explicit_output_field(self):
++        tests = [
++            ([Value("7", output_field=IntegerField())], [self.objs[11]]),
++            ([Value("yes", output_field=models.CharField())], [self.objs[10]]),
++        ]
++        for lookup_value, expected in tests:
++            with self.subTest(value__in=lookup_value), transaction.atomic():
++                self.assertSequenceEqual(
++                    NullableJSONModel.objects.filter(value__in=lookup_value), expected
++                )
++
++    def test_in_json_whitespace(self):
++        tests = [
++            ('{"a":1}', {"a": 1}),
++            ('{ "a" : 1 }', {"a": 1}),
++            ("[1,2]", [1, 2]),
++            ("[ 1, 2 ]", [1, 2]),
++        ]
++        for raw, value in tests:
++            with self.subTest(raw=raw):
++                # Use RawSQL to avoid whitespace from Django's serialization.
++                obj = NullableJSONModel.objects.create(
++                    value=RawSQL(self.raw_sql, [raw]),
++                )
++                self.assertSequenceEqual(
++                    NullableJSONModel.objects.filter(pk=obj.pk, value__in=[value]),
++                    [obj],
++                )
++
+     def test_key_in(self):
+         tests = [
+             ("value__c__in", [14], self.objs[3:5]),

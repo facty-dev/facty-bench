@@ -1,0 +1,79 @@
+diff --git a/docs/ref/models/fields.txt b/docs/ref/models/fields.txt
+index 2565c94ff9c3..4a47b752bf36 100644
+--- a/docs/ref/models/fields.txt
++++ b/docs/ref/models/fields.txt
+@@ -552,9 +552,9 @@ or globally in the :setting:`DEFAULT_AUTO_FIELD` setting. For more, see
+ :class:`CompositePrimaryKey` instead of setting this flag to ``True`` for all
+ fields to maintain this invariant.
+ 
+-The primary key field is read-only. If you change the value of the primary
+-key on an existing object and then save it, a new object will be created
+-alongside the old one.
++Changing an object's primary key and saving it does not change the original
++object in the database. If another object already has the new primary key, that
++object is updated. Otherwise, a new object is created.
+ 
+ The primary key field is set to ``None`` when calling a model instance’s
+ :meth:`~django.db.models.Model.delete` method.
+diff --git a/docs/topics/db/models.txt b/docs/topics/db/models.txt
+index 70f9281adeaf..289ab0912fef 100644
+--- a/docs/topics/db/models.txt
++++ b/docs/topics/db/models.txt
+@@ -252,23 +252,32 @@ often-used ones:
+     unless you want to override the default primary-key behavior. For more,
+     see :ref:`automatic-primary-key-fields`.
+ 
+-    The primary key field is read-only. If you change the value of the primary
+-    key on an existing object and then save it, a new object will be created
+-    alongside the old one. For example::
++    Changing an object's primary key and saving it does not change the original
++    object in the database. If another object already has the new primary key,
++    that object is updated. Otherwise, a new object is created. For example::
+ 
+         from django.db import models
+ 
+ 
+         class Fruit(models.Model):
+             name = models.CharField(max_length=100, primary_key=True)
++            color = models.CharField(max_length=100)
+ 
+     .. code-block:: pycon
+ 
+-        >>> fruit = Fruit.objects.create(name="Apple")
++        >>> fruit = Fruit.objects.create(name="Apple", color="Green")
+         >>> fruit.name = "Pear"
+         >>> fruit.save()
+-        >>> Fruit.objects.values_list("name", flat=True)
+-        <QuerySet ['Apple', 'Pear']>
++        >>> Fruit.objects.order_by("name").values_list("name", "color")
++        <QuerySet [('Apple', 'Green'), ('Pear', 'Green')]>
++
++        >>> # Saving with an existing primary key updates that row.
++        >>> pear = Fruit.objects.get(name="Pear")
++        >>> pear.name = "Apple"
++        >>> pear.color = "Red"
++        >>> pear.save()
++        >>> Fruit.objects.order_by("name").values_list("name", "color")
++        <QuerySet [('Apple', 'Red'), ('Pear', 'Green')]>
+ 
+ :attr:`~Field.unique`
+     If ``True``, this field must be unique throughout the table.
+diff --git a/docs/topics/forms/modelforms.txt b/docs/topics/forms/modelforms.txt
+index c46412654c75..0ad4b871f476 100644
+--- a/docs/topics/forms/modelforms.txt
++++ b/docs/topics/forms/modelforms.txt
+@@ -438,9 +438,11 @@ Selecting the fields to use
+ 
+ It is strongly recommended that you explicitly set all fields that should be
+ edited in the form using the ``fields`` attribute. Failure to do so can easily
+-lead to security problems when a form unexpectedly allows a user to set certain
+-fields, especially when new fields are added to a model. Depending on how the
+-form is rendered, the problem may not even be visible on the web page.
++lead to security problems, such as unintentionally exposing newly added model
++fields or allowing users to change which object is updated when an editable
++:attr:`primary key field <django.db.models.Field.primary_key>` is included in
++the form. Depending on how the form is rendered, the problem may not even be
++visible on the web page.
+ 
+ The alternative approach would be to include all fields automatically, or
+ remove only some. This fundamental approach is known to be much less secure and

@@ -1,0 +1,95 @@
+diff --git a/django/forms/jinja2/django/forms/widgets/textarea.html b/django/forms/jinja2/django/forms/widgets/textarea.html
+index b86766c89496..d2cfccf87a9f 100644
+--- a/django/forms/jinja2/django/forms/widgets/textarea.html
++++ b/django/forms/jinja2/django/forms/widgets/textarea.html
+@@ -1,2 +1,2 @@
+-<textarea name="{{ widget.name }}"{% include "django/forms/widgets/attrs.html" %}>
++<textarea name="{{ widget.name }}"{% include "django/forms/widgets/attrs.html" %}{% if widget.is_hidden %} hidden{% endif %}>
+ {% if widget.value %}{{ widget.value }}{% endif %}</textarea>
+diff --git a/django/forms/templates/django/forms/widgets/textarea.html b/django/forms/templates/django/forms/widgets/textarea.html
+index b86766c89496..d2cfccf87a9f 100644
+--- a/django/forms/templates/django/forms/widgets/textarea.html
++++ b/django/forms/templates/django/forms/widgets/textarea.html
+@@ -1,2 +1,2 @@
+-<textarea name="{{ widget.name }}"{% include "django/forms/widgets/attrs.html" %}>
++<textarea name="{{ widget.name }}"{% include "django/forms/widgets/attrs.html" %}{% if widget.is_hidden %} hidden{% endif %}>
+ {% if widget.value %}{{ widget.value }}{% endif %}</textarea>
+diff --git a/django/forms/widgets.py b/django/forms/widgets.py
+index a52ad18b09c8..a4aae937d4d5 100644
+--- a/django/forms/widgets.py
++++ b/django/forms/widgets.py
+@@ -646,6 +646,7 @@ def value_omitted_from_data(self, data, files, name):
+ 
+ class Textarea(Widget):
+     template_name = "django/forms/widgets/textarea.html"
++    input_type = "textarea"
+ 
+     def __init__(self, attrs=None):
+         # Use slightly better defaults than HTML's 20x2 box
+diff --git a/docs/ref/forms/widgets.txt b/docs/ref/forms/widgets.txt
+index fe3634f5fa94..99168dd794da 100644
+--- a/docs/ref/forms/widgets.txt
++++ b/docs/ref/forms/widgets.txt
+@@ -700,10 +700,15 @@ These widgets make use of the HTML elements ``input`` and ``textarea``.
+ 
+ .. class:: Textarea
+ 
++    * ``input_type``: ``'textarea'``
+     * ``template_name``: :sourcefile:`'django/forms/widgets/textarea.html'
+       <django/forms/templates/django/forms/widgets/textarea.html>`
+     * Renders as: ``<textarea>...</textarea>``
+ 
++.. versionchanged:: 6.2
++
++    The ``input_type`` attribute was added.
++
+ .. _selector-widgets:
+ 
+ Selector and checkbox widgets
+diff --git a/docs/releases/6.2.txt b/docs/releases/6.2.txt
+index a267d8650f19..fc7475a5f3c8 100644
+--- a/docs/releases/6.2.txt
++++ b/docs/releases/6.2.txt
+@@ -245,7 +245,9 @@ File Uploads
+ Forms
+ ~~~~~
+ 
+-* ...
++* An ``input_type`` of ``"textarea"`` was added to the
++  :class:`~django.forms.Textarea` widget. Like other widgets, when set to
++  ``"hidden"`` it now renders the ``hidden`` HTML attribute.
+ 
+ Generic Views
+ ~~~~~~~~~~~~~
+diff --git a/tests/forms_tests/widget_tests/test_textarea.py b/tests/forms_tests/widget_tests/test_textarea.py
+index 9994e15fb71d..5acf7d8d9eb0 100644
+--- a/tests/forms_tests/widget_tests/test_textarea.py
++++ b/tests/forms_tests/widget_tests/test_textarea.py
+@@ -7,6 +7,9 @@
+ class TextareaTest(WidgetTest):
+     widget = Textarea()
+ 
++    def test_input_type(self):
++        self.assertEqual(self.widget.input_type, "textarea")
++
+     def test_render(self):
+         self.check_html(
+             self.widget,
+@@ -63,6 +66,17 @@ def test_mark_safe(self):
+             ),
+         )
+ 
++    def test_render_hidden(self):
++        class HiddenTextarea(Textarea):
++            input_type = "hidden"
++
++        self.check_html(
++            HiddenTextarea(),
++            "msg",
++            "value",
++            html='<textarea rows="10" cols="40" name="msg" hidden>value</textarea>',
++        )
++
+     def test_fieldset(self):
+         class TestForm(Form):
+             template_name = "forms_tests/use_fieldset.html"

@@ -1,0 +1,192 @@
+diff --git a/django/template/defaulttags.py b/django/template/defaulttags.py
+index 4f43b0242f0d..56f0e592dd3a 100644
+--- a/django/template/defaulttags.py
++++ b/django/template/defaulttags.py
+@@ -395,19 +395,21 @@ def render(self, context):
+ 
+ 
+ class NowNode(Node):
+-    def __init__(self, format_string, asvar=None):
+-        self.format_string = format_string
++    def __init__(self, format_expr, asvar=None):
++        self.format_expr = format_expr
+         self.asvar = asvar
+ 
+     def render(self, context):
+         tzinfo = timezone.get_current_timezone() if settings.USE_TZ else None
+-        formatted = date(datetime.now(tz=tzinfo), self.format_string)
++        format_string = self.format_expr.resolve(context)
++        formatted = date(datetime.now(tz=tzinfo), format_string)
+ 
+         if self.asvar:
+             context[self.asvar] = formatted
+             return ""
+-        else:
+-            return formatted
++        if context.autoescape and (self.format_expr.is_var or self.format_expr.filters):
++            return conditional_escape(formatted)
++        return formatted
+ 
+ 
+ class PartialDefNode(Node):
+@@ -1181,7 +1183,7 @@ def lorem(parser, token):
+ @register.tag
+ def now(parser, token):
+     """
+-    Display the date, formatted according to the given string.
++    Display the date, formatted according to the given string or variable.
+ 
+     Use the same format as PHP's ``date()`` function; see https://php.net/date
+     for all the possible values.
+@@ -1189,6 +1191,10 @@ def now(parser, token):
+     Sample usage::
+ 
+         It is {% now "jS F Y H:i" %}
++
++    You can also pass a template variable as the format string:
++
++        It is {% now my_date_format %}
+     """
+     bits = token.split_contents()
+     asvar = None
+@@ -1197,8 +1203,8 @@ def now(parser, token):
+         bits = bits[:-2]
+     if len(bits) != 2:
+         raise TemplateSyntaxError("'now' statement takes one argument")
+-    format_string = bits[1][1:-1]
+-    return NowNode(format_string, asvar)
++    format_expr = parser.compile_filter(bits[1])
++    return NowNode(format_expr, asvar)
+ 
+ 
+ @register.tag(name="partialdef")
+diff --git a/docs/ref/templates/builtins.txt b/docs/ref/templates/builtins.txt
+index 703ea814d300..c601617aaabc 100644
+--- a/docs/ref/templates/builtins.txt
++++ b/docs/ref/templates/builtins.txt
+@@ -941,9 +941,9 @@ Examples:
+ ``now``
+ -------
+ 
+-Displays the current date and/or time, using a format according to the given
+-string. Such string can contain format specifiers characters as described
+-in the :tfilter:`date` filter section.
++Displays the current date and/or time, using a format according to a given
++string or template variable. Format specifiers are described in the
++:tfilter:`date` filter section.
+ 
+ Example:
+ 
+@@ -962,17 +962,26 @@ respectively:
+ 
+ This would display as "It is the 4th of September".
+ 
+-.. note::
++You can use :setting:`DATE_FORMAT`, :setting:`DATETIME_FORMAT`,
++:setting:`SHORT_DATE_FORMAT` or :setting:`SHORT_DATETIME_FORMAT` by passing
++these setting names as a quoted string:
+ 
+-    The format passed can also be one of the predefined ones
+-    :setting:`DATE_FORMAT`, :setting:`DATETIME_FORMAT`,
+-    :setting:`SHORT_DATE_FORMAT` or :setting:`SHORT_DATETIME_FORMAT`.
+-    The predefined formats may vary depending on the current locale and
+-    if :doc:`/topics/i18n/formatting` is enabled, e.g.:
++.. code-block:: html+django
+ 
+-    .. code-block:: html+django
++    It is {% now "SHORT_DATETIME_FORMAT" %}
++
++The predefined formats may vary depending on the current locale and whether
++:doc:`/topics/i18n/formatting` is enabled.
++
++You can also pass a template variable as the format string:
++
++.. code-block:: html+django
++
++    It is {% now my_date_format %}
++
++.. versionchanged:: 6.2
+ 
+-        It is {% now "SHORT_DATETIME_FORMAT" %}
++    Support for resolving template variables was added.
+ 
+ You can also use the syntax ``{% now "Y" as current_year %}`` to store the
+ output (as a string) inside a variable. This is useful if you want to use
+diff --git a/docs/releases/6.2.txt b/docs/releases/6.2.txt
+index 5d57f7838b4d..a19c64bc7e69 100644
+--- a/docs/releases/6.2.txt
++++ b/docs/releases/6.2.txt
+@@ -239,7 +239,8 @@ Tasks
+ Templates
+ ~~~~~~~~~
+ 
+-* ...
++* The :ttag:`now` template tag now supports passing a template variable as the
++  format string.
+ 
+ Tests
+ ~~~~~
+diff --git a/tests/template_tests/syntax_tests/test_now.py b/tests/template_tests/syntax_tests/test_now.py
+index a0a05ed0a74c..b139fbfd95dc 100644
+--- a/tests/template_tests/syntax_tests/test_now.py
++++ b/tests/template_tests/syntax_tests/test_now.py
+@@ -96,3 +96,59 @@ def test_now_args(self):
+             TemplateSyntaxError, "'now' statement takes one argument"
+         ):
+             self.engine.render_to_string("no_args")
++
++    @setup({"now_var": "{% now my_format %}"})
++    def test_now_variable(self):
++        output = self.engine.render_to_string("now_var", {"my_format": "j n Y"})
++        self.assertEqual(
++            output,
++            "%d %d %d"
++            % (
++                datetime.now().day,
++                datetime.now().month,
++                datetime.now().year,
++            ),
++        )
++
++    @setup({"now_var_as": "{% now my_format as N %}-{{ N }}-"})
++    def test_now_variable_as(self):
++        output = self.engine.render_to_string("now_var_as", {"my_format": "j n Y"})
++        self.assertEqual(
++            output,
++            "-%d %d %d-"
++            % (
++                datetime.now().day,
++                datetime.now().month,
++                datetime.now().year,
++            ),
++        )
++
++    @setup(
++        {
++            "literal": (
++                r'{% now "\<\i\m\g ' r'\s\r\c=\x\o\n\e\r\r\o\r=\a\l\e\r\t\(1\)\>" %}'
++            ),
++            "variable": "{% now my_format %}",
++            "filtered": '{% now ""|add:my_format %}',
++            "variable_as": "{% now my_format as N %}{{ N }}",
++            "autoescape_off": (
++                "{% autoescape off %}{% now my_format %}{% endautoescape %}"
++            ),
++        }
++    )
++    def test_now_format_escaping(self):
++        evil_format = r"\<\i\m\g \s\r\c=\x\o\n\e\r\r\o\r=\a\l\e\r\t\(1\)\>"
++        raw = "<img src=xonerror=alert(1)>"
++        escaped = "&lt;img src=xonerror=alert(1)&gt;"
++        for template, expected in (
++            ("literal", raw),
++            ("variable", escaped),
++            ("filtered", escaped),
++            ("variable_as", escaped),
++            ("autoescape_off", raw),
++        ):
++            with self.subTest(template=template):
++                self.assertEqual(
++                    self.engine.render_to_string(template, {"my_format": evil_format}),
++                    expected,
++                )

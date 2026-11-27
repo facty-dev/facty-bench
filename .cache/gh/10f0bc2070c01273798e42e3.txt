@@ -1,0 +1,12 @@
+diff --git a/django/db/models/fields/related_lookups.py b/django/db/models/fields/related_lookups.py
+index 639c29d7ba4c..47a411125da7 100644
+--- a/django/db/models/fields/related_lookups.py
++++ b/django/db/models/fields/related_lookups.py
+@@ -66,6 +66,7 @@ def get_prep_lookup(self):
+                         -1
+                     ]
+                     self.rhs = [target_field.get_prep_value(v) for v in self.rhs]
++                    self.prepare_rhs = False
+             elif not getattr(self.rhs, "has_select_fields", True) and not getattr(
+                 self.lhs.field.target_field, "primary_key", False
+             ):

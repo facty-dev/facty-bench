@@ -1,0 +1,157 @@
+diff --git a/AUTHORS b/AUTHORS
+index 26b8d73c5517..a87848153b54 100644
+--- a/AUTHORS
++++ b/AUTHORS
+@@ -69,6 +69,7 @@ answer newbie questions, and generally made Django that much better:
+     Alexey Boriskin <alex@boriskin.me>
+     Alexey Tsivunin <most-208@yandex.ru>
+     Ali Vakilzade <ali@vakilzade.com>
++    Alisson Silveira
+     Aljaž Košir <aljazkosir5@gmail.com>
+     Aljosa Mohorovic <aljosa.mohorovic@gmail.com>
+     Alokik Vijay <alokik.roe@gmail.com>
+diff --git a/django/core/management/commands/loaddata.py b/django/core/management/commands/loaddata.py
+index 8c76e526338f..6e069934fb13 100644
+--- a/django/core/management/commands/loaddata.py
++++ b/django/core/management/commands/loaddata.py
+@@ -6,6 +6,7 @@
+ import warnings
+ import zipfile
+ from itertools import product
++from pathlib import PurePath
+ 
+ from django.apps import apps
+ from django.conf import settings
+@@ -394,7 +395,10 @@ def parse_name(self, fixture_name):
+                 )
+             return READ_STDIN, self.format, "stdin"
+ 
+-        parts = fixture_name.rsplit(".", 2)
++        fixture_path = PurePath(fixture_name)
++        suffixes = fixture_path.suffixes
++        name = str(fixture_path).removesuffix("".join(suffixes))
++        parts = [name, *(suffix.removeprefix(".") for suffix in suffixes)]
+ 
+         if len(parts) > 1 and parts[-1] in self.compression_formats:
+             cmp_fmt = parts[-1]
+diff --git a/tests/fixtures/fixtures/.fixture.json b/tests/fixtures/fixtures/.fixture.json
+new file mode 100644
+index 000000000000..86d9c3bad6ae
+--- /dev/null
++++ b/tests/fixtures/fixtures/.fixture.json
+@@ -0,0 +1,18 @@
++[
++    {
++        "pk": "1",
++        "model": "fixtures.article",
++        "fields": {
++            "headline": "Copyright is fine the way it is",
++            "pub_date": "2006-06-16 14:00:00"
++        }
++    },
++    {
++        "pk": "2",
++        "model": "fixtures.article",
++        "fields": {
++            "headline": "Django conquers world!",
++            "pub_date": "2006-06-16 15:00:00"
++        }
++    }
++]
+diff --git a/tests/fixtures/fixtures/dotted.folder/fixture.json b/tests/fixtures/fixtures/dotted.folder/fixture.json
+new file mode 100644
+index 000000000000..a9aa9b27d0cc
+--- /dev/null
++++ b/tests/fixtures/fixtures/dotted.folder/fixture.json
+@@ -0,0 +1,10 @@
++[
++    {
++        "pk": "1",
++        "model": "fixtures.article",
++        "fields": {
++            "headline": "Fixture is loaded correctly when the path contains a dot",
++            "pub_date": "2006-06-16 12:00:00"
++        }
++    }
++]
+diff --git a/tests/fixtures/fixtures/dotted.folder/fixture2.json.zip b/tests/fixtures/fixtures/dotted.folder/fixture2.json.zip
+new file mode 100644
+index 000000000000..270cccb3ff71
+Binary files /dev/null and b/tests/fixtures/fixtures/dotted.folder/fixture2.json.zip differ
+diff --git a/tests/fixtures/tests.py b/tests/fixtures/tests.py
+index dd03343027f3..f01f02a15e22 100644
+--- a/tests/fixtures/tests.py
++++ b/tests/fixtures/tests.py
+@@ -1166,6 +1166,48 @@ def test_loading_stdin(self):
+                 ],
+             )
+ 
++    def test_loading_dotted_path(self):
++        for path in ["dotted.folder/fixture", "dotted.folder/fixture.json"]:
++            with self.subTest(path=path):
++                Article.objects.all().delete()
++                management.call_command(
++                    "loaddata",
++                    path,
++                    verbosity=0,
++                )
++                self.assertSequenceEqual(
++                    Article.objects.values_list("headline", flat=True),
++                    ["Fixture is loaded correctly when the path contains a dot"],
++                )
++
++    def test_loading_dotted_path_compressed(self):
++        for path in ["dotted.folder/fixture2", "dotted.folder/fixture2.json.zip"]:
++            with self.subTest(path=path):
++                Article.objects.all().delete()
++                management.call_command(
++                    "loaddata",
++                    path,
++                    verbosity=0,
++                )
++                self.assertSequenceEqual(
++                    Article.objects.values_list("headline", flat=True),
++                    ["Django pets kitten"],
++                )
++
++    def test_loading_dotted_path_with_parent_directory(self):
++        management.call_command("loaddata", "dotted.folder/../fixture1", verbosity=0)
++        self.assertSequenceEqual(
++            Site.objects.values_list("domain", flat=True),
++            ["example.com"],
++        )
++
++    def test_loading_fixture_with_leading_dot(self):
++        management.call_command("loaddata", ".fixture.json", verbosity=0)
++        self.assertSequenceEqual(
++            Article.objects.values_list("headline", flat=True),
++            ["Django conquers world!", "Copyright is fine the way it is"],
++        )
++
+ 
+ class NonexistentFixtureTests(TestCase):
+     """
+@@ -1199,6 +1241,23 @@ def test_nonexistent_fixture_no_constraint_checking(
+         disable_constraint_checking.assert_not_called()
+         enable_constraint_checking.assert_not_called()
+ 
++    def test_command_error_dotted_path(self):
++        fixture_path = os.path.join("books", "fixtures.v1", "fixture")
++        expected_error_message = (
++            f"Problem installing fixture '{fixture_path}': "
++            "csv is not a known serialization format."
++        )
++        for verbosity in [1, 2]:
++            with self.subTest(verbosity=verbosity):
++                stdout_output = StringIO()
++                with self.assertRaisesMessage(CommandError, expected_error_message):
++                    management.call_command(
++                        "loaddata",
++                        "books/fixtures.v1/fixture.csv",
++                        stdout=stdout_output,
++                        verbosity=verbosity,
++                    )
++
+ 
+ class FixtureTransactionTests(DumpDataAssertMixin, TransactionTestCase):
+     available_apps = [

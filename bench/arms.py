@@ -444,6 +444,17 @@ def run_e1_v14(case_dir: Path) -> Result:
                   out["tokens"], int((time.time() - t0) * 1000), 1)
 
 
+def run_e1_v15(case_dir: Path) -> Result:
+    """E1v15: SLIM — one claim, half the diff window. 50% cheaper sensing."""
+    from . import v15_pack, research
+    onto = research.research("jquery/jquery")
+    t0 = time.time()
+    out = v15_pack.decide(case_dir, onto)
+    return Result(case_dir.name, "E1v15_slim", out["verdict"],
+                  out["reasons"], " | ".join(out["trace"])[:900],
+                  out["tokens"], int((time.time() - t0) * 1000), 1)
+
+
 ARMS = {
     "naive": run_naive,
     "A_one_shot": run_one_shot,
@@ -466,4 +477,5 @@ ARMS = {
     "E1v12_ontology": run_e1_v12,
     "E1v13_onto_prompt": run_e1_v13,
     "E1v14_all_axes": run_e1_v14,
+    "E1v15_slim": run_e1_v15,
 }

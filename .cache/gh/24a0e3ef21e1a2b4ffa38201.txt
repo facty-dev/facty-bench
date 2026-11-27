@@ -1,0 +1,27 @@
+diff --git a/django/contrib/contenttypes/models.py b/django/contrib/contenttypes/models.py
+index f634976a9301..ace2d2fb30ff 100644
+--- a/django/contrib/contenttypes/models.py
++++ b/django/contrib/contenttypes/models.py
+@@ -163,7 +163,7 @@ def app_labeled_name(self):
+         )
+ 
+     def model_class(self):
+-        """Return the model class for this type of content."""
++        """Return the (optional) model class for this type of content."""
+         try:
+             return apps.get_model(self.app_label, self.model)
+         except LookupError:
+diff --git a/docs/ref/contrib/contenttypes.txt b/docs/ref/contrib/contenttypes.txt
+index 961e4548325a..ca4503a8d17d 100644
+--- a/docs/ref/contrib/contenttypes.txt
++++ b/docs/ref/contrib/contenttypes.txt
+@@ -117,7 +117,8 @@ model it represents, or to retrieve objects from that model:
+ .. method:: ContentType.model_class()
+ 
+     Returns the model class represented by this
+-    :class:`~django.contrib.contenttypes.models.ContentType` instance.
++    :class:`~django.contrib.contenttypes.models.ContentType` instance, or
++    ``None`` in case of a stale content type for a deleted model.
+ 
+ For example, we could look up the
+ :class:`~django.contrib.contenttypes.models.ContentType` for the

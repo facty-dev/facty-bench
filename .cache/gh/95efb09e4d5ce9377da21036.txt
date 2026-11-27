@@ -1,0 +1,75 @@
+diff --git a/.github/workflows/coverage_tests.yml b/.github/workflows/coverage_tests.yml
+index cef39fd7a068..ef551df062f2 100644
+--- a/.github/workflows/coverage_tests.yml
++++ b/.github/workflows/coverage_tests.yml
+@@ -33,6 +33,10 @@ jobs:
+           --health-interval 10s
+           --health-timeout 5s
+           --health-retries 5
++      memcached:
++        image: memcached:1.6-alpine
++        ports:
++          - 11211:11211
+     steps:
+       - name: Checkout
+         uses: actions/checkout@v7
+diff --git a/.github/workflows/data/test_postgres.py.tpl b/.github/workflows/data/test_postgres.py.tpl
+index 15dfa0d62ee3..0fa40a390b5f 100644
+--- a/.github/workflows/data/test_postgres.py.tpl
++++ b/.github/workflows/data/test_postgres.py.tpl
+@@ -22,3 +22,17 @@ DATABASES = {
+         "PORT": 5432,
+     },
+ }
++
++CACHES = {
++    "default": {
++        "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
++    },
++    "pylibmc": {
++        "BACKEND": "django.core.cache.backends.memcached.PyLibMCCache",
++        "LOCATION": "127.0.0.1:11211",
++    },
++    "pymemcache": {
++        "BACKEND": "django.core.cache.backends.memcached.PyMemcacheCache",
++        "LOCATION": "127.0.0.1:11211",
++    },
++}
+diff --git a/.github/workflows/schedule_tests.yml b/.github/workflows/schedule_tests.yml
+index 313988a18a3c..83dfd1ba39f5 100644
+--- a/.github/workflows/schedule_tests.yml
++++ b/.github/workflows/schedule_tests.yml
+@@ -205,6 +205,10 @@ jobs:
+           --health-interval 10s
+           --health-timeout 5s
+           --health-retries 5
++      memcached:
++        image: memcached:1.6-alpine
++        ports:
++          - 11211:11211
+     steps:
+       - name: Checkout
+         uses: actions/checkout@v7
+diff --git a/tests/cache/tests.py b/tests/cache/tests.py
+index d9a716ccf802..8a924b885919 100644
+--- a/tests/cache/tests.py
++++ b/tests/cache/tests.py
+@@ -53,6 +53,7 @@
+     override_settings,
+ )
+ from django.test.signals import setting_changed
++from django.test.testcases import SerializeMixin
+ from django.test.utils import CaptureQueriesContext
+ from django.utils import timezone, translation
+ from django.utils.cache import (
+@@ -1660,7 +1661,9 @@ def test_lru_incr(self):
+ redis_excluded_caches = {"cull", "zero_cull"}
+ 
+ 
+-class BaseMemcachedTests(BaseCacheTests):
++class BaseMemcachedTests(SerializeMixin, BaseCacheTests):
++    lockfile = __file__
++
+     # By default it's assumed that the client doesn't clean up connections
+     # properly, in which case the backend must do so after each request.
+     should_disconnect_on_close = True

@@ -1,0 +1,28 @@
+diff --git a/django/db/transaction.py b/django/db/transaction.py
+index 4b5c75d4e157..f0a8a70b5802 100644
+--- a/django/db/transaction.py
++++ b/django/db/transaction.py
+@@ -1,7 +1,7 @@
+ import warnings
+-from asyncio import iscoroutinefunction
+ from contextlib import ContextDecorator, contextmanager
+ from functools import wraps
++from inspect import iscoroutinefunction
+ 
+ from django.db import (
+     DEFAULT_DB_ALIAS,
+diff --git a/tests/i18n/utils.py b/tests/i18n/utils.py
+index 625f4a884170..ab49cc310327 100644
+--- a/tests/i18n/utils.py
++++ b/tests/i18n/utils.py
+@@ -56,9 +56,6 @@ def setUp(self):
+         os.chdir(self.test_dir)
+ 
+     def _rmrf(self, dname):
+-        if (
+-            os.path.commonprefix([self.test_dir, os.path.abspath(dname)])
+-            != self.test_dir
+-        ):
++        if os.path.commonpath([self.test_dir, os.path.abspath(dname)]) != self.test_dir:
+             return
+         shutil.rmtree(dname)

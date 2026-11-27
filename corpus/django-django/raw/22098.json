@@ -1,0 +1,7 @@
+{
+ "number": 22098,
+ "title": "Refs #37065 -- Added missing await in method_decorator example.",
+ "body": "ticket-37065",
+ "diff": "diff --git a/docs/topics/async.txt b/docs/topics/async.txt\nindex d14482274db7..f0d61772bfee 100644\n--- a/docs/topics/async.txt\n+++ b/docs/topics/async.txt\n@@ -126,7 +126,7 @@ asynchronous handlers, you will need to override ``dispatch`` to make it\n     class MyClass(View):\n         @method_decorator(never_cache)\n         async def dispatch(self, *args, **kwargs):\n-            return super().dispatch(*args, **kwargs)\n+            return await super().dispatch(*args, **kwargs)\n \n         async def get(self, request): ...\n \n",
+ "repo": "django/django"
+}

@@ -1,0 +1,102 @@
+diff --git a/django/contrib/admin/static/admin/css/base.css b/django/contrib/admin/static/admin/css/base.css
+index 8a526f5c73f0..0476eb9ed613 100644
+--- a/django/contrib/admin/static/admin/css/base.css
++++ b/django/contrib/admin/static/admin/css/base.css
+@@ -1383,3 +1383,9 @@ a.deletelink:hover {
+ .actions .button:hover {
+     border-color: var(--body-quiet-color);
+ }
++
++/* DOCS */
++
++.module table.xfull {
++    width: 100%;
++}
+diff --git a/django/contrib/admin/static/admin/css/responsive.css b/django/contrib/admin/static/admin/css/responsive.css
+index d97601e648d7..b3bdf38dc59f 100644
+--- a/django/contrib/admin/static/admin/css/responsive.css
++++ b/django/contrib/admin/static/admin/css/responsive.css
+@@ -370,10 +370,6 @@ button {
+ 
+     /* Docs */
+ 
+-    .module table.xfull {
+-        width: 100%;
+-    }
+-
+     pre.literal-block {
+         overflow: auto;
+     }
+diff --git a/tests/admin_docs/test_views.py b/tests/admin_docs/test_views.py
+index 97371ccffbb3..a206998b02b1 100644
+--- a/tests/admin_docs/test_views.py
++++ b/tests/admin_docs/test_views.py
+@@ -1,6 +1,8 @@
+ import sys
+ import unittest
+ 
++from playwright_tests import screenshot_cases
++
+ from django.conf import settings
+ from django.contrib import admin
+ from django.contrib.admindocs import utils, views
+@@ -16,7 +18,7 @@
+ from django.utils.functional import SimpleLazyObject
+ 
+ from .models import Company, Person
+-from .tests import AdminDocsTestCase, TestDataMixin
++from .tests import AdminDocsPlaywrightTestCase, AdminDocsTestCase, TestDataMixin
+ 
+ 
+ @unittest.skipUnless(utils.docutils_is_available, "no docutils installed.")
+@@ -603,6 +605,23 @@ def test_model_index_breadcrumbs(self):
+         )
+ 
+ 
++@unittest.skipUnless(utils.docutils_is_available, "no docutils installed.")
++class TestModelIndexViewPlaywrightTest(AdminDocsPlaywrightTestCase):
++    @screenshot_cases(["desktop_size"])
++    def test_model_index_table_full_width(self):
++        self.admin_login(username="super", password="secret")
++        self.page.goto(self.live_server_url + reverse("django-admindocs-models-index"))
++        self.take_screenshot("model_index_table_full_width")
++
++        module = self.page.locator("#content-main .module").first
++        table = module.locator("table.xfull")
++        module_box = module.bounding_box()
++        table_box = table.bounding_box()
++        self.assertIsNotNone(module_box)
++        self.assertIsNotNone(table_box)
++        self.assertAlmostEqual(table_box["width"], module_box["width"], delta=1)
++
++
+ class CustomField(models.Field):
+     description = "A custom field type"
+ 
+diff --git a/tests/admin_docs/tests.py b/tests/admin_docs/tests.py
+index 3ab2970b900e..eb8fbf1c8b5c 100644
+--- a/tests/admin_docs/tests.py
++++ b/tests/admin_docs/tests.py
+@@ -1,3 +1,5 @@
++from playwright_tests import AdminPlaywrightTestCase
++
+ from django.contrib.auth.models import User
+ from django.test import SimpleTestCase, TestCase, modify_settings, override_settings
+ 
+@@ -20,3 +22,16 @@ class AdminDocsSimpleTestCase(SimpleTestCase):
+ @modify_settings(INSTALLED_APPS={"append": "django.contrib.admindocs"})
+ class AdminDocsTestCase(TestCase):
+     pass
++
++
++@override_settings(ROOT_URLCONF="admin_docs.urls")
++@modify_settings(INSTALLED_APPS={"append": "django.contrib.admindocs"})
++class AdminDocsPlaywrightTestCase(AdminPlaywrightTestCase):
++    available_apps = ["admin_docs", "django.contrib.admindocs"] + (
++        AdminPlaywrightTestCase.available_apps
++    )
++
++    def setUp(self):
++        User.objects.create_superuser(
++            username="super", password="secret", email="super@example.com"
++        )

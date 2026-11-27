@@ -1,0 +1,35 @@
+diff --git a/AUTHORS b/AUTHORS
+index 825afb93b07d..e383e21f5a45 100644
+--- a/AUTHORS
++++ b/AUTHORS
+@@ -417,6 +417,7 @@ answer newbie questions, and generally made Django that much better:
+     Gisle Aas <gisle@aas.no>
+     Glenn Maynard <glenn@zewt.org>
+     glin@seznam.cz
++    Goodluck Igbokwe <igbokwegoodluck8@gmail.com>
+     GomoX <gomo@datafull.com>
+     Gonzalo Saavedra <gonzalosaavedra@gmail.com>
+     Gopal Narayanan <gopastro@gmail.com>
+diff --git a/docs/ref/models/fields.txt b/docs/ref/models/fields.txt
+index 4a47b752bf36..ca6f44f75b7e 100644
+--- a/docs/ref/models/fields.txt
++++ b/docs/ref/models/fields.txt
+@@ -1402,14 +1402,11 @@ values are stored as null.
+ 
+ .. class:: ImageField(upload_to=None, height_field=None, width_field=None, max_length=100, **options)
+ 
+-Inherits all attributes and methods from :class:`FileField`, but also
+-validates that the uploaded object is a valid image.
++Inherits all attributes and methods from :class:`FileField`, and also provides
++``height`` and ``width`` attributes. No additional image-specific validation is
++performed at the model field level.
+ 
+-In addition to the special attributes that are available for
+-:class:`FileField`, an :class:`ImageField` also has ``height`` and ``width``
+-attributes.
+-
+-To facilitate querying on those attributes, :class:`ImageField` has the
++To facilitate querying on ``height`` and ``width``, :class:`ImageField` has the
+ following optional arguments:
+ 
+ .. attribute:: ImageField.height_field

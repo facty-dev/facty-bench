@@ -1,0 +1,7 @@
+{
+ "number": 21985,
+ "title": "Restored timeout in GeoDjango CI workflow.",
+ "body": "Unintentionally removed in f2f522893f2732a6ed7b6f00382f5f0697085e57.",
+ "diff": "diff --git a/.github/workflows/postgis.yml b/.github/workflows/postgis.yml\nindex 3ef5c05bddee..0d6b829af64b 100644\n--- a/.github/workflows/postgis.yml\n+++ b/.github/workflows/postgis.yml\n@@ -38,6 +38,7 @@ jobs:\n             pg_major: \"18\"\n             python: \"3.14t\"\n     name: PostgreSQL ${{ matrix.pg_major }}, Python ${{ matrix.python }}\n+    timeout-minutes: 60\n     steps:\n       - name: Checkout\n         uses: actions/checkout@v7\n",
+ "repo": "django/django"
+}

@@ -1,0 +1,268 @@
+diff --git a/django/core/cache/backends/filebased.py b/django/core/cache/backends/filebased.py
+index a07563acd8ab..59c1d02a89ed 100644
+--- a/django/core/cache/backends/filebased.py
++++ b/django/core/cache/backends/filebased.py
+@@ -118,9 +118,7 @@ def _cull(self):
+             self._delete(fname)
+ 
+     def _createdir(self):
+-        # Workaround because os.makedirs() doesn't apply the "mode" argument
+-        # to intermediate-level directories.
+-        # https://github.com/python/cpython/issues/86533
++        # Apply the mode to intermediate-level directories too.
+         safe_makedirs(self._dir, mode=0o700, exist_ok=True)
+ 
+     def _key_to_file(self, key, version=None):
+diff --git a/django/core/files/storage/filesystem.py b/django/core/files/storage/filesystem.py
+index 867f2e477c10..8a88cc1f511d 100644
+--- a/django/core/files/storage/filesystem.py
++++ b/django/core/files/storage/filesystem.py
+@@ -72,9 +72,7 @@ def _save(self, name, content):
+         directory = os.path.dirname(full_path)
+         try:
+             if self.directory_permissions_mode is not None:
+-                # Workaround because os.makedirs() doesn't apply the "mode"
+-                # argument to intermediate-level directories.
+-                # https://github.com/python/cpython/issues/86533
++                # Apply the mode to intermediate-level directories too.
+                 safe_makedirs(directory, self.directory_permissions_mode, exist_ok=True)
+             else:
+                 os.makedirs(directory, exist_ok=True)
+diff --git a/django/utils/_os.py b/django/utils/_os.py
+index f2969c5e0067..60787b620699 100644
+--- a/django/utils/_os.py
++++ b/django/utils/_os.py
+@@ -4,12 +4,12 @@
+ from pathlib import Path
+ 
+ from django.core.exceptions import SuspiciousFileOperation
++from django.utils.version import PY315
+ 
+ 
++# PY315: Remove this vendored copy when Python 3.14 support ends.
+ # Copied verbatim (minus `os.path` fixes) from:
+ # https://github.com/python/cpython/pull/23901.
+-# Python versions >= PY315 may include this fix, so periodic checks are needed
+-# to remove this vendored copy of `makedirs` once solved upstream.
+ def makedirs(name, mode=0o777, exist_ok=False, *, parent_mode=None):
+     """makedirs(name [, mode=0o777][, exist_ok=False][, parent_mode=None])
+ 
+@@ -44,12 +44,6 @@ def makedirs(name, mode=0o777, exist_ok=False, *, parent_mode=None):
+             return
+     try:
+         os.mkdir(name, mode)
+-        # PY315: The call to `chmod()` is not in the CPython proposed code.
+-        # Apply `chmod()` after `mkdir()` to enforce the exact requested
+-        # permissions, since the kernel masks the mode argument with the
+-        # process umask. This guarantees consistent directory permissions
+-        # without mutating global umask state.
+-        os.chmod(name, mode)
+     except OSError:
+         # Cannot rely on checking for EEXIST, since the operating system
+         # could give priority to other errors like EACCES or EROFS
+@@ -58,8 +52,14 @@ def makedirs(name, mode=0o777, exist_ok=False, *, parent_mode=None):
+ 
+ 
+ def safe_makedirs(name, mode=0o777, exist_ok=False):
+-    """Create directories recursively with explicit `mode` on each level."""
+-    makedirs(name=name, mode=mode, exist_ok=exist_ok, parent_mode=mode)
++    """Create directories recursively with `mode` on each newly created level.
++
++    As with `os.makedirs()` and `os.mkdir()`, `mode` is combined with the
++    process's umask value.
++    """
++    # PY315: Use `os.makedirs()` unconditionally.
++    _makedirs = os.makedirs if PY315 else makedirs
++    _makedirs(name=name, mode=mode, exist_ok=exist_ok, parent_mode=mode)
+ 
+ 
+ def safe_join(base, *paths):
+diff --git a/docs/ref/files/storage.txt b/docs/ref/files/storage.txt
+index 6ed510889e53..cab17a98fb15 100644
+--- a/docs/ref/files/storage.txt
++++ b/docs/ref/files/storage.txt
+@@ -76,7 +76,13 @@ The ``FileSystemStorage`` class
+     .. attribute:: directory_permissions_mode
+ 
+         The file system permissions that the directory will receive when it is
+-        saved. Defaults to :setting:`FILE_UPLOAD_DIRECTORY_PERMISSIONS`.
++        saved, combined with the process's umask value as with Python's
++        :func:`os.mkdir`. Defaults to
++        :setting:`FILE_UPLOAD_DIRECTORY_PERMISSIONS`.
++
++        .. versionchanged:: 6.2
++
++            The mode is now combined with the process's umask value.
+ 
+     .. attribute:: allow_overwrite
+ 
+diff --git a/docs/ref/settings.txt b/docs/ref/settings.txt
+index 29f5b7521cb6..b48aaf0406bb 100644
+--- a/docs/ref/settings.txt
++++ b/docs/ref/settings.txt
+@@ -1681,15 +1681,24 @@ See also :setting:`DATA_UPLOAD_MAX_MEMORY_SIZE`.
+ 
+ Default: ``None``
+ 
+-The numeric mode to apply to directories created in the process of uploading
+-files.
++The numeric mode (e.g. ``0o755``) to apply to directories created in the
++process of uploading files, including newly-created intermediate-level
++directories. As with Python's :func:`os.mkdir`, this mode is combined with the
++process's umask value.
++
++The mode of existing parent directories is not changed. Always prefix the mode
++with ``0o`` (see :setting:`FILE_UPLOAD_PERMISSIONS`).
++
++If ``None``, directories are created with the default :func:`os.mkdir` mode,
++``0o777``, which is also combined with the process's umask value.
+ 
+ This setting also determines the default permissions for collected static
+ directories when using the :djadmin:`collectstatic` management command. See
+ :djadmin:`collectstatic` for details on overriding it.
+ 
+-This value mirrors the functionality and caveats of the
+-:setting:`FILE_UPLOAD_PERMISSIONS` setting.
++.. versionchanged:: 6.2
++
++    The mode is now combined with the process's umask value.
+ 
+ .. setting:: FILE_UPLOAD_PERMISSIONS
+ 
+diff --git a/docs/releases/6.2.txt b/docs/releases/6.2.txt
+index 6a09d266ce04..cc23a8740f83 100644
+--- a/docs/releases/6.2.txt
++++ b/docs/releases/6.2.txt
+@@ -372,6 +372,17 @@ Miscellaneous
+   submodules in ambiguous cases where depending on prior import state, a
+   same-named attribute of the parent module might have been returned instead.
+ 
++* Directories created in the process of uploading files when
++  :setting:`FILE_UPLOAD_DIRECTORY_PERMISSIONS` (or
++  :attr:`~django.core.files.storage.FileSystemStorage.directory_permissions_mode`)
++  is set, and by the file-based cache backend, now have the requested
++  permissions mode combined with the process's umask value, matching the
++  semantics of Python's :func:`os.mkdir`. For example, a typical ``0o022``
++  umask leaves ``0o755`` unchanged but turns ``0o775`` into ``0o755``. Also,
++  the set-group-ID bit is no longer guaranteed to be set, even if specified in
++  the mode. To keep it on new subdirectories, set it on the parent directory.
++  :setting:`FILE_UPLOAD_PERMISSIONS` is unaffected.
++
+ * The minimum supported version of ``asgiref`` is increased from 3.9.1 to
+   3.12.1.
+ 
+diff --git a/tests/file_storage/tests.py b/tests/file_storage/tests.py
+index c9539c1cf985..6395d30c9da6 100644
+--- a/tests/file_storage/tests.py
++++ b/tests/file_storage/tests.py
+@@ -1133,8 +1133,9 @@ def test_file_upload_directory_permissions(self):
+         self.storage = FileSystemStorage(self.storage_dir)
+         name = self.storage.save("the_directory/subdir/the_file", ContentFile("data"))
+         file_path = Path(self.storage.path(name))
+-        self.assertEqual(file_path.parent.stat().st_mode & 0o777, 0o765)
+-        self.assertEqual(file_path.parent.parent.stat().st_mode & 0o777, 0o765)
++        expected_mode = 0o765 & ~self.umask
++        self.assertEqual(file_path.parent.stat().st_mode & 0o777, expected_mode)
++        self.assertEqual(file_path.parent.parent.stat().st_mode & 0o777, expected_mode)
+ 
+     @override_settings(FILE_UPLOAD_DIRECTORY_PERMISSIONS=None)
+     def test_file_upload_directory_default_permissions(self):
+diff --git a/tests/staticfiles_tests/test_storage.py b/tests/staticfiles_tests/test_storage.py
+index 4faba59a464d..5e0406839d51 100644
+--- a/tests/staticfiles_tests/test_storage.py
++++ b/tests/staticfiles_tests/test_storage.py
+@@ -913,7 +913,7 @@ def test_collect_static_files_permissions(self):
+         for directory in tests:
+             with self.subTest(directory=directory):
+                 dir_mode = directory.stat().st_mode & 0o777
+-                self.assertEqual(dir_mode, 0o765)
++                self.assertEqual(dir_mode, 0o765 & ~self.umask)
+ 
+     @override_settings(
+         FILE_UPLOAD_PERMISSIONS=None,
+diff --git a/tests/utils_tests/test_os_utils.py b/tests/utils_tests/test_os_utils.py
+index 290e418e64cd..b86c831e2b3f 100644
+--- a/tests/utils_tests/test_os_utils.py
++++ b/tests/utils_tests/test_os_utils.py
+@@ -14,17 +14,14 @@ def setUp(self):
+         tmp = tempfile.TemporaryDirectory()
+         self.base = tmp.name
+         self.addCleanup(tmp.cleanup)
++        # `umask()` returns the current mask, so it'll be restored on cleanup.
++        self.addCleanup(os.umask, os.umask(0o022))
+ 
+     def assertDirMode(self, path, expected):
+         self.assertIs(os.path.isdir(path), True)
+         if sys.platform == "win32":
+             # Windows partially supports chmod: dirs always end up with 0o777.
+             expected = 0o777
+-
+-        # These tests assume a typical process umask (0o022 or similar): they
+-        # create directories with modes like 0o755 and 0o700, which don't have
+-        # group/world write bits, so a typical umask doesn't change the final
+-        # permissions. On unexpected failures, check whether umask has changed.
+         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), expected)
+ 
+     def test_creates_directory_hierarchy_with_permissions(self):
+@@ -100,34 +97,46 @@ def test_path_is_normalized(self):
+         self.assertDirMode(os.path.normpath(path), 0o755)
+         self.assertIs(os.path.isdir(os.path.join(self.base, "a", "c")), True)
+ 
+-    def test_permissions_unaffected_by_process_umask(self):
++    def test_permissions_restricted_by_process_umask(self):
+         path = os.path.join(self.base, "a", "b", "c")
+         # `umask()` returns the current mask, so it'll be restored on cleanup.
+         self.addCleanup(os.umask, os.umask(0o077))
+ 
+         safe_makedirs(path, mode=0o755)
+ 
+-        self.assertDirMode(os.path.join(self.base, "a"), 0o755)
+-        self.assertDirMode(os.path.join(self.base, "a", "b"), 0o755)
+-        self.assertDirMode(path, 0o755)
++        expected = 0o700
++        self.assertDirMode(os.path.join(self.base, "a"), expected)
++        self.assertDirMode(os.path.join(self.base, "a", "b"), expected)
++        self.assertDirMode(path, expected)
+ 
+-    def test_permissions_correct_despite_concurrent_umask_change(self):
++    def test_permissions_unchanged_with_zero_umask(self):
+         path = os.path.join(self.base, "a", "b", "c")
+-        original_mkdir = os.mkdir
+         # `umask()` returns the current mask, so it'll be restored on cleanup.
+         self.addCleanup(os.umask, os.umask(0o000))
+ 
+-        def mkdir_changing_umask(p, mode):
+-            # Simulate a concurrent thread changing the process umask.
+-            os.umask(0o077)
+-            original_mkdir(p, mode)
++        mode = 0o750
++        safe_makedirs(path, mode=mode)
+ 
+-        with unittest.mock.patch("os.mkdir", side_effect=mkdir_changing_umask):
+-            safe_makedirs(path, mode=0o755)
++        self.assertDirMode(os.path.join(self.base, "a"), mode)
++        self.assertDirMode(os.path.join(self.base, "a", "b"), mode)
++        self.assertDirMode(path, mode)
+ 
+-        self.assertDirMode(os.path.join(self.base, "a"), 0o755)
+-        self.assertDirMode(os.path.join(self.base, "a", "b"), 0o755)
+-        self.assertDirMode(path, 0o755)
++    @unittest.skipIf(
++        sys.platform == "win32", "Windows only partially supports umasks and chmod."
++    )
++    def test_process_umask_unchanged(self):
++        path = os.path.join(self.base, "a", "b", "c")
++        umask = 0o027
++        # `umask()` returns the current mask, so it'll be restored on cleanup.
++        self.addCleanup(os.umask, os.umask(umask))
++
++        safe_makedirs(path, mode=0o755)
++
++        # `umask()` can only be read by setting it.
++        self.assertEqual(os.umask(umask), umask)
++        self.assertDirMode(os.path.join(self.base, "a"), 0o750)
++        self.assertDirMode(os.path.join(self.base, "a", "b"), 0o750)
++        self.assertDirMode(path, 0o750)
+ 
+     def test_race_condition_exist_ok_false(self):
+         path = os.path.join(self.base, "a", "b")

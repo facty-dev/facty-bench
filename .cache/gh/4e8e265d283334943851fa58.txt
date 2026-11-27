@@ -1,0 +1,125 @@
+diff --git a/AUTHORS b/AUTHORS
+index c96036e69403..e1ccfa9870eb 100644
+--- a/AUTHORS
++++ b/AUTHORS
+@@ -172,6 +172,7 @@ answer newbie questions, and generally made Django that much better:
+     Bernd Schlapsi
+     Bernhard Essl <me@bernhardessl.com>
+     berto
++    Bhuvnesh Nama <bhuvnesh852007@gmail.com>
+     Bhuvnesh Sharma <bhuvnesh875@gmail.com>
+     Bill Fenner <fenner@gmail.com>
+     Bjørn Stabell <bjorn@exoweb.net>
+diff --git a/django/contrib/gis/gdal/geojson.py b/django/contrib/gis/gdal/geojson.py
+index 42d11f1aae8f..a0c1d3571de8 100644
+--- a/django/contrib/gis/gdal/geojson.py
++++ b/django/contrib/gis/gdal/geojson.py
+@@ -42,7 +42,10 @@ class ExternalCRSBlocker:
+ 
+     @classmethod
+     def check(cls, value):
+-        value_dict = json.loads(value)
++        try:
++            value_dict = json.loads(value)
++        except RecursionError as e:
++            raise ValueError("GeoJSON input is nested too deeply.") from e
+         if not isinstance(value_dict, dict):
+             raise ValueError("GeoJSON geometry must be an object.")
+ 
+diff --git a/docs/releases/5.2.20.txt b/docs/releases/5.2.20.txt
+index 67a00b05a5ab..d73726030d6a 100644
+--- a/docs/releases/5.2.20.txt
++++ b/docs/releases/5.2.20.txt
+@@ -5,3 +5,12 @@ Django 5.2.20 release notes
+ *Expected December 1, 2026*
+ 
+ Django 5.2.20 fixes one bug in 5.2.19.
++
++Bugfixes
++========
++
++* Fixed a regression in Django 5.2.19 where a :exc:`RecursionError` from a
++  GeoJSON value was not reraised as a
++  :exc:`~django.core.exceptions.ValidationError` by the
++  :class:`~django.contrib.gis.forms.GeometryField` form field
++  (:ticket:`37491`).
+diff --git a/docs/releases/6.0.11.txt b/docs/releases/6.0.11.txt
+index 448bb09190f0..f39d3080480c 100644
+--- a/docs/releases/6.0.11.txt
++++ b/docs/releases/6.0.11.txt
+@@ -5,3 +5,12 @@ Django 6.0.11 release notes
+ *Expected December 1, 2026*
+ 
+ Django 6.0.11 fixes one bug in 6.0.10.
++
++Bugfixes
++========
++
++* Fixed a regression in Django 6.0.10 where a :exc:`RecursionError` from a
++  GeoJSON value was not reraised as a
++  :exc:`~django.core.exceptions.ValidationError` by the
++  :class:`~django.contrib.gis.forms.GeometryField` form field
++  (:ticket:`37491`).
+diff --git a/docs/releases/6.1.4.txt b/docs/releases/6.1.4.txt
+index 6a9c7b093e14..8b66ff592b1e 100644
+--- a/docs/releases/6.1.4.txt
++++ b/docs/releases/6.1.4.txt
+@@ -13,3 +13,9 @@ Bugfixes
+   detect mixed ``on_delete`` variants for models with a
+   :class:`~django.contrib.contenttypes.fields.GenericRelation`
+   (:ticket:`37471`).
++
++* Fixed a regression in Django 6.1.3 where a :exc:`RecursionError` from a
++  GeoJSON value was not reraised as a
++  :exc:`~django.core.exceptions.ValidationError` by the
++  :class:`~django.contrib.gis.forms.GeometryField` form field
++  (:ticket:`37491`).
+diff --git a/docs/spelling_wordlist b/docs/spelling_wordlist
+index b8b0e7915d6c..5a9e93dddbbf 100644
+--- a/docs/spelling_wordlist
++++ b/docs/spelling_wordlist
+@@ -432,6 +432,7 @@ renderers
+ repo
+ reportable
+ reprojection
++reraised
+ reraising
+ reST
+ reStructuredText
+diff --git a/tests/gis_tests/test_geoforms.py b/tests/gis_tests/test_geoforms.py
+index d1e446126ec8..741ce44e4c23 100644
+--- a/tests/gis_tests/test_geoforms.py
++++ b/tests/gis_tests/test_geoforms.py
+@@ -1,4 +1,6 @@
++import json
+ import re
++from unittest import mock
+ 
+ from django.contrib.gis import forms
+ from django.contrib.gis.forms import BaseGeometryWidget, OpenLayersWidget
+@@ -217,6 +219,25 @@ def test_raster_types(self):
+             ):
+                 fld.clean(value)
+ 
++    def test_geojson_deeply_nested(self):
++        payload = '{"type": "Point", "coordinates": [[[]]]}'
++        fld = forms.GeometryField()
++        with (
++            mock.patch.object(json, "loads", side_effect=RecursionError),
++            self.assertRaisesMessage(ValidationError, "Invalid geometry value."),
++        ):
++            fld.clean(payload)
++
++    def test_geojson_deeply_nested_text_input(self):
++        # Test widget without deserialize() method.
++        payload = '{"type": "Point", "coordinates": [[[]]]}'
++        fld = forms.GeometryField(widget=forms.TextInput)
++        with (
++            mock.patch.object(json, "loads", side_effect=RecursionError),
++            self.assertRaisesMessage(ValidationError, "Invalid geometry value."),
++        ):
++            fld.clean(payload)
++
+     def test_to_python(self):
+         """
+         to_python() either returns a correct GEOSGeometry object or

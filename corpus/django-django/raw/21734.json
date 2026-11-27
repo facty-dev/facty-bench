@@ -1,0 +1,7 @@
+{
+ "number": 21734,
+ "title": "Improved translation fetching guidance in docs/internals/howto-release-django.txt.",
+ "body": "",
+ "diff": "diff --git a/docs/internals/howto-release-django.txt b/docs/internals/howto-release-django.txt\nindex f5b0dbb38348..366962214ac8 100644\n--- a/docs/internals/howto-release-django.txt\n+++ b/docs/internals/howto-release-django.txt\n@@ -255,9 +255,13 @@ A few days before any release\n \n         $ python scripts/manage_translations.py fetch -v 1 --since=<some date>\n \n-   To determine a good value for ``--since``, check the date of the most recent\n-   commit with wording similar to ``Updated translations from Transifex`` and\n-   use a date a few days prior.\n+   The value for ``--since`` should precede the last commit that fetched\n+   translations. In addition, if this is the first fetch for a feature release\n+   series, it should also precede the *first* commit that updated the\n+   translation catalogs for that version: usually, the one for the alpha, not\n+   for the release candidate. Look for commits with wording similar to \"Updated\n+   translations from Transifex\" (or \"Updated source translation catalogs\"), and\n+   choose a date a few days prior.\n \n    This command takes some time to run. When done, carefully inspect the output\n    for potential errors and/or warnings. If there are some, you will need to\n",
+ "repo": "django/django"
+}

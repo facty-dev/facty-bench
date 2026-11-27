@@ -1,0 +1,867 @@
+diff --git a/.github/workflows/check_pr_quality.yml b/.github/workflows/check_pr_quality.yml
+index f7d853ed99dd..d7dd0b54b05f 100644
+--- a/.github/workflows/check_pr_quality.yml
++++ b/.github/workflows/check_pr_quality.yml
+@@ -5,9 +5,11 @@ on:
+     types: [ edited, opened, reopened, ready_for_review, synchronize ]
+     branches:
+       - main
++  schedule:
++    - cron: '17 0 * * *'
+ 
+ concurrency:
+-  group: ${{ github.workflow }}-${{ github.event.pull_request.number }}
++  group: ${{ github.workflow }}-${{ github.event.pull_request.number || 'scheduled' }}
+   cancel-in-progress: true
+ 
+ permissions:
+@@ -17,8 +19,9 @@ permissions:
+ jobs:
+   pr_quality:
+     name: Run Quality Checks on a PR
++    if: github.event_name != 'schedule' || github.repository == 'django/django'
+     runs-on: ubuntu-latest
+-    timeout-minutes: 5
++    timeout-minutes: ${{ github.event_name == 'schedule' && 30 || 5 }}
+     steps:
+       - name: Checkout
+         uses: actions/checkout@v7
+@@ -35,6 +38,7 @@ jobs:
+       - name: Run PR quality checks
+         env:
+           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
++          RECHECK: ${{ github.event_name == 'schedule' }}
+           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+           PR_BODY: ${{ github.event.pull_request.body }}
+           PR_TITLE: ${{ github.event.pull_request.title }}
+diff --git a/scripts/pr_quality/check_pr.py b/scripts/pr_quality/check_pr.py
+index 98e14463cbf8..0233fedf5498 100644
+--- a/scripts/pr_quality/check_pr.py
++++ b/scripts/pr_quality/check_pr.py
+@@ -9,7 +9,7 @@
+ 
+ Required environment variables:
+     GITHUB_TOKEN  GitHub API token
+-    PR_NUMBER     Pull request number
++    PR_NUMBER     Pull request number (unless RECHECK is true)
+     PR_REPO       Repository in "owner/repo" format
+ 
+ Optional environment variables:
+@@ -18,6 +18,7 @@
+     PR_BODY       Pull request body text
+     PR_CREATED_AT PR creation timestamp (ISO 8601)
+     PR_TITLE      Pull request title
++    RECHECK       Set to "true" to recheck open PRs after their grace period
+ """
+ 
+ import json
+@@ -54,6 +55,7 @@
+ SKIPPED = object()  # Sentinel: check was not applicable and was skipped.
+ TICKET_NOT_FOUND = object()  # Sentinel: Trac returned HTTP 404 for the ticket.
+ URLOPEN_TIMEOUT_SECONDS = 15
++AUTOCLOSE_GRACE_PERIOD = timedelta(days=1)
+ # PRs opened before these dates predate PR template additions.
+ PR_TEMPLATE_DATE = date(2024, 3, 4)  # 3fcef50 -- PR template introduced
+ AI_DISCLOSURE_DATE = date(2026, 1, 8)  # 4f580c4 -- AI disclosure added
+@@ -155,7 +157,7 @@ def get_comment_ids_to_delete(pr_number, repo, token):
+             f"/issues/{pr_number}/comments",
+             token,
+             repo,
+-            {"per_page": GITHUB_PER_PAGE, "page": page},
++            params={"per_page": GITHUB_PER_PAGE, "page": page},
+         )
+         for comment in comments:
+             if CHECKS_HEADER in comment["body"]:
+@@ -427,40 +429,31 @@ def write_job_summary(pr_number, results, summary_file=None):
+         f.write("\n".join(lines) + "\n")
+ 
+ 
+-def main(
++def run_checks(
+     repo,
+     token,
+-    pr_author,
+     pr_body,
+     pr_number,
+-    pr_title="",
+-    pr_created_at=None,
+-    autoclose=True,
+-    summary_file=None,
+-    gha_formatter=False,
++    pr_title,
++    created_date,
++    commit_count,
+ ):
+-    setup_logging(logger, gha_formatter)
+-
+-    created_date = (
+-        datetime.fromisoformat(pr_created_at).date() if pr_created_at else None
+-    )
++    """Return check results without modifying the PR or its comments."""
+     if created_date is not None and created_date <= PR_TEMPLATE_DATE:
+         logger.info(
+             "PR #%s is older than PR template (%s) -- skipping all checks.",
+             pr_number,
+             PR_TEMPLATE_DATE,
+         )
+-        return
++        return []
+ 
+-    commit_count = get_recent_commit_count(
+-        pr_author, repo, token, since_days=365 * 3, max_count=5
+-    )
+     if commit_count >= 5:
+         logger.info(
+             "PR #%s author is an established contributor -- skipping all checks.",
+             pr_number,
+         )
+-        return
++        return []
++
+     if commit_count == 0:
+         logger.info(
+             "PR #%s author has no commits -- setting size threshold to 0.",
+@@ -511,6 +504,39 @@ def main(
+         ("AI disclosure completed", ai_disclosure_result, LEVEL_ERROR),
+         ("Checklist completed", check_checklist(pr_body), LEVEL_ERROR),
+     ]
++    return results
++
++
++def main(
++    repo,
++    token,
++    pr_author,
++    pr_body,
++    pr_number,
++    pr_title="",
++    pr_created_at=None,
++    autoclose=True,
++    summary_file=None,
++    gha_formatter=False,
++):
++    """Post quality-check feedback without closing the PR."""
++    setup_logging(logger, gha_formatter)
++
++    created_at = datetime.fromisoformat(pr_created_at) if pr_created_at else None
++    commit_count = get_recent_commit_count(
++        pr_author, repo, token, since_days=365 * 3, max_count=5
++    )
++    results = run_checks(
++        repo=repo,
++        token=token,
++        pr_body=pr_body,
++        pr_number=pr_number,
++        pr_title=pr_title,
++        created_date=created_at.date() if created_at else None,
++        commit_count=commit_count,
++    )
++    if not results:
++        return
+     write_job_summary(pr_number, results, summary_file)
+ 
+     failures = [
+@@ -523,52 +549,139 @@ def main(
+         for _, msg, level in results
+         if msg is not None and msg is not SKIPPED and level == LEVEL_WARNING
+     ]
++    # Remove outdated feedback, including when all checks now pass.
++    for comment_id in get_comment_ids_to_delete(pr_number, repo, token):
++        github_request("DELETE", f"/issues/comments/{comment_id}", token, repo)
++
+     if not failures and not warning_msgs:
+         logger.info("PR #%s passed all quality checks.", pr_number)
+         return
+ 
+-    for id_to_delete in get_comment_ids_to_delete(pr_number, repo, token):
+-        github_request(
+-            "DELETE",
+-            f"/issues/comments/{id_to_delete}",
+-            token,
+-            repo,
++    comment_parts = [CHECKS_HEADER]
++    if (
++        failures
++        and autoclose
++        and created_at is not None
++        and datetime.now(timezone.utc) <= created_at + timedelta(days=5)
++        and commit_count == 0
++    ):
++        comment_parts.append(
++            "Please address the issues below. A daily check may automatically "
++            "close this PR if required checks still fail once it is at least "
++            "24 hours old. Scheduled checks cover PRs up to five days old."
+         )
++    comment_parts.extend([*failures, *warning_msgs, CHECKS_FOOTER])
+ 
+     github_request(
+         "POST",
+         f"/issues/{pr_number}/comments",
+         token,
+         repo,
+-        {"body": "\n\n".join([CHECKS_HEADER, *failures, *warning_msgs, CHECKS_FOOTER])},
++        {"body": "\n\n".join(comment_parts)},
+     )
+-    if not failures:
+-        logger.warning(
+-            "PR #%s has %s warning(s), adding informational comment.",
+-            pr_number,
+-            len(warning_msgs),
+-        )
+-        return
++    logger.warning(
++        "PR #%s has %s failure(s) and %s warning(s), adding comment with details.",
++        pr_number,
++        len(failures),
++        len(warning_msgs),
++    )
++    return 1 if failures else None
+ 
+-    msg = "PR #%s failed %s check(s), adding comment with details."
+-    if not autoclose or commit_count > 0:
+-        logger.warning(
+-            msg + " Not closing the PR given %s.",
+-            pr_number,
+-            len(failures),
+-            "warning-only mode" if not autoclose else "recent contributions",
+-        )
+-    else:
+-        logger.error(
+-            msg + " Closing the PR given lack of recent contributions.",
+-            pr_number,
+-            len(failures),
++
++def recheck_open_prs(repo, token, autoclose, summary_file=None, gha_formatter=False):
++    """Recheck eligible PRs and close those with failures, without commenting.
++
++    Return 1 if an exception prevents checking a PR, otherwise 0.
++    """
++    setup_logging(logger, gha_formatter)
++    if not autoclose:
++        return 0
++
++    # Collect numbers before closing any PRs, which changes pagination.
++    pr_numbers = []
++    page = 1
++    now = datetime.now(timezone.utc)
++    oldest = now - timedelta(days=5)
++    cutoff = now - AUTOCLOSE_GRACE_PERIOD
++    while True:
++        prs = github_request(
++            "GET",
++            "/pulls",
++            token,
++            repo,
++            params={
++                "state": "open",
++                "base": "main",
++                "sort": "created",
++                "direction": "desc",
++                "per_page": GITHUB_PER_PAGE,
++                "page": page,
++            },
+         )
+-        github_request("PATCH", f"/pulls/{pr_number}", token, repo, {"state": "closed"})
+-    return 1
++        for pr in prs:
++            created_at = datetime.fromisoformat(pr["created_at"])
++            if created_at < oldest:
++                break
++            if created_at <= cutoff:
++                pr_numbers.append(pr["number"])
++
++        if (
++            len(prs) < GITHUB_PER_PAGE
++            or datetime.fromisoformat(prs[-1]["created_at"]) < oldest
++        ):
++            break
++        page += 1
++
++    failed = False
++    for pr_number in pr_numbers:
++        try:
++            # The PR may have been edited or closed since listing it.
++            pr = github_request("GET", f"/pulls/{pr_number}", token, repo)
++            if pr["state"] != "open" or pr["base"]["ref"] != "main":
++                continue
++            commit_count = get_recent_commit_count(
++                pr["user"]["login"], repo, token, since_days=365 * 3, max_count=5
++            )
++            if commit_count > 0:
++                continue
++            results = run_checks(
++                repo=repo,
++                token=token,
++                pr_body=pr["body"] or "",
++                pr_number=pr_number,
++                pr_title=pr["title"],
++                created_date=datetime.fromisoformat(pr["created_at"]).date(),
++                commit_count=commit_count,
++            )
++            write_job_summary(pr_number, results, summary_file)
++
++            has_failures = any(
++                msg is not None and msg is not SKIPPED and level == LEVEL_ERROR
++                for _, msg, level in results
++            )
++            if has_failures:
++                logger.info("PR #%s still fails required checks -- closing.", pr_number)
++                github_request(
++                    "PATCH", f"/pulls/{pr_number}", token, repo, {"state": "closed"}
++                )
++        except Exception:
++            # A failure checking one PR must not prevent checking the rest.
++            logger.exception("Could not recheck PR #%s.", pr_number)
++            failed = True
++    return int(failed)
+ 
+ 
+ if __name__ == "__main__":
++    if os.environ.get("RECHECK", "").lower() == "true":
++        sys.exit(
++            recheck_open_prs(
++                repo=os.environ["PR_REPO"],
++                token=os.environ["GITHUB_TOKEN"],
++                autoclose=os.environ.get("AUTOCLOSE", "").lower() == "true",
++                summary_file=os.environ.get("GITHUB_STEP_SUMMARY"),
++                gha_formatter=os.environ.get("GITHUB_ACTIONS"),
++            )
++        )
+     sys.exit(
+         main(
+             repo=os.environ["PR_REPO"],
+diff --git a/scripts/pr_quality/tests/test_check_pr.py b/scripts/pr_quality/tests/test_check_pr.py
+index 757433c98601..b354078eae98 100644
+--- a/scripts/pr_quality/tests/test_check_pr.py
++++ b/scripts/pr_quality/tests/test_check_pr.py
+@@ -5,6 +5,7 @@
+ import tempfile
+ import unittest
+ import urllib.error
++from datetime import datetime, timedelta, timezone
+ from pathlib import Path
+ from unittest import mock
+ 
+@@ -141,6 +142,12 @@ def setUp(self):
+         logger.addHandler(null_handler)
+         self.addCleanup(logger.removeHandler, null_handler)
+ 
++        self.now = datetime(2026, 10, 6, 12, tzinfo=timezone.utc)
++        mock_datetime = self.enterContext(
++            mock.patch.object(check_pr, "datetime", wraps=datetime)
++        )
++        mock_datetime.now.return_value = self.now
++
+     def call_main(
+         self,
+         repo="test/repo",
+@@ -148,13 +155,16 @@ def call_main(
+         pr_author="trusted",
+         pr_body="",
+         pr_title="",
+-        pr_created_at=None,
++        pr_created_at=UNSET,
+         pr_number="10",
+         total_changes=check_pr.LARGE_PR_THRESHOLD,
+         commit_count=0,
+         autoclose=True,
+         trac_data=UNSET,
++        comments=(),
+     ):
++        if pr_created_at is UNSET:
++            pr_created_at = (self.now - timedelta(days=2)).isoformat()
+         if trac_data is UNSET:
+             trac_data = make_trac_json(stage="Accepted", has_patch="1")
+         with (
+@@ -165,7 +175,9 @@ def call_main(
+                 check_pr, "get_recent_commit_count", return_value=commit_count
+             ),
+             mock.patch.object(check_pr, "write_job_summary") as mock_summary,
+-            mock.patch.object(check_pr, "github_request", mock.MagicMock()) as mock_gh,
++            mock.patch.object(
++                check_pr, "github_request", return_value=list(comments)
++            ) as mock_gh,
+             mock.patch.object(check_pr, "fetch_trac_ticket", return_value=trac_data),
+         ):
+             result = check_pr.main(
+@@ -768,7 +780,43 @@ def test_fully_valid_pr_no_comment_posted(self):
+             pr_body=VALID_PR_BODY, pr_title=VALID_PR_TITLE
+         )
+         self.assertIsNone(result)
+-        mock_gh.assert_not_called()
++        self.assertEqual(
++            mock_gh.call_args_list,
++            [
++                mock.call(
++                    "GET",
++                    "/issues/10/comments",
++                    "test-token",
++                    "test/repo",
++                    params={"per_page": check_pr.GITHUB_PER_PAGE, "page": 1},
++                ),
++            ],
++        )
++
++    def test_fully_valid_pr_removes_previous_feedback(self):
++        result, _, mock_gh = self.call_main(
++            pr_body=VALID_PR_BODY,
++            pr_title=VALID_PR_TITLE,
++            comments=[
++                {"id": 123, "body": check_pr.CHECKS_HEADER},
++                {"id": 456, "body": "An unrelated review comment."},
++            ],
++        )
++
++        self.assertIsNone(result)
++        self.assertEqual(
++            mock_gh.call_args_list,
++            [
++                mock.call(
++                    "GET",
++                    "/issues/10/comments",
++                    "test-token",
++                    "test/repo",
++                    params={"per_page": check_pr.GITHUB_PER_PAGE, "page": 1},
++                ),
++                mock.call("DELETE", "/issues/comments/123", "test-token", "test/repo"),
++            ],
++        )
+ 
+     def test_trusted_author_failures_no_close(self):
+         body = make_pr_body(ticket="", checked_items=0)
+@@ -778,15 +826,21 @@ def test_trusted_author_failures_no_close(self):
+             mock_gh.call_args_list,
+             [
+                 mock.call(
+-                    "GET", "/issues/10/comments", "test-token", "test/repo", mock.ANY
++                    "GET",
++                    "/issues/10/comments",
++                    "test-token",
++                    "test/repo",
++                    params={"per_page": 100, "page": 1},
+                 ),
+                 mock.call(
+                     "POST", "/issues/10/comments", "test-token", "test/repo", mock.ANY
+                 ),
+             ],
+         )
++        comment = mock_gh.call_args_list[-1].args[4]["body"]
++        self.assertNotIn("A daily check may automatically close", comment)
+ 
+-    def test_untrusted_author_failures_posts_comment_and_closes(self):
++    def test_untrusted_author_failures_posts_comment_without_closing(self):
+         body = make_pr_body(ticket="", checked_items=0)
+         result, _, mock_gh = self.call_main(pr_body=body)
+         self.assertEqual(result, 1)
+@@ -794,14 +848,15 @@ def test_untrusted_author_failures_posts_comment_and_closes(self):
+             mock_gh.call_args_list,
+             [
+                 mock.call(
+-                    "GET", "/issues/10/comments", "test-token", "test/repo", mock.ANY
++                    "GET",
++                    "/issues/10/comments",
++                    "test-token",
++                    "test/repo",
++                    params={"per_page": 100, "page": 1},
+                 ),
+                 mock.call(
+                     "POST", "/issues/10/comments", "test-token", "test/repo", mock.ANY
+                 ),
+-                mock.call(
+-                    "PATCH", "/pulls/10", "test-token", "test/repo", {"state": "closed"}
+-                ),
+             ],
+         )
+ 
+@@ -813,14 +868,15 @@ def test_missing_pr_author_treated_as_untrusted(self):
+             mock_gh.call_args_list,
+             [
+                 mock.call(
+-                    "GET", "/issues/10/comments", "test-token", "test/repo", mock.ANY
++                    "GET",
++                    "/issues/10/comments",
++                    "test-token",
++                    "test/repo",
++                    params={"per_page": 100, "page": 1},
+                 ),
+                 mock.call(
+                     "POST", "/issues/10/comments", "test-token", "test/repo", mock.ANY
+                 ),
+-                mock.call(
+-                    "PATCH", "/pulls/10", "test-token", "test/repo", {"state": "closed"}
+-                ),
+             ],
+         )
+ 
+@@ -832,13 +888,19 @@ def test_autoclose_false_posts_comment_does_not_close(self):
+             mock_gh.call_args_list,
+             [
+                 mock.call(
+-                    "GET", "/issues/10/comments", "test-token", "test/repo", mock.ANY
++                    "GET",
++                    "/issues/10/comments",
++                    "test-token",
++                    "test/repo",
++                    params={"per_page": 100, "page": 1},
+                 ),
+                 mock.call(
+                     "POST", "/issues/10/comments", "test-token", "test/repo", mock.ANY
+                 ),
+             ],
+         )
++        comment = mock_gh.call_args_list[-1].args[4]["body"]
++        self.assertNotIn("A daily check may automatically close", comment)
+ 
+     def test_warnings_only_posts_comment_does_not_close(self):
+         trac_data = make_trac_json(stage="Accepted", has_patch="0")
+@@ -852,7 +914,11 @@ def test_warnings_only_posts_comment_does_not_close(self):
+             mock_gh.call_args_list,
+             [
+                 mock.call(
+-                    "GET", "/issues/10/comments", "test-token", "test/repo", mock.ANY
++                    "GET",
++                    "/issues/10/comments",
++                    "test-token",
++                    "test/repo",
++                    params={"per_page": 100, "page": 1},
+                 ),
+                 mock.call(
+                     "POST", "/issues/10/comments", "test-token", "test/repo", mock.ANY
+@@ -860,27 +926,43 @@ def test_warnings_only_posts_comment_does_not_close(self):
+             ],
+         )
+ 
+-    def test_warnings_alongside_failures_still_closes(self):
++    def test_warnings_alongside_failures_do_not_close(self):
+         trac_data = make_trac_json(stage="Accepted", has_patch="0")
+-        # Empty body: fatal ticket failure + incorrect title warning.
+-        body = make_pr_body(ticket="", checked_items=0)
++        # Missing description fails.
++        # Missing title and has_patch produce warnings.
++        body = make_pr_body(description="")
+         result, _, mock_gh = self.call_main(pr_body=body, trac_data=trac_data)
+         self.assertEqual(result, 1)
+         self.assertEqual(
+             mock_gh.call_args_list,
+             [
+                 mock.call(
+-                    "GET", "/issues/10/comments", "test-token", "test/repo", mock.ANY
++                    "GET",
++                    "/issues/10/comments",
++                    "test-token",
++                    "test/repo",
++                    params={"per_page": 100, "page": 1},
+                 ),
+                 mock.call(
+                     "POST", "/issues/10/comments", "test-token", "test/repo", mock.ANY
+                 ),
+-                mock.call(
+-                    "PATCH", "/pulls/10", "test-token", "test/repo", {"state": "closed"}
+-                ),
+             ],
+         )
+ 
++    def test_new_contributor_failures_include_closure_notice(self):
++        result, _, mock_gh = self.call_main(
++            pr_body=make_pr_body(description=""),
++            pr_title=VALID_PR_TITLE,
++            pr_created_at=self.now.isoformat(),
++        )
++
++        self.assertEqual(result, 1)
++        comment = mock_gh.call_args_list[-1].args[4]["body"]
++        self.assertIn("A daily check may automatically close", comment)
++        self.assertFalse(
++            any(call.args[0] == "PATCH" for call in mock_gh.call_args_list)
++        )
++
+ 
+ class TestWriteJobSummary(BaseTestCase):
+     def test_no_summary_file_does_nothing(self):
+@@ -999,3 +1081,286 @@ def test_api_path_includes_author_since_and_max_count(self):
+         self.assertEqual(params["author"], "someuser")
+         self.assertIn("since", params)
+         self.assertEqual(params["per_page"], 5)
++
++
++class TestRecheckOpenPRs(BaseTestCase):
++    def setUp(self):
++        super().setUp()
++        self.github = self.enterContext(mock.patch.object(check_pr, "github_request"))
++        self.enterContext(
++            mock.patch.object(check_pr, "get_recent_commit_count", return_value=0)
++        )
++        self.enterContext(
++            mock.patch.object(check_pr, "get_pr_total_changes", return_value=100)
++        )
++        self.enterContext(
++            mock.patch.object(
++                check_pr,
++                "fetch_trac_ticket",
++                return_value=make_trac_json(has_patch="1"),
++            )
++        )
++
++    def make_pr(self, number=10, **overrides):
++        return {
++            "number": number,
++            "created_at": (self.now - timedelta(days=2)).isoformat(),
++            "state": "open",
++            "base": {"ref": "main"},
++            "user": {"login": "new-contributor"},
++            "body": VALID_PR_BODY,
++            "title": VALID_PR_TITLE,
++            **overrides,
++        }
++
++    def test_corrected_pr_is_not_closed(self):
++        listed_pr = self.make_pr(body="")
++        current_pr = self.make_pr()
++        self.github.side_effect = [[listed_pr], current_pr]
++
++        result = check_pr.recheck_open_prs("test/repo", "test-token", True)
++
++        self.assertEqual(result, 0)
++        self.assertEqual(
++            self.github.call_args_list,
++            [
++                mock.call(
++                    "GET",
++                    "/pulls",
++                    "test-token",
++                    "test/repo",
++                    params={
++                        "state": "open",
++                        "base": "main",
++                        "sort": "created",
++                        "direction": "desc",
++                        "per_page": check_pr.GITHUB_PER_PAGE,
++                        "page": 1,
++                    },
++                ),
++                mock.call("GET", "/pulls/10", "test-token", "test/repo"),
++            ],
++        )
++
++    def test_remaining_failures_close_pr_without_modifying_comments(self):
++        pr = self.make_pr(body="")
++        self.github.side_effect = [
++            [pr],  # List open PRs.
++            pr,  # Fetch current PR details.
++            {},  # Close the PR.
++        ]
++
++        result = check_pr.recheck_open_prs("test/repo", "test-token", True)
++
++        self.assertEqual(result, 0)
++        self.assertEqual(
++            self.github.call_args_list,
++            [
++                mock.call(
++                    "GET",
++                    "/pulls",
++                    "test-token",
++                    "test/repo",
++                    params={
++                        "state": "open",
++                        "base": "main",
++                        "sort": "created",
++                        "direction": "desc",
++                        "per_page": check_pr.GITHUB_PER_PAGE,
++                        "page": 1,
++                    },
++                ),
++                mock.call("GET", "/pulls/10", "test-token", "test/repo"),
++                mock.call(
++                    "PATCH", "/pulls/10", "test-token", "test/repo", {"state": "closed"}
++                ),
++            ],
++        )
++
++    def test_pr_within_grace_period_is_not_rechecked(self):
++        pr = self.make_pr(
++            created_at=(self.now - timedelta(hours=23)).isoformat(),
++            body="",
++        )
++        self.github.return_value = [pr]
++
++        result = check_pr.recheck_open_prs("test/repo", "test-token", True)
++
++        self.assertEqual(result, 0)
++        self.github.assert_called_once()
++
++    def test_closed_pr_is_not_rechecked(self):
++        self.github.side_effect = [
++            [self.make_pr(body="")],
++            self.make_pr(body="", state="closed"),
++        ]
++
++        result = check_pr.recheck_open_prs("test/repo", "test-token", True)
++
++        self.assertEqual(result, 0)
++        self.assertEqual(
++            [call.args[0] for call in self.github.call_args_list],
++            ["GET", "GET"],
++        )
++
++    def test_autoclose_disabled_does_not_recheck(self):
++        result = check_pr.recheck_open_prs("test/repo", "test-token", autoclose=False)
++        self.assertEqual(result, 0)
++        self.github.assert_not_called()
++
++    def test_collects_all_pages_before_closing_prs(self):
++        first = self.make_pr(number=10, body="")
++        second = self.make_pr(number=11, body="")
++        self.github.side_effect = [
++            [first],  # First page.
++            [second],  # Second page.
++            [],  # No more PRs.
++            first,  # Fetch PR #10.
++            {},  # Close PR #10.
++            second,  # Fetch PR #11.
++            {},  # Close PR #11.
++        ]
++
++        with mock.patch.object(check_pr, "GITHUB_PER_PAGE", 1):
++            result = check_pr.recheck_open_prs("test/repo", "test-token", True)
++
++        self.assertEqual(result, 0)
++        self.assertEqual(
++            self.github.call_args_list[:3],
++            [
++                mock.call(
++                    "GET",
++                    "/pulls",
++                    "test-token",
++                    "test/repo",
++                    params={
++                        "state": "open",
++                        "base": "main",
++                        "sort": "created",
++                        "direction": "desc",
++                        "per_page": 1,
++                        "page": page,
++                    },
++                )
++                for page in (1, 2, 3)
++            ],
++        )
++        for number in (10, 11):
++            self.github.assert_any_call(
++                "PATCH",
++                f"/pulls/{number}",
++                "test-token",
++                "test/repo",
++                {"state": "closed"},
++            )
++
++    def test_error_checking_one_pr_does_not_prevent_checking_next(self):
++        first = self.make_pr(number=10)
++        second = self.make_pr(number=11, body="")
++        self.github.side_effect = [
++            [first, second],
++            OSError("Connection refused"),
++            second,  # Fetch PR #11.
++            {},  # Close PR #11.
++        ]
++
++        with self.assertLogs(logger, level="ERROR"):
++            result = check_pr.recheck_open_prs("test/repo", "test-token", True)
++
++        self.assertEqual(result, 1)
++        self.github.assert_any_call(
++            "PATCH", "/pulls/11", "test-token", "test/repo", {"state": "closed"}
++        )
++
++    def test_recheck_stops_at_prs_older_than_five_days(self):
++        oldest = self.now - timedelta(days=5)
++        eligible = self.make_pr(
++            number=11,
++            created_at=oldest.isoformat(),
++            body="",
++        )
++        too_old = self.make_pr(
++            number=10,
++            created_at=(oldest - timedelta(seconds=1)).isoformat(),
++            body="",
++        )
++        self.github.side_effect = [
++            [eligible, too_old],
++            eligible,  # Fetch PR #11.
++            {},  # Close PR #11.
++        ]
++
++        with mock.patch.object(check_pr, "GITHUB_PER_PAGE", 2):
++            result = check_pr.recheck_open_prs("test/repo", "test-token", True)
++
++        self.assertEqual(result, 0)
++        self.assertEqual(
++            [call for call in self.github.call_args_list if call.args[0] == "GET"],
++            [
++                mock.call(
++                    "GET",
++                    "/pulls",
++                    "test-token",
++                    "test/repo",
++                    params={
++                        "state": "open",
++                        "base": "main",
++                        "sort": "created",
++                        "direction": "desc",
++                        "per_page": 2,
++                        "page": 1,
++                    },
++                ),
++                mock.call("GET", "/pulls/11", "test-token", "test/repo"),
++            ],
++        )
++        self.github.assert_any_call(
++            "PATCH", "/pulls/11", "test-token", "test/repo", {"state": "closed"}
++        )
++
++    def test_warnings_only_do_not_close_or_modify_comments(self):
++        pr = self.make_pr(title="")
++        self.github.side_effect = [[pr], pr]
++
++        result = check_pr.recheck_open_prs("test/repo", "test-token", True)
++
++        self.assertEqual(result, 0)
++        self.assertEqual(
++            [(call.args[0], call.args[1]) for call in self.github.call_args_list],
++            [("GET", "/pulls"), ("GET", "/pulls/10")],
++        )
++
++    def test_recent_contributor_failures_do_not_close_or_modify_comments(self):
++        pr = self.make_pr(body="")
++        self.github.side_effect = [[pr], pr]
++
++        with mock.patch.object(check_pr, "get_recent_commit_count", return_value=1):
++            result = check_pr.recheck_open_prs("test/repo", "test-token", True)
++
++        self.assertEqual(result, 0)
++        self.assertEqual(
++            [(call.args[0], call.args[1]) for call in self.github.call_args_list],
++            [("GET", "/pulls"), ("GET", "/pulls/10")],
++        )
++
++    def test_pr_at_grace_period_boundary_is_closed(self):
++        pr = self.make_pr(
++            created_at=(self.now - timedelta(days=1)).isoformat(),
++            body="",
++        )
++        self.github.side_effect = [[pr], pr, {}]
++
++        result = check_pr.recheck_open_prs("test/repo", "test-token", True)
++
++        self.assertEqual(result, 0)
++        self.assertEqual(
++            [(call.args[0], call.args[1]) for call in self.github.call_args_list],
++            [
++                ("GET", "/pulls"),
++                ("GET", "/pulls/10"),
++                ("PATCH", "/pulls/10"),
++            ],
++        )
++        self.github.assert_called_with(
++            "PATCH", "/pulls/10", "test-token", "test/repo", {"state": "closed"}
++        )

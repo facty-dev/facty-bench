@@ -1,0 +1,7 @@
+{
+ "number": 22281,
+ "title": "Fixed release script to raise AssertionError for missing DEST_FOLDER.",
+ "body": "Fixes exception type when `DEST_FOLDER` is missing:\n```py\nFile \"<frozen posixpath>\", line 232, in expanduser\nTypeError: expected str, bytes or os.PathLike object, not NoneType\n```",
+ "diff": "diff --git a/scripts/do_django_release.py b/scripts/do_django_release.py\nindex aa4f61b92696..b6952748a5a9 100755\n--- a/scripts/do_django_release.py\n+++ b/scripts/do_django_release.py\n@@ -149,8 +149,10 @@ def main():\n     assert (\n         pgp_key_url\n     ), \"Missing PGP_KEY_URL: Set this env var to your PGP public key URL.\"\n-    assert dest_folder and os.path.exists(\n-        dest_folder\n+    assert (\n+        (dest_folder := os.getenv(\"DEST_FOLDER\"))\n+        and (dest_folder := os.path.expanduser(dest_folder))\n+        and os.path.exists(dest_folder)\n     ), \"Missing DEST_FOLDER: Set this env var to the path to place the artifacts.\"\n \n     # Ensure the working directory is clean.\n",
+ "repo": "django/django"
+}
