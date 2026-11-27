@@ -1,0 +1,172 @@
+diff --git a/test/unit/dimensions.js b/test/unit/dimensions.js
+index 93cdb3d82f..3a8b988f17 100644
+--- a/test/unit/dimensions.js
++++ b/test/unit/dimensions.js
+@@ -345,17 +345,94 @@ QUnit.test( "child of a hidden elem (or unconnected node) has accurate inner/out
+ 	$divNormal.remove();
+ } );
+ 
+-QUnit.test( "table dimensions", function( assert ) {
++	// (assertion removed by mutation)
+ 	assert.expect( 2 );
+ 
+-	var table = jQuery( "<table><colgroup><col></col><col></col></colgroup><tbody><tr><td></td><td>a</td></tr><tr><td></td><td>a</td></tr></tbody></table>" ).appendTo( "#qunit-fixture" ),
++	var div = jQuery( "" +
++		"<div class='display-none-style'>" +
++		"	<style>" +
++		"		.display-none-style {" +
++		"			display: none;" +
++		"			width: 111px;" +
++		"			height: 123px;" +
++		"		}" +
++		"	</style>" +
++		"</div>" +
++		"" )
++		.appendTo( "#qunit-fixture" );
++
++	// (assertion removed by mutation)
++	// (assertion removed by mutation)
++} );
++
++	// (assertion removed by mutation)
++	// (assertion removed by mutation)
++
++	var container = jQuery( "" +
++
++			// font-size affects the child dimensions implicitly
++			"<div style='font-size: 20px'>" +
++			"	<div style='padding: 10px; display: none'>" +
++			"		<div style='width: 3em; height: 2em'></div>" +
++			"	</div>" +
++			"</div>" +
++			"" ),
++		div = container.children().first();
++
++	container.appendTo( "#qunit-fixture" );
++
++	// (assertion removed by mutation)
++	// (assertion removed by mutation)
++} );
++
++	// (assertion removed by mutation)
++	// (assertion removed by mutation)
++
++	var table = jQuery( "" +
++			"<table style='border-spacing: 0'>" +
++			"	<colgroup>" +
++			"		<col />" +
++			"		<col span='2' class='col-double' />" +
++			"	</colgroup>" +
++			"	<tbody>" +
++			"		<tr>" +
++			"			<td></td>" +
++			"			<td class='td-a-1'>a</td>" +
++			"			<td class='td-b-1'>b</td>" +
++			"		</tr>" +
++			"		<tr>" +
++			"			<td></td>" +
++			"			<td>a</td>" +
++			"			<td>b</td>" +
++			"		</tr>" +
++			"	</tbody>" +
++			"</table>"
++		).appendTo( "#qunit-fixture" ),
+ 		tdElem = table.find( "td" ).first(),
+-		colElem = table.find( "col" ).first().width( 300 );
++		colElem = table.find( "col" ).first(),
++		doubleColElem = table.find( ".col-double" );
+ 
+-	table.find( "td" ).css( { "margin": 0, "padding": 0 } );
++	table.find( "td" ).css( { margin: 0, padding: 0, border: 0 } );
++
++	colElem.width( 300 );
++
++	table.find( ".td-a-1" ).width( 200 );
++	table.find( ".td-b-1" ).width( 400 );
+ 
+ 	assert.equal( tdElem.width(), tdElem.width(), "width() doesn't alter dimension values of empty cells, see trac-11293" );
+-	assert.equal( colElem.width(), 300, "col elements have width(), see trac-12243" );
++	// (assertion removed by mutation)
++
++	// Support: IE 11+
++	// In IE, `<col>` computed width is `"auto"` unless `width` is set
++	// explicitly via CSS so measurements there remain incorrect. Because of
++	// the lack of a proper workaround, we accept this limitation.
++	// To make IE pass the test, set the width explicitly.
++	if ( QUnit.isIE ) {
++		doubleColElem.width( 600 );
++	}
++
++	// (assertion removed by mutation)
++		"col with span measured correctly (gh-5628)" );
+ } );
+ 
+ QUnit.test( "SVG dimensions (basic content-box)", function( assert ) {
+@@ -668,7 +745,7 @@ QUnit.test( "interaction with scrollbars (gh-3589)", function( assert ) {
+ 			.appendTo( "#qunit-fixture" ),
+ 
+ 		// Workarounds for IE kill fractional output here.
+-		fraction = document.documentMode ? 0 : 0.5,
++		fraction = QUnit.isIE ? 0 : 0.5,
+ 		borderWidth = 1,
+ 		padding = 2,
+ 		size = 100 + fraction,
+diff --git a/test/unit/event.js b/test/unit/event.js
+index 4746991051..dac53ed93d 100644
+--- a/test/unit/event.js
++++ b/test/unit/event.js
+@@ -2707,7 +2707,7 @@ testIframe(
+ 			// IE does propagate the event to the parent document. In this test
+ 			// we mainly care about the inner element so we'll just skip this one
+ 			// assertion in IE.
+-			if ( !document.documentMode ) {
++			if ( !QUnit.isIE ) {
+ 				assert.ok( false, "fired a focusin event in the parent document" );
+ 			}
+ 		} );
+diff --git a/test/unit/support.js b/test/unit/support.js
+index 0961f31834..8e6fc83a7f 100644
+--- a/test/unit/support.js
++++ b/test/unit/support.js
+@@ -82,26 +82,32 @@ testIframe(
+ 		expectedMap = {
+ 			ie_11: {
+ 				cssHas: true,
++				reliableColDimensions: 11,
+ 				reliableTrDimensions: false
+ 			},
+ 			chrome: {
+ 				cssHas: true,
++				reliableColDimensions: true,
+ 				reliableTrDimensions: true
+ 			},
+ 			safari: {
+ 				cssHas: true,
++				reliableColDimensions: false,
+ 				reliableTrDimensions: true
+ 			},
+ 			firefox: {
+ 				cssHas: true,
++				reliableColDimensions: false,
+ 				reliableTrDimensions: false
+ 			},
+ 			ios_16_3: {
+ 				cssHas: false,
++				reliableColDimensions: false,
+ 				reliableTrDimensions: true
+ 			},
+ 			ios: {
+ 				cssHas: true,
++				reliableColDimensions: false,
+ 				reliableTrDimensions: true
+ 			}
+ 		};
+@@ -113,7 +119,7 @@ testIframe(
+ 		}
+ 	}
+ 
+-	if ( document.documentMode ) {
++	if ( QUnit.isIE ) {
+ 		expected = expectedMap.ie_11;
+ 	} else if ( /\b(?:headless)?chrome\//i.test( userAgent ) ) {
+ 

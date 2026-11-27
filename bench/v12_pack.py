@@ -76,7 +76,7 @@ def hollow_test(diff: str, onto: ProjectOntology) -> dict:
 _SCAFFOLD = re.compile(r"\b(QUnit\.test|assert\.expect|testIframe|QUnit\.module|describe\(|it\(|test\()\s*[(=]")
 _COMMENT = re.compile(r"^\s*(//|/\*|\*|#)")
 _FUNC = re.compile(r"function\s*\(|=>\s*\{")
-_DATA = re.compile(r"^\s*[\w$.]+\s*:\s*(!?\w+|\[[^]]*\]|\{)")
+_DATA = re.compile(r"^\s*[\w$.]+\s*:\s*(?!function\b)(!?[\w]|\[|\{)")
 
 
 def decide(case_dir: Path, onto: ProjectOntology) -> dict:

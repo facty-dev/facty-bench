@@ -143,6 +143,9 @@ def _cache_key(case_id: str, vocab: list[dict]) -> Path:
 
 SENSE = """Answer these questions about the pull request below. Answer only from the evidence.
 
+## This repository's structure and conventions (measured, not assumed)
+{ontology}
+
 {questions}
 
 PR title: {title}
@@ -158,8 +161,9 @@ Each value must be true or false. No other keys.
 """
 
 
-def sense_case(case_dir: Path, vocab: list[dict], force: bool = False) -> dict:
-    key = _cache_key(case_dir.name, vocab)
+def sense_case(case_dir: Path, vocab: list[dict], force: bool = False,
+               onto=None) -> dict:
+    key = _cache_key(case_dir.name + ("|onto-struct" if onto else ""), vocab)
     if key.exists() and not force:
         return json.loads(key.read_text())
     ev = case_dir / "evidence"
@@ -167,6 +171,7 @@ def sense_case(case_dir: Path, vocab: list[dict], force: bool = False) -> dict:
     shape = ", ".join(f'"{v["name"]}": true|false' for v in vocab)
     text, tokens = llm.chat(
         SENSE.format(
+            ontology=_ontology_context(onto) if onto else "",
             questions=questions,
             title=(ev / "title.txt").read_text().strip(),
             body=(ev / "body.md").read_text()[:6000] or "(empty)",
@@ -315,3 +320,24 @@ def sense_quoted_contract(case_dir: Path, vocab: list[dict], contract: str,
     out["_tokens"] = tokens
     key_path.write_text(json.dumps(out, indent=1))
     return out
+
+
+def _ontology_context(onto) -> str:
+    """The ontology's facts, rendered as sensing-prompt context.
+
+    Deliberately terse: structural facts and measured priors, not the full
+    ontology JSON. The model needs to know what THIS repo enforces, not every
+    convention ever extracted. The final judgement stays with the rules.
+    """
+    if onto is None:
+        return ""
+    lines = []
+    # STRUCTURE seeds the prompt: tells the model where to look, what it's
+    # reading. No downside measured.
+    lines.append(f"Source code lives in: {onto.source.path_pattern}")
+    lines.append(f"Tests live in: {onto.tests.path_pattern} (framework: {onto.tests.framework})")
+    # CONVENTIONS/EXEMPTIONS/PRIORS do NOT seed the prompt — the model reads
+    # them as permission to relax (v13 measured this: 4 lost catches from
+    # "this repo exempts X" and "40% of merged PRs include test changes" in
+    # the sensing context). The RULES read the full ontology, deterministically.
+    return "\n".join(lines)

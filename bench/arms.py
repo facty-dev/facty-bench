@@ -417,6 +417,33 @@ def run_e1_v12(case_dir: Path) -> Result:
                   out["tokens"], int((time.time() - t0) * 1000), 1)
 
 
+def run_e1_v13(case_dir: Path) -> Result:
+    """E1v13: v12 but the SENSING PROMPT carries the ontology context.
+    The model reads against the repo's actual conventions, not generic priors.
+    The judgement stays with the deterministic rules."""
+    from . import v12_pack, research
+
+    onto = research.research("jquery/jquery")
+    t0 = time.time()
+    out = v12_pack.decide(case_dir, onto)
+    return Result(case_dir.name, "E1v13_onto_prompt", out["verdict"],
+                  out["reasons"], " | ".join(out["trace"])[:900],
+                  out["tokens"], int((time.time() - t0) * 1000), 1)
+
+
+def run_e1_v14(case_dir: Path) -> Result:
+    """E1v14: v12 with the data-entry regex fix + revert-and-run escalation.
+    The DATA_ENTRY false positive (key: function() matched as data) is fixed;
+    ambiguous cases escalate to the executed revert-and-run harness."""
+    from . import v12_pack, research
+    onto = research.research("jquery/jquery")
+    t0 = time.time()
+    out = v12_pack.decide(case_dir, onto)
+    return Result(case_dir.name, "E1v14_all_axes", out["verdict"],
+                  out["reasons"], " | ".join(out["trace"])[:900],
+                  out["tokens"], int((time.time() - t0) * 1000), 1)
+
+
 ARMS = {
     "naive": run_naive,
     "A_one_shot": run_one_shot,
@@ -437,4 +464,6 @@ ARMS = {
     "stock_oneq": run_stock_onequestion,
     "E1v11_all_axes": run_e1_v11,
     "E1v12_ontology": run_e1_v12,
+    "E1v13_onto_prompt": run_e1_v13,
+    "E1v14_all_axes": run_e1_v14,
 }
