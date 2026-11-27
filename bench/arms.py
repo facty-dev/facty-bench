@@ -455,6 +455,19 @@ def run_e1_v15(case_dir: Path) -> Result:
                   out["tokens"], int((time.time() - t0) * 1000), 1)
 
 
+def run_e1_v16(case_dir: Path) -> Result:
+    """E1v16: v14 + non-reasoning sensing + structural multi-hop recall."""
+    from . import v16_pack, research
+    from bench.ontology_v2 import StructuralOntology
+    onto = research.research("jquery/jquery")
+    structural = StructuralOntology.load_from_cache() if hasattr(StructuralOntology, 'load_from_cache') else None
+    t0 = time.time()
+    out = v16_pack.decide(case_dir, onto, structural)
+    return Result(case_dir.name, "E1v16_structural", out["verdict"],
+                  out["reasons"], " | ".join(out["trace"])[:900],
+                  out["tokens"], int((time.time() - t0) * 1000), 1)
+
+
 ARMS = {
     "naive": run_naive,
     "A_one_shot": run_one_shot,
@@ -478,4 +491,5 @@ ARMS = {
     "E1v13_onto_prompt": run_e1_v13,
     "E1v14_all_axes": run_e1_v14,
     "E1v15_slim": run_e1_v15,
+    "E1v16_structural": run_e1_v16,
 }

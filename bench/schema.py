@@ -163,7 +163,7 @@ Each value must be true or false. No other keys.
 
 def sense_case(case_dir: Path, vocab: list[dict], force: bool = False,
                onto=None) -> dict:
-    key = _cache_key(case_dir.name + ("|onto-struct" if onto else ""), vocab)
+    key = _cache_key(case_dir.name + f"|{llm.SENSING_MODEL}" + ("|onto-struct" if onto else ""), vocab)
     if key.exists() and not force:
         return json.loads(key.read_text())
     ev = case_dir / "evidence"

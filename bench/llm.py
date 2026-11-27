@@ -29,6 +29,10 @@ class _ThinkingBudget(Exception):
         super().__init__(str(usage))
         self.usage = usage
 DEFAULT_MODEL = os.environ.get("BENCH_MODEL", "zai-glm-5-3")
+# Sensing is extraction (booleans), not deliberation. A non-reasoning model
+# costs ~65% less and answers in ~26 tokens instead of ~91. The adjudication
+# never changes — only the sensing half gets cheaper.
+SENSING_MODEL = os.environ.get("BENCH_SENSING_MODEL", "mistral-large-4-0")
 
 
 def available() -> bool:
@@ -36,7 +40,7 @@ def available() -> bool:
 
 
 def chat(prompt: str, system: str = "", temperature: float = 0.0, timeout: int = 420,
-         max_tokens: int = 6000) -> tuple[str, int]:
+         max_tokens: int = 6000, sensing: bool = False) -> tuple[str, int]:
     """Returns (text, total_tokens). Raises on transport or API errors."""
     key = os.environ.get("MISTRAL_API_KEY")
     if not key:
@@ -55,7 +59,7 @@ def chat(prompt: str, system: str = "", temperature: float = 0.0, timeout: int =
         try:
             req.data = json.dumps(
                 {
-                    "model": DEFAULT_MODEL,
+                    "model": SENSING_MODEL if sensing else DEFAULT_MODEL,
                     "messages": messages,
                     "temperature": temperature,
                     "max_tokens": budget,
