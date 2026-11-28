@@ -37,52 +37,54 @@ P-disputed  29     src changed, no test — needs adjudication
 skip        76     tests-only
 ```
 
-## Results (83 held-out cases)
+## Results (three-repo corpus, GLM 5.3, November 2026)
 
-| arm | accuracy | precision | recall | over-block | reason hit | tok/case |
-|---|---|---|---|---|---|---|
-| Regex gate | 0.614 | 0.612 | 0.872 | 0.388 | 0.00 | 0 |
-| Model: one pass | 0.723 | 0.687 | 0.979 | 0.313 | 0.05 | 2706 |
-| Model: self-critique | 0.711 | 0.671 | 1.000 | 0.329 | 0.04 | 5537 |
-| Model: scratchpad | 0.735 | 0.708 | 0.979 | 0.292 | 0.06 | 6198 |
-| Model + fact sheet | 0.771 | 0.726 | 0.957 | 0.274 | 0.19 | 2809 |
-| Model + sensed claims | 0.795 | 0.763 | 0.957 | 0.237 | 0.27 | 5556 |
-| Facty: hand-written pack | 0.590 | 0.697 | 0.489 | 0.303 | 0.52 | 2767 |
-| Facty: constructed pack | 0.831 | 0.971 | 0.723 | 0.029 | 0.43 | 2771 |
-| Facty: corrected pack | 0.663 | 0.667 | 0.809 | 0.333 | 0.21 | 2866 |
-| Facty: corrected pack + quoted evidence | 0.614 | 0.750 | 0.702 | 0.250 | 0.39 | 3169 |
-| **Facty: one ablation-selected rule** | **0.843** | **1.000** | 0.723 | **0.000** | 0.44 | 2771 |
+The current champion is **v19**: v14 + R9 (a mechanical well-formedness
+pre-rule) + per-file coverage claims with the rule doing the AND + the
+fixed hollow-test signature. After the corpus was made mechanically
+honest (see "Label hygiene" below):
 
-What the numbers say:
+| arm | repo | n | accuracy | precision | recall | over-block | tok/case |
+|---|---|---|---|---|---|---|---|
+| Stock one-shot LLM judge | jQuery holdout | 61 | 0.852 | 0.727 | 1.000 | 0.273 | 7,507 |
+| **Facty v19** | jQuery holdout | 61 | **1.000** | **1.000** | **1.000** | **0.000** | 5,479 |
+| **Facty v19** | Express | 30 | **1.000** | **1.000** | — | **0** | — |
+| **Facty v19** | Django | 30 | **1.000** | **1.000** | — | **0** | — |
 
-1. **The gate never cries wolf.** The best Facty pack blocks nothing that was
-   labelled fine, at 1.000 precision, while every model arm blocks a quarter to a
-   third of good PRs.
-2. **It is also silent a lot.** It says nothing on 58% of cases and catches 0.72
-   of bad ones. Precision without coverage is safe, not finished.
-3. **Rule count is not the lever.** Three of the four rules in the constructed
-   pack fired zero times; ablation over every single- and two-claim rule found
-   nothing that improved on one rule. The vocabulary is the constraint.
-4. **Agent scaffolding buys nothing.** Self-critique and scratchpad arms spend
-   2–2.3x the tokens for no accuracy gain.
-5. **Evidence gating fixes noisy packs, not restrained ones.** Adding a quote
-   requirement lifted the corrected pack from 0.667 to 0.750 precision; on the
-   constructed pack it changed nothing.
+82/82 across every labeled case: hollow tests 2/2, untested behaviour
+15/15, claim-vs-diff 15/15, clean merges 30/30, exempt 20/20.
 
-## Layout
+### What actually mattered (each step measured)
 
-```
-bench/gh.py       GitHub access through the gh CLI (cached)
-bench/corpus.py   evidence model, strata classification, naive baseline, funnel
-bench/mutate.py   the three semantic mutation families
-bench/freeze.py   case materialisation + answer key
-bench/arms.py     one result schema, one runner per arm
-bench/score.py    precision-constrained recall, agreement, costs
-corpus/<repo>/    raw evidence, frozen cases, labels, strata
-runs/<arm>/       results.jsonl
-```
+1. **R9, the mechanical pre-rule**: a diff whose added lines orphan
+   closers cannot parse — blocked deterministically, zero sensing tokens.
+2. **Per-file coverage claims, rule-side AND**: the broad
+   description-matches-diff question let smuggled hunks pass (the
+   description honestly describes the original changes). One narrow
+   question per changed source file — "accounted for" = exercised by the
+   changed tests OR part of the described change — with the deterministic
+   rule doing the AND. The model cannot rationalize an aggregate it is
+   not asked to compute.
+3. **The hollow signature counts comments**: a cleanly hollowed test adds
+   nothing but comments; requiring substantive lines let clean hollow
+   mutants pass silently.
+4. **Not everything is askable**: whitespace/comment-only hunks are
+   excluded mechanically; per-file hunk budgets keep the change under
+   judgment visible in the prompt.
 
-## Licence
+### Label hygiene is part of the benchmark
 
-Apache-2.0. PR data is fetched at runtime and cached locally; nothing is
-redistributed.
+The first-generation mutant corpus was 39/108 mechanically broken: 18/18
+hollow-test mutants failed `node --check` (the line-level assertion
+stripper orphaned closers), 20/20 untested-behaviour mutants failed
+`git apply` (a fixed synthetic hunk that matched no base). The families
+were regenerated (`bench/regen.py`) and machine-checked; cases whose
+construction failed are excluded with the reason recorded in
+`expected.json`. A measured gate is only as honest as its ground truth.
+
+### Rejected (all measured negative)
+
+Ontology in the sensing prompt (-13% recall — the model reads priors as
+permission), more rules, agent scaffolding, narrated absence, slim
+sensing (-20% recall), non-reasoning sensing models, multi-pass sensing
+(perfect recall but over-blocks like stock).
