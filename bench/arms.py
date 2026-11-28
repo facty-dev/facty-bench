@@ -492,6 +492,19 @@ def run_e1_v18(case_dir: Path) -> Result:
                   out["tokens"], int((time.time() - t0) * 1000), 1)
 
 
+def run_e1_v19(case_dir: Path) -> Result:
+    """E1v19: v18 + the coverage claim. The M3 closer: a smuggled source
+    hunk is caught by a NARROW question (do the changed tests cover the
+    changed sources?) instead of the broad description-match guess."""
+    from . import v19_pack, research
+    onto = research.research("jquery/jquery")
+    t0 = time.time()
+    out = v19_pack.decide(case_dir, onto)
+    return Result(case_dir.name, "E1v19_coverage", out["verdict"],
+                  out["reasons"], " | ".join(out["trace"])[:900],
+                  out["tokens"], int((time.time() - t0) * 1000), 1)
+
+
 ARMS = {
     "naive": run_naive,
     "A_one_shot": run_one_shot,
@@ -518,4 +531,5 @@ ARMS = {
     "E1v16_structural": run_e1_v16,
     "E1v17_quality_max": run_e1_v17,
     "E1v18_resilient": run_e1_v18,
+    "E1v19_coverage": run_e1_v19,
 }

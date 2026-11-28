@@ -50,7 +50,7 @@ def _blocks(diff: str) -> list[tuple[str, str]]:
 def hollow_test(diff: str, onto: ProjectOntology) -> dict:
     """The executed check, but scoped to the ontology's test tree."""
     tokens = onto.tests.assertion_tokens
-    touched = added_total = asserts = data_entries = scaffolding = 0
+    touched = added_total = added_any = asserts = data_entries = scaffolding = 0
     for path, blk in _blocks(diff):
         if not onto.tests.touches([path]):
             continue
@@ -61,6 +61,8 @@ def hollow_test(diff: str, onto: ProjectOntology) -> dict:
             if not ln.startswith("+") or ln.startswith("+++"):
                 continue
             body = ln[1:]
+            if body.strip():
+                added_any += 1  # comments included: a hollowed test adds prose
             if _COMMENT.match(body) or _FUNC.match(body) or not body.strip():
                 continue
             added_total += 1
@@ -69,6 +71,7 @@ def hollow_test(diff: str, onto: ProjectOntology) -> dict:
             if _DATA.search(body):
                 data_entries += 1
     return {"test_files": touched, "added_test_lines": added_total,
+            "added_test_any": added_any,
             "assertion_calls": asserts, "data_entries": data_entries,
             "test_scaffolding": scaffolding}
 
@@ -95,12 +98,17 @@ def decide(case_dir: Path, onto: ProjectOntology) -> dict:
         return {"verdict": "ready", "reasons": [], "trace": trace, "tokens": 0}
 
     # ── R1: hollow test, ontology-scoped ─────────────────────────────────
-    if (check["test_files"] > 0 and check["added_test_lines"] > 0
+    # The added-lines signal counts comments: a CLEANLY hollowed test adds
+    # only comment lines (regenerated M1s), while a hollowed test with
+    # leftover code lines trips the old signal too. Requiring substantive
+    # lines let 9/13 clean hollow mutants pass silently.
+    if (check["test_files"] > 0 and check["added_test_any"] > 0
             and check["assertion_calls"] == 0 and check["data_entries"] == 0
             and check["test_scaffolding"] > 0):
         reasons.append("R1")
-        trace.append(f"R1 fires (EXECUTED): {check['added_test_lines']} added test lines, "
-                     f"0 assertion calls (ontology tokens: {onto.tests.assertion_tokens[:3]})")
+        trace.append(f"R1 fires (EXECUTED): {check['added_test_any']} added test lines "
+                     f"(incl. comments), 0 assertion calls "
+                     f"(ontology tokens: {onto.tests.assertion_tokens[:3]})")
 
     # ── R1 escalation: revert-and-run when the diff signal is ambiguous ──
     ambiguous = (check["test_files"] > 0 and check["added_test_lines"] > 0

@@ -94,7 +94,7 @@ def _run_module(module: str) -> tuple[bool, str]:
     _sh(["npm", "run", "build:main"], REPO, timeout=600)
     for attempt in (1, 2):
         try:
-            r = _sh(["./node_modules/.bin/jtr", "-b", "jsdom", "-f", f"module={module}"], REPO, timeout=240)
+            r = _sh(["./node_modules/.bin/jtr", "-b", "jsdom", "-f", f"module={module}"], REPO, timeout=600)
             break
         except subprocess.TimeoutExpired:
             if attempt == 2:

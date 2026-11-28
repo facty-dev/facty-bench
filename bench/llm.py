@@ -81,7 +81,8 @@ def chat(prompt: str, system: str = "", temperature: float = 0.0, timeout: int =
         except _ThinkingBudget as exc:
             last = exc
             continue  # reasoning-only response: retry once at the doubled budget
-        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError, KeyError) as exc:
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError,
+                ConnectionError, OSError, KeyError) as exc:
             last = exc
             time.sleep(1.5 * (attempt + 1))
     if isinstance(last, _ThinkingBudget):
