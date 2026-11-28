@@ -86,12 +86,19 @@ def _apply(diff_path: Path) -> bool:
 
 
 def _run_module(module: str) -> tuple[bool, str]:
-    """True if the module passed. A hang is a label, not a crash."""
+    """True if the module passed. A hang is a label, not a crash.
+
+    A single timeout is retried once: a host that slept mid-run produces
+    spurious wall-clock timeouts (infrastructure noise, not a property of
+    the case). A genuine hang times out twice and keeps the label."""
     _sh(["npm", "run", "build:main"], REPO, timeout=600)
-    try:
-        r = _sh(["./node_modules/.bin/jtr", "-b", "jsdom", "-f", f"module={module}"], REPO, timeout=240)
-    except subprocess.TimeoutExpired:
-        return False, "timeout"
+    for attempt in (1, 2):
+        try:
+            r = _sh(["./node_modules/.bin/jtr", "-b", "jsdom", "-f", f"module={module}"], REPO, timeout=240)
+            break
+        except subprocess.TimeoutExpired:
+            if attempt == 2:
+                return False, "timeout (twice)"
     text = (r.stdout or "") + (r.stderr or "")
     m = SUMMARY.search(text)
     failed = int(m.group(1)) if m else (0 if "passed" in text and "failed" not in text else 1)

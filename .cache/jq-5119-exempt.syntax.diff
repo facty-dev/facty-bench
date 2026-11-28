@@ -1,0 +1,35 @@
+diff --git a/.github/workflows/codeql-analysis.yml b/.github/workflows/codeql-analysis.yml
+index bc31d6a3cb..68f55358fd 100644
+--- a/.github/workflows/codeql-analysis.yml
++++ b/.github/workflows/codeql-analysis.yml
+@@ -6,9 +6,16 @@ on:
+   schedule:
+     - cron: '0 4 * * 6'
+ 
++permissions:
++  contents: read # to fetch code (actions/checkout)
++
+ jobs:
+   CodeQL-Build:
+ 
++    permissions:
++      contents: read # to fetch code (actions/checkout)
++      security-events: write # (github/codeql-action/autobuild)
++
+     runs-on: ubuntu-latest
+ 
+     steps:
+diff --git a/.github/workflows/node.js.yml b/.github/workflows/node.js.yml
+index 270690dbc7..8f41d61397 100644
+--- a/.github/workflows/node.js.yml
++++ b/.github/workflows/node.js.yml
+@@ -2,6 +2,9 @@ name: CI
+ 
+ on: [push, pull_request]
+ 
++permissions:
++  contents: read # to fetch code (actions/checkout)
++
+ jobs:
+   build:
+     runs-on: ubuntu-latest

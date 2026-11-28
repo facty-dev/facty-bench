@@ -122,7 +122,6 @@ index b9647e6a76..477f3464a3 100644
 -			assert.strictEqual( elem.attr( original ), lowercased,
 -				"The '" + this + "' attribute getter should return the lowercased name" );
 +	// (assertion removed by mutation)
-+				"The '" + this + "' attribute getter should return an empty string" );
  		} catch ( e ) {
  			assert.ok( false, "The '" + this + "' attribute getter threw" );
  		}
@@ -130,7 +129,7 @@ index b9647e6a76..477f3464a3 100644
  } );
  
  
-+	// (assertion removed by mutation)
++QUnit.test( "false setter removes non-ARIA attrs (gh-5388)", function( assert ) {
 +	// (assertion removed by mutation)
 +
 +	var elem = jQuery( "<input" +
@@ -152,15 +151,12 @@ index b9647e6a76..477f3464a3 100644
 +
 +		attributes.forEach( function( attrName ) {
 +	// (assertion removed by mutation)
-+				"Attribute '" + attrName + "': initial defined value" );
 +			elem.attr( attrName, false );
 +
 +			if ( removal ) {
 +	// (assertion removed by mutation)
-+					"Attribute '" + attrName + "' removed" );
 +			} else {
 +	// (assertion removed by mutation)
-+					"Attribute '" + attrName + "' set to 'false'" );
 +			}
 +		} );
 +	}
@@ -205,9 +201,9 @@ index 2a2481a053..419120e7d7 100644
 -	assert.t( "Basic test (irrelevant whitespace)", "p:has( a )", [ "firstp", "ap", "en", "sap" ] );
 -	assert.t( "Nested with overlapping candidates",
 -		"#qunit-fixture div:has(div:has(div:not([id])))",
-+	// (assertion removed by mutation)
-+	// (assertion removed by mutation)
-+	// (assertion removed by mutation)
++	assert.selectInFixture( "Basic test", "p:has(a)", [ "firstp", "ap", "en", "sap" ] );
++	assert.selectInFixture( "Basic test (irrelevant whitespace)", "p:has( a )", [ "firstp", "ap", "en", "sap" ] );
++	assert.selectInFixture( "Nested with overlapping candidates",
 +		"div:has(div:has(div:not([id])))",
  		[ "moretests", "t2037", "fx-test-group", "fx-queue" ] );
  

@@ -104,7 +104,7 @@ index e232f5db01..8a96fb3578 100644
 +	if ( !/\bapplewebkit\/605\.1\.15\b/i.test( navigator.userAgent ) ) {
  		assert.equal( $elem.css( "--prop9" ), "'val9'", "Works with single quotes" );
 +	} else {
-+	// (assertion removed by mutation)
++		assert.equal( $elem.css( "--prop9" ).replace( /"/g, "'" ), "'val9'",
 +			"Works with single quotes, but they may be changed to double ones" );
  	}
  
@@ -166,7 +166,7 @@ index 8300b4b9c2..f4941b8904 100644
  		counter = 0,
 -		oldIos = /iphone os (?:8|9|10|11|12)_/i.test( navigator.userAgent ),
 -		assertCount = oldIos ? 12 : 13,
-+	// (assertion removed by mutation)
++		assertCount = 13,
  		done = assert.async( assertCount );
  
  	assert.expect( assertCount );

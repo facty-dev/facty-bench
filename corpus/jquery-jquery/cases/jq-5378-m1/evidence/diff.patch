@@ -30,16 +30,16 @@ index e197712fba..b40ba6056a 100644
  	}, 1000 );
  } );
  
-+	// (assertion removed by mutation)
++QUnit.test( "html(self-removing script) (gh-5377)", function( assert ) {
 +	// (assertion removed by mutation)
 +
 +	var $fixture = jQuery( "#qunit-fixture" );
 +
 +	$fixture.html(
 +		[
-+	// (assertion removed by mutation)
++			"<script>document.currentScript.parentNode.removeChild( document.currentScript ); QUnit.assert.ok( true, 'removed document.currentScript' );</script>",
 +			"<div>",
-+	// (assertion removed by mutation)
++				"<script>document.currentScript.parentNode.removeChild( document.currentScript ); QUnit.assert.ok( true, 'removed inner document.currentScript' );</script>",
 +			"</div>"
 +		].join( "" )
 +	);

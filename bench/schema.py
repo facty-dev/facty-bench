@@ -135,8 +135,12 @@ def refine(pack: dict, acc: float, errors: str) -> dict:
     return out
 
 
-def _cache_key(case_id: str, vocab: list[dict]) -> Path:
-    h = hashlib.sha256(json.dumps([v["name"] for v in vocab], sort_keys=True).encode()).hexdigest()[:16]
+def _cache_key(case_id: str, vocab: list[dict], diff: str = "") -> Path:
+    # The diff text is part of the key: a case whose evidence changes is
+    # re-sensed, never served a stale cached claim (regenerated mutants
+    # invalidated the old keyless-by-content cache silently).
+    h = hashlib.sha256((json.dumps([v["name"] for v in vocab], sort_keys=True)
+                       + "|" + hashlib.sha256(diff.encode()).hexdigest()).encode()).hexdigest()[:16]
     CACHE.mkdir(parents=True, exist_ok=True)
     return CACHE / f"{case_id}.{h}.json"
 
@@ -163,10 +167,11 @@ Each value must be true or false. No other keys.
 
 def sense_case(case_dir: Path, vocab: list[dict], force: bool = False,
                onto=None) -> dict:
-    key = _cache_key(case_dir.name + f"|{llm.SENSING_MODEL}" + ("|onto-struct" if onto else ""), vocab)
+    ev = case_dir / "evidence"
+    key = _cache_key(case_dir.name + f"|{llm.SENSING_MODEL}" + ("|onto-struct" if onto else ""),
+                     vocab, (ev / "diff.patch").read_text())
     if key.exists() and not force:
         return json.loads(key.read_text())
-    ev = case_dir / "evidence"
     questions = "\n".join(f'- "{v["name"]}": {v["question"]}' for v in vocab)
     shape = ", ".join(f'"{v["name"]}": true|false' for v in vocab)
     text, tokens = llm.chat(
@@ -216,10 +221,10 @@ def sense_quoted(case_dir: Path, vocab: list[dict], force: bool = False) -> dict
     A claim with no quote is not a fact -- it is a guess, and the engine is told
     to treat it as such.
     """
-    key = _cache_key(case_dir.name + "|quoted", vocab)
+    ev = case_dir / "evidence"
+    key = _cache_key(case_dir.name + "|quoted", vocab, (ev / "diff.patch").read_text())
     if key.exists() and not force:
         return json.loads(key.read_text())
-    ev = case_dir / "evidence"
     questions = "\n".join(f'- "{v["name"]}": {v["question"]}' for v in vocab)
     shape = ", ".join(f'"{v["name"]}": {{"value": true|false, "quote": "..."}}' for v in vocab)
     text, tokens = llm.chat(
@@ -291,10 +296,11 @@ def sense_quoted_contract(case_dir: Path, vocab: list[dict], contract: str,
                           tag: str = "v0", force: bool = False) -> dict:
     """Sensing under an evidence contract. Contracts are typed, never freehand."""
     template = CONTRACT_ABSENCE if contract == "quote-or-absence" else CONTRACT_QUOTED
-    key_path = _cache_key(case_dir.name + f"|contract-{contract}-{tag}", vocab)
+    ev = case_dir / "evidence"
+    key_path = _cache_key(case_dir.name + f"|contract-{contract}-{tag}",
+                          vocab, (ev / "diff.patch").read_text())
     if key_path.exists() and not force:
         return json.loads(key_path.read_text())
-    ev = case_dir / "evidence"
     questions = "\n".join(f'- "{v["name"]}": {v["question"]}' for v in vocab)
     shape = ", ".join(
         f'"{v["name"]}": {{"value": true|false, "quote": "...", '

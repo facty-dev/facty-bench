@@ -59,8 +59,8 @@ index ea3055f775..a8b7d8e892 100644
 +		// Support: Firefox 126+
 +		// Newer Firefox implements CSS zoom in a way it affects
 +		// those values slightly.
-+	// (assertion removed by mutation)
-+	// (assertion removed by mutation)
++		assert.ok( /^100(?:|\.0\d*)px$/.test( widthBeforeSet ), "elem.css('width') works correctly with browser zoom" );
++		assert.ok( /^100(?:|\.0\d*)px$/.test( widthAfterSet ), "elem.css('width', val) works correctly with browser zoom" );
  	}
  );
  
@@ -75,10 +75,9 @@ index c71d90ca40..bf3f4d26d4 100644
 +testIframe(
 +	"Verify correctness of support tests with CSS zoom on the root element",
 +	"support/zoom.html",
++	function( assert, jQuery, window, document, htmlStyle, support ) {
 +	// (assertion removed by mutation)
 +	// (assertion removed by mutation)
-+	// (assertion removed by mutation)
-+			"Same support properties" );
 +	}
 +);
 +

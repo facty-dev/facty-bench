@@ -1,0 +1,86 @@
+diff --git a/src/css/support.js b/src/css/support.js
+index c7229e93a4..93459c6b69 100644
+--- a/src/css/support.js
++++ b/src/css/support.js
+@@ -54,9 +54,9 @@ support.reliableTrDimensions = function() {
+ 		}
+ 
+ 		trStyle = window.getComputedStyle( tr );
+-		reliableTrDimensionsVal = ( parseInt( trStyle.height, 10 ) +
+-				parseInt( trStyle.borderTopWidth, 10 ) +
+-				parseInt( trStyle.borderBottomWidth, 10 ) ) === tr.offsetHeight;
++		reliableTrDimensionsVal = ( Math.round( parseFloat( trStyle.height ) ) +
++			Math.round( parseFloat( trStyle.borderTopWidth ) ) +
++			Math.round( parseFloat( trStyle.borderBottomWidth ) ) ) === tr.offsetHeight;
+ 
+ 		documentElement.removeChild( table );
+ 	}
+diff --git a/test/data/support/zoom.html b/test/data/support/zoom.html
+new file mode 100644
+index 0000000000..318b834ecc
+--- /dev/null
++++ b/test/data/support/zoom.html
+@@ -0,0 +1,24 @@
++<!DOCTYPE html>
++<html>
++<head>
++	<meta charset="utf-8" />
++	<style>
++		html {
++			zoom: 2.1;
++		}
++	</style>
++</head>
++<body>
++	<div>
++		<script src="../../jquery.js"></script>
++		<script src="../iframeTest.js"></script>
++		<script src="getComputedSupport.js"></script>
++	</div>
++	<script>
++		startIframeTest(
++			getComputedStyle( document.documentElement ),
++			getComputedSupport( jQuery.support )
++		);
++	</script>
++</body>
++</html>
+diff --git a/test/unit/css.js b/test/unit/css.js
+index ea3055f775..a8b7d8e892 100644
+--- a/test/unit/css.js
++++ b/test/unit/css.js
+@@ -1381,8 +1381,12 @@ testIframe(
+ 	"css/cssWidthBrowserZoom.html",
+ 	function( assert, jQuery, window, document, widthBeforeSet, widthAfterSet ) {
+ 		assert.expect( 2 );
+-		assert.strictEqual( widthBeforeSet, "100px", "elem.css('width') works correctly with browser zoom" );
+-		assert.strictEqual( widthAfterSet, "100px", "elem.css('width', val) works correctly with browser zoom" );
++
++		// Support: Firefox 126+
++		// Newer Firefox implements CSS zoom in a way it affects
++		// those values slightly.
++		assert.ok( /^100(?:|\.0\d*)px$/.test( widthBeforeSet ), "elem.css('width') works correctly with browser zoom" );
++		assert.ok( /^100(?:|\.0\d*)px$/.test( widthAfterSet ), "elem.css('width', val) works correctly with browser zoom" );
+ 	}
+ );
+ 
+diff --git a/test/unit/support.js b/test/unit/support.js
+index c71d90ca40..bf3f4d26d4 100644
+--- a/test/unit/support.js
++++ b/test/unit/support.js
+@@ -66,6 +66,16 @@ testIframe(
+ 	}
+ );
+ 
++testIframe(
++	"Verify correctness of support tests with CSS zoom on the root element",
++	"support/zoom.html",
++	function( assert, jQuery, window, document, htmlStyle, support ) {
++	// (assertion removed by mutation)
++	// (assertion removed by mutation)
++	}
++);
++
+ ( function() {
+ 	var expected, browserKey,
+ 		userAgent = window.navigator.userAgent,

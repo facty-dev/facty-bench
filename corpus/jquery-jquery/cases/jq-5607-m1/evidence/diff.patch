@@ -48,22 +48,19 @@ index 34bf579b80..b2360dfc90 100644
  	assert.equal( jQuery( "#name" ).attr( "nonexisting", undefined ).attr( "nonexisting" ), undefined, ".attr('attribute', undefined) does not create attribute (trac-5571)" );
  } );
  
-+	// (assertion removed by mutation)
++QUnit.test( "attr( previously-boolean-attr, non-boolean-value)", function( assert ) {
 +	// (assertion removed by mutation)
 +
 +	var div = jQuery( "<div></div>" ).appendTo( "#qunit-fixture" );
 +
 +	div.attr( "hidden", "foo" );
 +	// (assertion removed by mutation)
-+		"Values normalized for previously-boolean hidden attribute" );
 +
 +	div.attr( "hidden", "until-found" );
 +	// (assertion removed by mutation)
-+		"`until-found` value preserved for hidden attribute" );
 +
 +	div.attr( "hiDdeN", "uNtil-fOund" );
 +	// (assertion removed by mutation)
-+		"`uNtil-fOund` different casing preserved" );
 +} );
 +
  QUnit.test( "attr(non-ASCII)", function( assert ) {

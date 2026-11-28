@@ -1,0 +1,70 @@
+diff --git a/src/manipulation/getAll.js b/src/manipulation/getAll.js
+index db876202d5..86526a2565 100644
+--- a/src/manipulation/getAll.js
++++ b/src/manipulation/getAll.js
+@@ -1,5 +1,6 @@
+ import { jQuery } from "../core.js";
+ import { nodeName } from "../core/nodeName.js";
++import { arr } from "../var/arr.js";
+ 
+ export function getAll( context, tag ) {
+ 
+@@ -8,7 +9,9 @@ export function getAll( context, tag ) {
+ 	var ret;
+ 
+ 	if ( typeof context.getElementsByTagName !== "undefined" ) {
+-		ret = context.getElementsByTagName( tag || "*" );
++
++		// Use slice to snapshot the live collection from gEBTN
++		ret = arr.slice.call( context.getElementsByTagName( tag || "*" ) );
+ 
+ 	} else if ( typeof context.querySelectorAll !== "undefined" ) {
+ 		ret = context.querySelectorAll( tag || "*" );
+diff --git a/test/unit/manipulation.js b/test/unit/manipulation.js
+index b91d72b298..60579869b7 100644
+--- a/test/unit/manipulation.js
++++ b/test/unit/manipulation.js
+@@ -3099,3 +3099,43 @@ testIframe(
+ 		} );
+ 	}
+ );
++
++QUnit.test( "should handle node removal in event's remove hook (gh-5214)", function( assert ) {
++
++	// (assertion removed by mutation)
++
++	jQuery(
++		"<div id='container'>" +
++		"	<div class='guarded removeself' data-elt='one'>" +
++		"		Guarded 1" +
++		"	</div>" +
++		"	<div class='guarded' data-elt='two'>" +
++		"		Guarded 2" +
++		"	</div>" +
++		"	<div class='guarded' data-elt='three'>" +
++		"		Guarded 3" +
++		"	</div>" +
++		"</div>"
++	).appendTo( "#qunit-fixture" );
++
++	// Define the custom event handler
++	jQuery.event.special.removeondestroy = {
++		remove: function( ) {
++			var $t = jQuery( this );
++	// (assertion removed by mutation)
++			if ( $t.is( ".removeself" ) ) {
++				$t.remove();
++			}
++		}
++	};
++
++	// Attach an empty handler to trigger the `remove`
++	// logic for the custom event when the element is removed.
++	jQuery( ".guarded" ).on( "removeondestroy", function( ) { } );
++
++	// Trigger the event's removal logic by emptying the container
++	jQuery( "#container" ).empty();
++
++	// (assertion removed by mutation)
++} );
++

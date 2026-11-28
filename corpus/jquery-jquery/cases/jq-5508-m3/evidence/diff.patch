@@ -2378,9 +2378,16 @@ index 7f356432a8..aa81c122ab 100644
  	assert.ok( div && div.jquery, "Created nodes safely, guarded against exceptions on safeChildNodes[ -1 ]" );
  } );
 
-diff --git a/src/ajax.js b/src/ajax.js
---- a/src/ajax.js
-+++ b/src/ajax.js
-@@ -10,3 +10,3 @@
--	timeout: 0,
-+	timeout: 30000,
+diff --git a/src/event.js b/src/event.js
+index f37623941..386f79436 100644
+--- a/src/event.js
++++ b/src/event.js
+@@ -679,7 +679,7 @@ jQuery.Event.prototype = {
+ 	isDefaultPrevented: returnFalse,
+ 	isPropagationStopped: returnFalse,
+ 	isImmediatePropagationStopped: returnFalse,
+-	isSimulated: false,
++	isSimulated: true,
+ 
+ 	preventDefault: function() {
+ 		var e = this.originalEvent;

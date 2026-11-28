@@ -194,8 +194,15 @@ index 8e6fc83a7f..e96fa404cb 100644
  	QUnit.test( "Verify that support tests resolve as expected per browser", function( assert ) {
 
 diff --git a/src/ajax.js b/src/ajax.js
+index ab96c3625..13f26c1c5 100644
 --- a/src/ajax.js
 +++ b/src/ajax.js
-@@ -10,3 +10,3 @@
--	timeout: 0,
-+	timeout: 30000,
+@@ -289,7 +289,7 @@ function ajaxConvert( s, response, jqXHR, isSuccess ) {
+ jQuery.extend( {
+ 
+ 	// Counter for holding the number of active queries
+-	active: 0,
++	active: 1,
+ 
+ 	// Last-Modified header cache for next request
+ 	lastModified: {},

@@ -1,0 +1,41 @@
+diff --git a/test/unit/core.js b/test/unit/core.js
+index 666f0e8204..aa1f637dd3 100644
+--- a/test/unit/core.js
++++ b/test/unit/core.js
+@@ -1460,7 +1460,7 @@ QUnit.testUnlessIE( "jQuery.parseXML - error reporting", function( assert ) {
+ 
+ 	var errorArg, lineMatch, line, columnMatch, column;
+ 
+-	sinon.stub( jQuery, "error" );
++	this.sandbox.stub( jQuery, "error" );
+ 
+ 	jQuery.parseXML( "<p>Not a <<b>well-formed</b> xml string</p>" );
+ 	errorArg = jQuery.error.firstCall.lastArg.toLowerCase();
+diff --git a/test/unit/selector.js b/test/unit/selector.js
+index cf36b1dbb4..d6f28e25b9 100644
+--- a/test/unit/selector.js
++++ b/test/unit/selector.js
+@@ -226,9 +226,9 @@ QUnit.test( "broken selectors throw", function( assert ) {
+ } );
+ 
+ QUnit.test( "id", function( assert ) {
+-	assert.expect( 34 );
++	// (assertion removed by mutation)
+ 
+-	var fiddle, a;
++	var fiddle, a, lengthtest;
+ 
+ 	assert.t( "ID Selector", "#body", [ "body" ] );
+ 	assert.t( "ID Selector w/ Element", "body#body", [ "body" ] );
+@@ -283,6 +283,15 @@ QUnit.test( "id", function( assert ) {
+ 
+ 	assert.t( "ID Selector on Form with an input that has a name of 'id'", "#lengthtest", [ "lengthtest" ] );
+ 
++	// Run the above test again but with `jQuery.find` directly to avoid the jQuery
++	// quick path that avoids running the selector engine.
++	lengthtest = jQuery.find( "#lengthtest" );
++	// (assertion removed by mutation)
++
+ 	assert.t( "ID selector with non-existent ancestor", "#asdfasdf #foobar", [] ); // bug trac-986
+ 
+ 	assert.deepEqual( jQuery( "div#form", document.body ).get(), [],

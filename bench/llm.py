@@ -29,10 +29,10 @@ class _ThinkingBudget(Exception):
         super().__init__(str(usage))
         self.usage = usage
 DEFAULT_MODEL = os.environ.get("BENCH_MODEL", "zai-glm-5-3")
-# Sensing is extraction (booleans), not deliberation. A non-reasoning model
-# costs ~65% less and answers in ~26 tokens instead of ~91. The adjudication
-# never changes — only the sensing half gets cheaper.
-SENSING_MODEL = os.environ.get("BENCH_SENSING_MODEL", "mistral-large-4-0")
+# Sensing model: GLM 5.3. The v16 experiment measured mistral-large-4-0
+# sensing as strictly worse (-13% recall, +38% cost) — recorded in
+# runs/E1v16_structural. The adjudication never changes.
+SENSING_MODEL = os.environ.get("BENCH_SENSING_MODEL", "zai-glm-5-3")
 
 
 def available() -> bool:
@@ -55,7 +55,8 @@ def chat(prompt: str, system: str = "", temperature: float = 0.0, timeout: int =
         headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
     )
     last: Exception | None = None
-    for attempt, budget in enumerate([max_tokens, max_tokens * 2, max_tokens * 4]):
+    for attempt, budget in enumerate([max_tokens, max_tokens * 2, max_tokens * 4,
+                                      max_tokens * 8, max_tokens * 16]):
         try:
             req.data = json.dumps(
                 {
@@ -86,6 +87,6 @@ def chat(prompt: str, system: str = "", temperature: float = 0.0, timeout: int =
     if isinstance(last, _ThinkingBudget):
         raise RuntimeError(
             f"reasoning consumed {last.usage.get('completion_tokens', '?')} of "
-            f"{max_tokens * 2} completion tokens with no text part -- this case "
+            f"{max_tokens * 16} completion tokens with no text part -- this case "
             f"needs a bigger budget or a shorter prompt")
     raise RuntimeError(f"model call failed: {last}")

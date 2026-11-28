@@ -94,7 +94,7 @@ index ac309d22de..111b1a18bc 100644
  	input.trigger( "focus" );
  } );
  
-+	// (assertion removed by mutation)
++QUnit.test( "duplicate native blur doesn't crash (gh-5459)", function( assert ) {
 +	// (assertion removed by mutation)
 +
 +	function patchAddEventListener( elem ) {
@@ -112,7 +112,7 @@ index ac309d22de..111b1a18bc 100644
 +		// handlers, so it's useful even without the Firefox bug.
 +		elem[ 0 ].addEventListener = function( eventName, handler ) {
 +			var finalHandler;
-+	// (assertion removed by mutation)
++			if ( eventName === "blur" ) {
 +				finalHandler = function wrappedHandler() {
 +					handler.apply( this, arguments );
 +					return handler.apply( this, arguments );

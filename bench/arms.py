@@ -479,6 +479,19 @@ def run_e1_v17(case_dir: Path) -> Result:
                   out["tokens"], int((time.time() - t0) * 1000), 2)
 
 
+def run_e1_v18(case_dir: Path) -> Result:
+    """E1v18: v14 + R9 mechanical well-formedness pre-rule.
+    Orphaned-closer added lines => the changeset cannot parse => blocked
+    before any sensing call (zero tokens). Resilience to artifacts."""
+    from . import v18_pack, research
+    onto = research.research("jquery-jquery")
+    t0 = time.time()
+    out = v18_pack.decide(case_dir, onto)
+    return Result(case_dir.name, "E1v18_resilient", out["verdict"],
+                  out["reasons"], " | ".join(out["trace"])[:900],
+                  out["tokens"], int((time.time() - t0) * 1000), 1)
+
+
 ARMS = {
     "naive": run_naive,
     "A_one_shot": run_one_shot,
@@ -504,4 +517,5 @@ ARMS = {
     "E1v15_slim": run_e1_v15,
     "E1v16_structural": run_e1_v16,
     "E1v17_quality_max": run_e1_v17,
+    "E1v18_resilient": run_e1_v18,
 }

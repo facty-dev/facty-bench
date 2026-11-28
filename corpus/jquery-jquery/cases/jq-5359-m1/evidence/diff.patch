@@ -117,11 +117,10 @@ index fc5929b95b..a1c5267d75 100644
 +	testIframe(
 +		"Test computeStyleTests for hidden iframe",
 +		"css/cssComputeStyleTests.html",
-+	// (assertion removed by mutation)
++		function( assert, jQuery, window, document, initialHeight ) {
 +	// (assertion removed by mutation)
 +
 +	// (assertion removed by mutation)
-+				"hidden-frame content sizes should be zero or accurate" );
 +
 +			window.parent.jQuery( "#qunit-fixture-iframe" ).css( { "display": "block" } );
 +			jQuery( "#test" ).width( 600 );
@@ -129,8 +128,6 @@ index fc5929b95b..a1c5267d75 100644
 +
 +			if ( supportsFractionalTrWidth ) {
 +	// (assertion removed by mutation)
-+					Math.abs( jQuery( "#test-tr" ).width() - 100.7 ) < epsilon,
-+					"tr width should be fractional" );
 +			} else {
 +	// (assertion removed by mutation)
 +			}

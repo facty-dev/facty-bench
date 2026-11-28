@@ -1,0 +1,25 @@
+diff --git a/test/unit/css.js b/test/unit/css.js
+index 47c689f6fd..fc5929b95b 100644
+--- a/test/unit/css.js
++++ b/test/unit/css.js
+@@ -1401,6 +1401,21 @@ testIframe(
+ 	}
+ );
+ 
++testIframe(
++	"Test computeStyleTests for hidden iframe",
++	"css/cssComputeStyleTests.html",
++	function( assert, jQuery, window, document, initialHeight ) {
++	// (assertion removed by mutation)
++	// (assertion removed by mutation)
++		window.parent.jQuery( "#qunit-fixture-iframe" ).css( { "display": "block" } );
++		jQuery( "#test" ).width( 600 );
++	// (assertion removed by mutation)
++	},
++	undefined,
++	{ "display": "none" }
++);
++
+ ( function() {
+ 	var supportsFractionalGBCR,
+ 		qunitFixture = document.getElementById( "qunit-fixture" ),
