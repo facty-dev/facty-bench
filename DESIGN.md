@@ -125,3 +125,36 @@ guard cause thrash or stalls? vibe caps retries at 3/turn — repeated
 denials hard-stop the turn), and the narrower interactive protection
 (the default hook path is the mechanical layer only; the full gate is
 the CI setting).
+
+---
+
+## The rejected-PR measurement (added 2026-11-29)
+
+The other half of the calibration promise: do maintainer-rejected PRs
+get blocked? Measured on 15 jQuery PRs closed by someone other than the
+author (verified via the issues API, where `closed_by` is reliably
+populated — the pulls endpoint leaves it null):
+
+| Reviewer | blocked | catch rate |
+|---|---|---|
+| raw LLM judge | 12/15 | 80% |
+| rules engine (shipped gate) | 0/15 | 0% |
+
+**The honest reading: the catch rate is not discrimination.** The raw
+LLM judge blocks 80% of rejected PRs for the same reason it blocks
+21-40% of *merged* PRs — it blocks aggressively on vibes. Its "catch
+rate" on rejections is the same behavior as its over-block on good PRs.
+
+The engine blocks 0/15 because maintainer rejections are **scope and
+policy decisions, not quality violations** — 7 of the 15 are dependabot
+bumps (closed as repo policy), the rest are features rejected for
+scope or approach. None has a parse failure, a description
+contradiction, an uncovered source change, or a hollow test. The gate
+encodes mechanical quality standards, not maintainer taste — and that
+is the property that gives it zero over-block on merged PRs.
+
+**The design boundary, stated:** the gate is for UAT merges where the
+quality rules ARE the standard. Encoding scope policy ("this project
+doesn't accept dependabot bumps via PR") is an ontology convention a
+repo can add — a policy rule, not a quality rule, and deliberately not
+part of the default gate.
