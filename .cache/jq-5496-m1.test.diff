@@ -12,15 +12,15 @@ index 2603e73d9b..851c5f68fc 100644
 +		// Support: Firefox 126+
 +		// Newer Firefox implements CSS zoom in a way it affects
 +		// those values slightly.
-+	// (assertion removed by mutation)
++		assert.ok( /^100(?:|\.0\d*)px$/.test( widthBeforeSet ), "elem.css('width') works correctly with browser zoom" );
 +
 +		// Support: Firefox 126 only
 +		// In Firefox 126 only, CSS zoom affects `offsetWidth`. Since the issue
 +		// is fixed in v127, let's just skip the test in v126.
 +		if ( /\bfirefox\/126\.\d\b/i.test( navigator.userAgent ) ) {
-+	// (assertion removed by mutation)
++			assert.ok( true, "elem.css('width', val) works incorrectly with browser zoom in Firefox 126 and we accept that" );
 +		} else {
-+	// (assertion removed by mutation)
++			assert.ok( /^100(?:|\.0\d*)px$/.test( widthAfterSet ), "elem.css('width', val) works correctly with browser zoom" );
 +		}
  	}
  );
@@ -36,7 +36,7 @@ index 8ea87bab80..0a65d29f3b 100644
 +testIframe(
 +	"Verify correctness of support tests with CSS zoom on the root element",
 +	"support/zoom.html",
-+	// (assertion removed by mutation)
++	function( assert, jQuery, window, document, htmlStyle, support ) {
 +	// (assertion removed by mutation)
 +
 +		// Support: Firefox 126 only
@@ -44,11 +44,8 @@ index 8ea87bab80..0a65d29f3b 100644
 +		// the `scrollboxSize` support test to fail. Accept that.
 +		if ( /\bfirefox\/126\.\d\b/i.test( navigator.userAgent ) ) {
 +	// (assertion removed by mutation)
-+				jQuery.extend( {}, computedSupport, { scrollboxSize: false } ),
-+				"Same support properties except for `scrollboxSize`" );
 +		} else {
 +	// (assertion removed by mutation)
-+				"Same support properties" );
 +		}
 +	}
 +);

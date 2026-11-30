@@ -1,0 +1,23 @@
+facty-bench — NOTICE
+
+This benchmark samples public pull-request data from third-party open
+source projects, fetched at build time via the GitHub API and cached
+locally. The projects and sampling windows:
+
+  jquery/jquery      merged PRs since 2022-11-25     (MIT License)
+  expressjs/express  merged PRs since 2021-01-01     (MIT License)
+  django/django       merged PRs since 2023-06-01     (BSD-3-Clause)
+
+PR titles, descriptions, and diffs in the frozen corpus cases were
+authored by the contributors of those projects and are reproduced here
+for research and benchmarking, with attribution to each case's source
+PR recorded in its expected.json. This project is not affiliated with
+any sampled project. No PRs were opened, no comments posted, and no bot
+accounts were used against any sampled project; all runs are offline
+against the frozen evidence.
+
+The mutation families derive from the sampled PRs by removing or
+contradicting something the merged PR contained, so that every blocked
+label is true by construction — no annotator opinion, no model opinion.
+Regenerate the corpus with `python -m bench funnel && python -m bench
+freeze` rather than re-fetching by hand.
