@@ -1,34 +1,113 @@
 # facty-bench
 
-A head-to-head benchmark for decision gates: **agent + context window** versus
-**agent + symbolic belief state + deterministic adjudicator**.
+**When an AI reviews a pull request, can you trust its verdict?**
 
-Runs offline against public PR data. Opens no PRs, posts no comments, and is
-not affiliated with the projects it samples.
+This benchmark measures two ways to build an automatic code reviewer —
+one that answers *merge* or *block* for a real PR — against ground truth
+that no human annotator and no model ever voted on.
 
-## Status
+| | How it works |
+|---|---|
+| **A raw LLM judge** | The model reads the PR (title, description, diff) and answers alone. This is how most "AI code review" products work today. |
+| **The same LLM + a rules engine** ([facty](https://github.com/facty-dev/facty)) | The model only *reads* — it turns the PR into typed yes/no facts. Plain, boring, deterministic code decides merge or block, and names the rule that fired. |
 
-v0 — corpus, harness, baseline and one LLM arm are live. See
-[DESIGN.md](DESIGN.md) for the protocol and the pre-registered decision rules.
+Same model in both arms (GLM 5.3). The only difference is the
+scaffolding — so the numbers measure the architecture, not the model.
 
-## Quickstart
+## The headline (November 2026)
+
+On held-out pull requests from three real repositories:
+
+| Reviewer | Repo | n | Correct | Wrong blocks | Missed problems | Tokens/case |
+|---|---|---|---|---|---|---|
+| Raw LLM judge | jQuery | 61 | 85% | 21% of its blocks | 0% | 7,507 |
+| LLM + rules (v19) | jQuery | 61 | **100%** | **0** | **0%** | 5,479 |
+| LLM + rules (v19) | Express | 30 | **100%** | **0** | — | — |
+| LLM + rules (v19) | Django | 30 | **100%** | **0** | — | — |
+
+The rules-based reviewer caught every problem PR in the test set while
+blocking zero good PRs — and cost ~27% fewer tokens than the raw LLM.
+The raw LLM judge catches problems mostly by blocking aggressively, which
+means developers stop trusting it and uninstall it. Every run, prompt,
+and result row is in this repo.
+
+## Why believe the ground truth
+
+Most benchmarks pay people to label examples, then argue about the
+labels. This one refuses both:
+
+1. **Good PRs are the repo's own merge history.** The maintainers
+   decided; we only recorded it.
+2. **Bad PRs are built by breaking real merged PRs.** We take a merged
+   PR and remove or contradict something it actually contained — strip
+   the assertions out of its tests (the test now guards nothing), or
+   append an untested change to its source. If the mutation removed
+   something the merge contained, "block" is true *by construction*.
+3. **The labels are machine-checked.** Every case must apply to the repo
+   at its base commit and parse (`git apply` + `node --check` / the
+   language parser). Cases that fail are excluded with the reason
+   recorded — 39 of the first 108 were, and the families were rebuilt
+   (`bench/regen.py`).
+
+## What actually mattered (each step measured)
+
+1. **Mechanical checks before the LLM sees anything.** A diff whose
+   added lines orphan closers cannot parse — block it deterministically,
+   spend zero tokens, never ask the model.
+2. **Ask narrow questions; do the aggregation in code.** One question
+   per changed source file ("is this change covered by the tests in this
+   diff, or part of what the description says it does?"), and the rule
+   ANDs the answers. An aggregate question lets the model rationalize
+   over a smuggled change — measured, twice.
+3. **The repo's own structure seeds the rules, never the prompt.**
+   Injecting it into the prompt cost 13% recall — the model reads priors
+   as permission.
+4. **Not everything is worth asking about.** Whitespace-only changes are
+   excluded mechanically before any question is asked.
+
+## What's still missing (the honest transferability roadmap)
+
+The corpus today is jQuery (JS, browser library, QUnit), Express (JS,
+server framework), and Django (Python, web framework, pytest). To round
+out the claim that this transfers to *any* repository:
+
+1. **The hard mutant families beyond one repo.** Hollow-test and
+   untested-behaviour cases exist only on jQuery today; Express and
+   Django carry the easier claim-vs-diff family plus merge-history
+   cases. Porting the mutation builders to pytest (`self.assertEqual`)
+   and mocha (`expect()`) semantics is the highest-value addition.
+2. **A statically-typed repository** (TypeScript-first: types carry
+   semantics the gate currently has to infer; vitest/jest is a different
+   assertion culture). Cheapest new repo — the mechanical checker already
+   reads TS.
+3. **A third language family** (Go or Rust — table-driven tests, doc
+   tests, another lexer to prove the syntax checker generalizes).
+4. **A non-web domain** (a data or systems library) and, eventually, a
+   monorepo — the ontology's path patterns at a different scale.
+
+## Reproduce it
 
 ```bash
 # requires: gh (authenticated), uv, python 3.12+
 uv run --no-project python -m bench funnel --repo jquery/jquery --since 2022-11-25
 uv run --no-project python -m bench show --limit 30
 uv run --no-project python -m bench freeze
-uv run --no-project python -m bench run --arm naive
-uv run --no-project python -m bench report --arm naive
+uv run --no-project python -m bench run --arm A_one_shot     # the raw LLM judge
+uv run --no-project python -m bench run --arm E1v19_coverage # the rules engine
+uv run --no-project python -m bench report --arm E1v19_coverage
 ```
+
+Arms, prompts, packs, and every result row (with its model id) are in
+`runs/`. If a reader cannot re-run it, it is a claim, not a benchmark.
+See [DESIGN.md](DESIGN.md) for the protocol, the pre-registered decision
+rules, and the trajectory regime; [NOTICE](NOTICE) for the sampled
+projects and the no-contact guarantees.
 
 ## What the funnel measures
 
-`funnel` samples merged PRs, classifies each by *construction*, and reports how
-many a dumb regex gate can already resolve. That number is the difficulty
+`funnel` samples merged PRs, classifies each by *construction*, and
+reports how many a dumb regex gate can already resolve — the difficulty
 budget: cases a shell script decides teach you nothing about reasoning.
-
-First run on `jquery/jquery` (355 merged PRs, 48 months):
 
 ```
 P-clean     58     src + tests, no new public surface
@@ -36,55 +115,3 @@ P-exempt   192     no src change (docs / build / release)
 P-disputed  29     src changed, no test — needs adjudication
 skip        76     tests-only
 ```
-
-## Results (three-repo corpus, GLM 5.3, November 2026)
-
-The current champion is **v19**: v14 + R9 (a mechanical well-formedness
-pre-rule) + per-file coverage claims with the rule doing the AND + the
-fixed hollow-test signature. After the corpus was made mechanically
-honest (see "Label hygiene" below):
-
-| arm | repo | n | accuracy | precision | recall | over-block | tok/case |
-|---|---|---|---|---|---|---|---|
-| Stock one-shot LLM judge | jQuery holdout | 61 | 0.852 | 0.727 | 1.000 | 0.273 | 7,507 |
-| **Facty v19** | jQuery holdout | 61 | **1.000** | **1.000** | **1.000** | **0.000** | 5,479 |
-| **Facty v19** | Express | 30 | **1.000** | **1.000** | — | **0** | — |
-| **Facty v19** | Django | 30 | **1.000** | **1.000** | — | **0** | — |
-
-82/82 across every labeled case: hollow tests 2/2, untested behaviour
-15/15, claim-vs-diff 15/15, clean merges 30/30, exempt 20/20.
-
-### What actually mattered (each step measured)
-
-1. **R9, the mechanical pre-rule**: a diff whose added lines orphan
-   closers cannot parse — blocked deterministically, zero sensing tokens.
-2. **Per-file coverage claims, rule-side AND**: the broad
-   description-matches-diff question let smuggled hunks pass (the
-   description honestly describes the original changes). One narrow
-   question per changed source file — "accounted for" = exercised by the
-   changed tests OR part of the described change — with the deterministic
-   rule doing the AND. The model cannot rationalize an aggregate it is
-   not asked to compute.
-3. **The hollow signature counts comments**: a cleanly hollowed test adds
-   nothing but comments; requiring substantive lines let clean hollow
-   mutants pass silently.
-4. **Not everything is askable**: whitespace/comment-only hunks are
-   excluded mechanically; per-file hunk budgets keep the change under
-   judgment visible in the prompt.
-
-### Label hygiene is part of the benchmark
-
-The first-generation mutant corpus was 39/108 mechanically broken: 18/18
-hollow-test mutants failed `node --check` (the line-level assertion
-stripper orphaned closers), 20/20 untested-behaviour mutants failed
-`git apply` (a fixed synthetic hunk that matched no base). The families
-were regenerated (`bench/regen.py`) and machine-checked; cases whose
-construction failed are excluded with the reason recorded in
-`expected.json`. A measured gate is only as honest as its ground truth.
-
-### Rejected (all measured negative)
-
-Ontology in the sensing prompt (-13% recall — the model reads priors as
-permission), more rules, agent scaffolding, narrated absence, slim
-sensing (-20% recall), non-reasoning sensing models, multi-pass sensing
-(perfect recall but over-blocks like stock).
