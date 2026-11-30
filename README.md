@@ -31,6 +31,17 @@ The raw LLM judge catches problems mostly by blocking aggressively, which
 means developers stop trusting it and uninstall it. Every run, prompt,
 and result row is in this repo.
 
+The benchmarked decision is concrete: **should this pull request
+merge?** The value of deciding it mechanically is unsupervised merging —
+at least into UAT environments, where review volume is relentless,
+decisions are hardest, and scarce human attention is spent on exactly
+the checks a machine can be *proven* to make — and where the
+alternative, a human rubber-stamping an LLM's confident prose, is the
+**reverse centaur** failure mode (the machine decides, the human serves
+the illusion of oversight). A deterministic verdict with a
+plain-language trace either gets audited properly or delegates to
+something replayable — never to vibes.
+
 ## Why believe the ground truth
 
 Most benchmarks pay people to label examples, then argue about the
