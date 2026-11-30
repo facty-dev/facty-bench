@@ -1,0 +1,43 @@
+diff --git a/lib/request.js b/lib/request.js
+index c0506334ce2..a5a703a7f78 100644
+--- a/lib/request.js
++++ b/lib/request.js
+@@ -385,8 +385,12 @@ defineGetter(req, 'subdomains', function subdomains() {
+ 
+   if (!hostname) return [];
+ 
++  var hostnameToCheck = hostname.startsWith('[') && hostname.endsWith(']')
++    ? hostname.slice(1, -1)
++    : hostname;
++
+   var offset = this.app.get('subdomain offset');
+-  var subdomains = !isIP(hostname)
++  var subdomains = !isIP(hostnameToCheck)
+     ? hostname.split('.').reverse()
+     : [hostname];
+ 
+diff --git a/test/req.subdomains.js b/test/req.subdomains.js
+index e5600f2eb56..8387911cf7b 100644
+--- a/test/req.subdomains.js
++++ b/test/req.subdomains.js
+@@ -135,6 +135,20 @@ describe('req', function(){
+           .set('Host', '[::1]')
+           .expect(200, ['[::1]'], done);
+         })
++
++        it('should return the entire IPv6 address with an embedded IPv4', function (done) {
++          var app = express();
++          app.set('subdomain offset', 0);
++
++          app.use(function(req, res){
++            res.send(req.subdomains);
++          });
++
++          request(app)
++          .get('/')
++          .set('Host', '[::ffff:192.168.1.10]')
++          .expect(200, ['[::ffff:192.168.1.10]'], done);
++        })
+       })
+ 
+       describe('when present', function(){

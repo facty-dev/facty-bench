@@ -1,0 +1,65 @@
+diff --git a/Readme.md b/Readme.md
+index 393c992807c..b9aab893683 100644
+--- a/Readme.md
++++ b/Readme.md
+@@ -176,7 +176,7 @@ npm test
+ 
+ ## Current project team members
+ 
+-For information about the governance of the express.js project, see [GOVERNANCE.md](https://github.com/expressjs/discussions/blob/HEAD/docs/GOVERNANCE.md).
++For information about the governance of the Express.js project, see [GOVERNANCE.md](https://github.com/expressjs/discussions/blob/HEAD/docs/GOVERNANCE.md).
+ 
+ The original author of Express is [TJ Holowaychuk](https://github.com/tj)
+ 
+diff --git a/lib/request.js b/lib/request.js
+index c0506334ce2..8b22872a7fe 100644
+--- a/lib/request.js
++++ b/lib/request.js
+@@ -223,7 +223,7 @@ req.range = function range(size, options) {
+  * This uses the "query parser" setting to parse the raw
+  * string into an object.
+  *
+- * @return {String}
++ * @return {Object}
+  * @api public
+  */
+ 
+@@ -386,7 +386,12 @@ defineGetter(req, 'subdomains', function subdomains() {
+   if (!hostname) return [];
+ 
+   var offset = this.app.get('subdomain offset');
+-  var subdomains = !isIP(hostname)
++  // IPv6 literals are returned bracketed (e.g. "[::1]"); strip the brackets
++  // before the IP check so they are not split on "." like a hostname.
++  var host = hostname[0] === '['
++    ? hostname.slice(1, hostname.indexOf(']'))
++    : hostname;
++  var subdomains = !isIP(host)
+     ? hostname.split('.').reverse()
+     : [hostname];
+ 
+diff --git a/lib/response.js b/lib/response.js
+index 0d5a4ae4d4d..74510994a74 100644
+--- a/lib/response.js
++++ b/lib/response.js
+@@ -167,6 +167,12 @@ res.send = function send(body) {
+     if (Buffer.isBuffer(chunk)) {
+       // get length of Buffer
+       len = chunk.length
++    } else if (ArrayBuffer.isView(chunk)) {
++      // typed array view (e.g. Uint8Array, Float32Array): convert without
++      // treating it as a string, which would corrupt the data
++      chunk = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength)
++      encoding = undefined
++      len = chunk.length
+     } else if (!generateETag && chunk.length < 1000) {
+       // just calculate length when no ETag + small chunk
+       len = Buffer.byteLength(chunk, encoding)
+@@ -913,6 +919,7 @@ res.render = function render(view, options, callback) {
+   // default callback to respond
+   done = done || function (err, str) {
+     if (err) return req.next(err);
++    if (self.headersSent) return;
+     self.send(str);
+   };
+ 
