@@ -51,3 +51,13 @@ gh repo edit facty-dev/facty-bench --add-topic benchmark,neurosymbolic,code-revi
 
 Run it by hand, and only after the results gate passes.
 
+
+## 5. Published
+
+2026-11-29 — published to facty-dev/facty-bench (public, Apache-2.0,
+branch `ontology-layer` pushed as `main`) with the PO's explicit
+authorization from the agent session. Gates at publication: results
+(every arm measured through v19, the measured-perfect gate), provenance
+(LICENSE + pyproject + model ids on every row), ethics (NOTICE,
+no-contact). The frozen corpus is committed with per-case attribution;
+regeneration remains `python -m bench funnel && python -m bench freeze`.
