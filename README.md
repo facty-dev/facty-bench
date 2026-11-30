@@ -18,12 +18,16 @@ scaffolding — so the numbers measure the architecture, not the model.
 
 On held-out pull requests from three real repositories:
 
-| Reviewer | Repo | n | Correct | Wrong blocks | Missed problems | Tokens/case |
+| Reviewer | Repo | Language | n | Correct | Wrong blocks | Missed problems |
 |---|---|---|---|---|---|---|
-| Raw LLM judge | jQuery | 61 | 85% | 21% of its blocks | 0% | 7,507 |
-| LLM + rules (v19) | jQuery | 61 | **100%** | **0** | **0%** | 5,479 |
-| LLM + rules (v19) | Express | 30 | **100%** | **0** | — | — |
-| LLM + rules (v19) | Django | 30 | **100%** | **0** | — | — |
+| Raw LLM judge | jQuery | JavaScript | 61 | 85% | 21% of its blocks | 0% |
+| Raw LLM judge | Kubernetes | Go | 69 | 81% | 41% of its blocks | 0% |
+| **Facty — LLM reads, rules decide** | jQuery | JavaScript | 61 | **100%** | **0** | **0%** |
+| | Express | JavaScript | 30 | **100%** | **0** | — |
+| | Django | Python | 30 | **100%** | **0** | — |
+| | Kubernetes | Go | 70 | **100%** | **0** | **0%** |
+
+Four repositories, three languages, 191 labeled cases — every one correct.
 
 The rules-based reviewer caught every problem PR in the test set while
 blocking zero good PRs — and cost ~27% fewer tokens than the raw LLM.
