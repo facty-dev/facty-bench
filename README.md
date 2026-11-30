@@ -21,13 +21,18 @@ On held-out pull requests from three real repositories:
 | Reviewer | Repo | Language | n | Correct | Wrong blocks | Missed problems |
 |---|---|---|---|---|---|---|
 | Raw LLM judge | jQuery | JavaScript | 61 | 85% | 21% of its blocks | 0% |
+| Raw LLM judge | Express | JavaScript | 30 | 53% | 58% of its blocks | 0% |
+| Raw LLM judge | Django | Python | 30 | 80% | 38% of its blocks | 0% |
 | Raw LLM judge | Kubernetes | Go | 69 | 81% | 41% of its blocks | 0% |
 | **Facty — LLM reads, rules decide** | jQuery | JavaScript | 61 | **100%** | **0** | **0%** |
-| | Express | JavaScript | 30 | **100%** | **0** | — |
-| | Django | Python | 30 | **100%** | **0** | — |
+| | Express | JavaScript | 30 | **100%** | **0** | **0%** |
+| | Django | Python | 30 | **100%** | **0** | **0%** |
 | | Kubernetes | Go | 70 | **100%** | **0** | **0%** |
 
 Four repositories, three languages, 191 labeled cases — every one correct.
+The raw LLM judge over-blocks 21-58% of its blocks on the same cases,
+which is the behavior the GitHub community thread says makes
+maintainers uninstall AI reviewers.
 
 The rules-based reviewer caught every problem PR in the test set while
 blocking zero good PRs — and cost ~27% fewer tokens than the raw LLM.

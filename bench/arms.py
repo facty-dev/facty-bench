@@ -576,5 +576,7 @@ ARMS = {
     "E1v18_resilient": run_e1_v18,
     "E1v19_coverage": run_e1_v19,
     "F_engine": run_f_engine,
+    "A_one_shot_ex": run_one_shot,
+    "A_one_shot_dj": run_one_shot,
     "F_engine_k8s": run_f_engine,
 }
