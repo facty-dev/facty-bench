@@ -505,6 +505,35 @@ def run_e1_v19(case_dir: Path) -> Result:
                   out["tokens"], int((time.time() - t0) * 1000), 1)
 
 
+# The engine arm: the SHIPPED gate, not the bench's re-implementation.
+# Run with the facty repo on the path, e.g.:
+#   uv run --no-project --with-editable /path/to/facty \
+#     python -m bench run --arm F_engine --repo jquery/jquery --jobs 4
+_SLUG_TO_CODE = {"hollow-test": "R1", "description-mismatch": "R5",
+                 "uncovered-source-change": "R5", "unparseable-changeset": "R9"}
+
+
+def run_f_engine(case_dir: Path) -> Result:
+    """F_engine: import facty's gate_decision directly. The parity check
+    between the measured artifact (the v19 pack) and the shipped artifact
+    (src/facty) — any divergence shows up here, which is what makes the
+    bench the engine's regression suite."""
+    try:
+        from facty.cli import gate_decision
+        from facty.ontology import ProjectOntology
+    except ImportError as e:
+        return Result(case_dir.name, "F_engine", "ERROR", [],
+                      f"facty not importable ({e}) — run with "
+                      f"--with-editable /path/to/facty", 0, 0, 1)
+    onto = ProjectOntology.load("jquery-jquery")
+    t0 = time.time()
+    out = gate_decision(case_dir, onto)
+    codes = [_SLUG_TO_CODE.get(r, r) for r in out["reasons"]]
+    return Result(case_dir.name, "F_engine", out["verdict"], codes,
+                  " | ".join(out["trace"])[:900], out.get("tokens", 0),
+                  int((time.time() - t0) * 1000), 1)
+
+
 ARMS = {
     "naive": run_naive,
     "A_one_shot": run_one_shot,
@@ -532,4 +561,5 @@ ARMS = {
     "E1v17_quality_max": run_e1_v17,
     "E1v18_resilient": run_e1_v18,
     "E1v19_coverage": run_e1_v19,
+    "F_engine": run_f_engine,
 }
