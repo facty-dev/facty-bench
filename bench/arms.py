@@ -104,8 +104,11 @@ def _json_of(text: str) -> dict:
 
 
 def _load(case_dir: Path) -> corpus.Evidence:
+    exp = case_dir / "expected.json"
+    number = (int(json.loads(exp.read_text())["number"]) if exp.exists()
+              else int(case_dir.name.split("-")[-1]))  # pr-<n> dirs carry it in the name
     return corpus.Evidence(
-        number=int(json.loads((case_dir / "expected.json").read_text())["number"]),
+        number=number,
         title=(case_dir / "evidence" / "title.txt").read_text().strip(),
         body=(case_dir / "evidence" / "body.md").read_text(),
         diff=(case_dir / "evidence" / "diff.patch").read_text(),
@@ -528,6 +531,13 @@ def run_f_engine(case_dir: Path) -> Result:
     slug = case_dir.parent.parent.name  # corpus/<repo-slug>/cases/<case>
     onto = ProjectOntology.load(slug)
     if not onto:
+        # out-of-corpus case dirs (the rejected-PR sampler, gate-pr)
+        # carry the repo slug in the environment instead
+        import os as _os
+        env_slug = _os.environ.get("BENCH_REPO_SLUG", "")
+        if env_slug:
+            onto = ProjectOntology.load(env_slug)
+    if not onto:
         return Result(case_dir.name, "F_engine", "ERROR", [],
                       f"no ontology for {slug}", 0, 0, 1)
     t0 = time.time()
@@ -566,4 +576,5 @@ ARMS = {
     "E1v18_resilient": run_e1_v18,
     "E1v19_coverage": run_e1_v19,
     "F_engine": run_f_engine,
+    "F_engine_k8s": run_f_engine,
 }

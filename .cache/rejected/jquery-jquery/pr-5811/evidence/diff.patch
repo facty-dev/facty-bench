@@ -1,0 +1,32 @@
+diff --git a/src/ajax.js b/src/ajax.js
+index 82411bab03..63fd7184da 100644
+--- a/src/ajax.js
++++ b/src/ajax.js
+@@ -231,6 +231,11 @@ function ajaxConvert( s, response, jqXHR, isSuccess ) {
+ 			// Convert response if prev dataType is non-auto and differs from current
+ 			} else if ( prev !== "*" && prev !== current ) {
+ 
++				// Mitigate possible XSS vulnerability (gh-2432)
++				if ( s.crossDomain && current === "script" && !s.dataType ) {
++					continue;
++				}
++
+ 				// Seek a direct converter
+ 				conv = converters[ prev + " " + current ] || converters[ "* " + current ];
+ 
+diff --git a/test/data/jquery-3.7.1.js b/test/data/jquery-3.7.1.js
+index 1a86433c22..37ad474ba8 100644
+--- a/test/data/jquery-3.7.1.js
++++ b/test/data/jquery-3.7.1.js
+@@ -9057,6 +9057,11 @@ function ajaxConvert( s, response, jqXHR, isSuccess ) {
+ 			// Convert response if prev dataType is non-auto and differs from current
+ 			} else if ( prev !== "*" && prev !== current ) {
+ 
++				// Mitigate possible XSS vulnerability (gh-2432)
++				if ( s.crossDomain && current === "script" && !s.dataType ) {
++					continue;
++				}
++
+ 				// Seek a direct converter
+ 				conv = converters[ prev + " " + current ] || converters[ "* " + current ];
+ 

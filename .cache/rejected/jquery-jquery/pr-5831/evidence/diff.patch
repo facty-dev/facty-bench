@@ -1,0 +1,107 @@
+diff --git a/src/ajax/script.js b/src/ajax/script.js
+index 3c88c1af30..9c5453c435 100644
+--- a/src/ajax/script.js
++++ b/src/ajax/script.js
+@@ -1,4 +1,5 @@
+ import { jQuery } from "../core.js";
++import { getScriptNonce } from "../core/getScriptNonce.js";
+ import { document } from "../var/document.js";
+ 
+ import "../ajax.js";
+@@ -48,9 +49,19 @@ jQuery.ajaxPrefilter( "script", function( s ) {
+ 		s.cache = false;
+ 	}
+ 
++	var useScriptTag = canUseScriptTag( s ),
++		nonce;
++
++	if ( useScriptTag && ( !s.scriptAttrs || !s.scriptAttrs.nonce ) ) {
++		nonce = getScriptNonce( document );
++		if ( nonce ) {
++			s.scriptAttrs = jQuery.extend( {}, s.scriptAttrs, { nonce: nonce } );
++		}
++	}
++
+ 	// These types of requests are handled via a script tag
+ 	// so force their methods to GET.
+-	if ( canUseScriptTag( s ) ) {
++	if ( useScriptTag ) {
+ 		s.type = "GET";
+ 	}
+ } );
+diff --git a/src/core/DOMEval.js b/src/core/DOMEval.js
+index 21f5a463ce..330b380dbe 100644
+--- a/src/core/DOMEval.js
++++ b/src/core/DOMEval.js
+@@ -1,4 +1,5 @@
+ import { document } from "../var/document.js";
++import { getScriptNonce } from "./getScriptNonce.js";
+ 
+ var preservedScriptAttributes = {
+ 	type: true,
+@@ -11,6 +12,7 @@ export function DOMEval( code, node, doc ) {
+ 	doc = doc || document;
+ 
+ 	var i,
++		nonce,
+ 		script = doc.createElement( "script" );
+ 
+ 	script.text = code;
+@@ -20,6 +22,13 @@ export function DOMEval( code, node, doc ) {
+ 		}
+ 	}
+ 
++	if ( !script.nonce ) {
++		nonce = getScriptNonce( doc );
++		if ( nonce ) {
++			script.nonce = nonce;
++		}
++	}
++
+ 	if ( doc.head.appendChild( script ).parentNode ) {
+ 		script.parentNode.removeChild( script );
+ 	}
+diff --git a/src/core/getScriptNonce.js b/src/core/getScriptNonce.js
+new file mode 100644
+index 0000000000..529cbd3bca
+--- /dev/null
++++ b/src/core/getScriptNonce.js
+@@ -0,0 +1,11 @@
++import { document } from "../var/document.js";
++
++export function getScriptNonce( doc ) {
++	var script = ( doc || document ).currentScript;
++
++	if ( !script ) {
++		return;
++	}
++
++	return script.nonce || script.getAttribute( "nonce" ) || undefined;
++}
+diff --git a/test/unit/ajax.js b/test/unit/ajax.js
+index 538d3733a8..a3bf7ea9f3 100644
+--- a/test/unit/ajax.js
++++ b/test/unit/ajax.js
+@@ -1470,6 +1470,22 @@ QUnit.module( "ajax", {
+ 		}
+ 	);
+ 
++	testIframe(
++		"jQuery.getScript() supports CSP nonce",
++		"mock.php?action=cspNonce&test=ajax",
++		function( assert, jQuery, window, document, scriptCalled ) {
++			var done = assert.async();
++
++			assert.expect( 2 );
++
++			assert.strictEqual( scriptCalled, true, "Downloaded script called" );
++			supportjQuery.get( baseURL + "support/csp.log" ).done( function( data ) {
++				assert.equal( data, "", "No log request should be sent" );
++				supportjQuery.get( baseURL + "mock.php?action=cspClean" ).done( done );
++			} );
++		}
++	);
++
+ 	ajaxTest( "jQuery.ajax() - script, Remote", 2, function( assert ) {
+ 		return {
+ 			setup: function() {

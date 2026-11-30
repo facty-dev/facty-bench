@@ -11,7 +11,7 @@ that no human annotator and no model ever voted on.
 | **A raw LLM judge** | The model reads the PR (title, description, diff) and answers alone. This is how most "AI code review" products work today. |
 | **The same LLM + a rules engine** ([facty](https://github.com/facty-dev/facty)) | The model only *reads* — it turns the PR into typed yes/no facts. Plain, boring, deterministic code decides merge or block, and names the rule that fired. |
 
-Same model in both arms (GLM 5.3). The only difference is the
+Same model in both reviewers (GLM 5.3). The only difference is the
 scaffolding — so the numbers measure the architecture, not the model.
 
 ## The headline (November 2026)
@@ -98,18 +98,22 @@ out the claim that this transfers to *any* repository:
 
 ## Reproduce it
 
+The codebase calls each reviewer configuration an **arm** (clinical-trial
+shorthand for one group in a comparison — the flag is `--arm`). Two matter
+to a reader: the raw LLM judge and the rules engine.
+
 ```bash
 # requires: gh (authenticated), uv, python 3.12+
 uv run --no-project python -m bench funnel --repo jquery/jquery --since 2022-11-25
 uv run --no-project python -m bench show --limit 30
 uv run --no-project python -m bench freeze
-uv run --no-project python -m bench run --arm A_one_shot     # the raw LLM judge
-uv run --no-project python -m bench run --arm E1v19_coverage # the rules engine
+uv run --no-project python -m bench run --arm A_one_shot     # reviewer: the raw LLM judge
+uv run --no-project python -m bench run --arm E1v19_coverage # reviewer: the rules engine
 uv run --no-project python -m bench report --arm E1v19_coverage
 ```
 
-Arms, prompts, packs, and every result row (with its model id) are in
-`runs/`. If a reader cannot re-run it, it is a claim, not a benchmark.
+Every reviewer configuration's prompts, packs, and result rows (with
+their model ids) are in `runs/`. If a reader cannot re-run it, it is a claim, not a benchmark.
 See [DESIGN.md](DESIGN.md) for the protocol, the pre-registered decision
 rules, and the trajectory regime; [NOTICE](NOTICE) for the sampled
 projects and the no-contact guarantees.

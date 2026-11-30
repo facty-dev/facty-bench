@@ -179,6 +179,9 @@ def _glob_match_one(pattern: str, path: str) -> bool:
         pat = pat.split(junk)[0].rstrip()
     if not pat or pat.endswith("("):
         return False
+    if pat.startswith("**"):
+        import fnmatch as _fn
+        return _fn.fnmatch(path, pat.replace("**", "*"))
     if "**" in pat:
         prefix = pat.split("**")[0]
         return path.startswith(prefix)

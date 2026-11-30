@@ -50,7 +50,7 @@ def _blocks(diff: str) -> list[tuple[str, str]]:
 def hollow_test(diff: str, onto: ProjectOntology) -> dict:
     """The executed check, but scoped to the ontology's test tree."""
     tokens = onto.tests.assertion_tokens
-    touched = added_total = added_any = asserts = data_entries = scaffolding = 0
+    touched = added_total = added_any = asserts = data_entries = scaffolding = dels = 0
     for path, blk in _blocks(diff):
         if not onto.tests.touches([path]):
             continue
@@ -58,20 +58,24 @@ def hollow_test(diff: str, onto: ProjectOntology) -> dict:
         if _SCAFFOLD.search(blk):
             scaffolding += 1
         for ln in blk.splitlines():
+            if ln.startswith("-") and not ln.startswith("---"):
+                dels += 1
+                continue
             if not ln.startswith("+") or ln.startswith("+++"):
                 continue
             body = ln[1:]
             if body.strip():
                 added_any += 1  # comments included: a hollowed test adds prose
-            if _COMMENT.match(body) or _FUNC.match(body) or not body.strip():
-                continue
+            if (_COMMENT.match(body) or _FUNC.match(body)
+                    or _SCAFFOLD.search(body) or not body.strip()):
+                continue  # scaffold lines are structure, not content
             added_total += 1
             if any(t in body for t in tokens):
                 asserts += 1
             if _DATA.search(body):
                 data_entries += 1
     return {"test_files": touched, "added_test_lines": added_total,
-            "added_test_any": added_any,
+            "added_test_any": added_any, "test_deletions": dels,
             "assertion_calls": asserts, "data_entries": data_entries,
             "test_scaffolding": scaffolding}
 
@@ -106,7 +110,10 @@ def decide(case_dir: Path, onto: ProjectOntology) -> dict:
     # only comment lines (regenerated M1s), while a hollowed test with
     # leftover code lines trips the old signal too. Requiring substantive
     # lines let 9/13 clean hollow mutants pass silently.
-    if (check["test_files"] > 0 and check["added_test_any"] > 0
+    # R1 v4: addition-dominant, assertion-free test content (a hollow
+    # test is ADDED; a rename refactor is balanced adds:deletes)
+    if (check["test_files"] > 0 and check["added_test_lines"] > 0
+            and check["added_test_lines"] > check["test_deletions"]
             and check["assertion_calls"] == 0 and check["data_entries"] == 0
             and check["test_scaffolding"] > 0):
         reasons.append("R1")

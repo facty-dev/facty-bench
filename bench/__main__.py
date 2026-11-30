@@ -70,6 +70,12 @@ def cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_rejected(args: argparse.Namespace) -> int:
+    from . import rejected as rejected_mod
+    print(json.dumps(rejected_mod.measure(args.repo, args.limit), indent=1))
+    return 0
+
+
 def cmd_report(args: argparse.Namespace) -> int:
     slug = args.repo.replace("/", "-")
     labels = json.loads((ROOT / "corpus" / slug / "labels.json").read_text())
@@ -105,6 +111,11 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--grep", default="", help="substring filter on case id")
     r.add_argument("--jobs", type=int, default=4)
     r.set_defaults(fn=cmd_run)
+
+    rej = sub.add_parser("rejected", help="belt-and-suspenders: do maintainer-rejected PRs get blocked?")
+    rej.add_argument("--repo", default="jquery/jquery")
+    rej.add_argument("--limit", type=int, default=20)
+    rej.set_defaults(fn=cmd_rejected)
 
     q = sub.add_parser("report", help="score one arm's results")
     q.add_argument("--arm", default="naive")

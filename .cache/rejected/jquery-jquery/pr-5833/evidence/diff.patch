@@ -1,0 +1,31 @@
+diff --git a/src/core/DOMEval.js b/src/core/DOMEval.js
+index 21f5a463ce..4d8f2076ac 100644
+--- a/src/core/DOMEval.js
++++ b/src/core/DOMEval.js
+@@ -15,8 +15,9 @@ export function DOMEval( code, node, doc ) {
+ 
+ 	script.text = code;
+ 	for ( i in preservedScriptAttributes ) {
+-		if ( node && node[ i ] ) {
+-			script[ i ] = node[ i ];
++		var val = node ? node[ i ] || node.getAttribute && node.getAttribute( i ) : null;
++		if ( val ) {
++			script[ i ] = val;
+ 		}
+ 	}
+ 
+diff --git a/src/manipulation/domManip.js b/src/manipulation/domManip.js
+index ef7b9a7330..6fc891e831 100644
+--- a/src/manipulation/domManip.js
++++ b/src/manipulation/domManip.js
+@@ -90,8 +90,8 @@ export function domManip( collection, args, callback, ignored ) {
+ 							// Optional AJAX dependency, but won't run scripts if not present
+ 							if ( jQuery._evalUrl && !node.noModule ) {
+ 								jQuery._evalUrl( node.src, {
+-									nonce: node.nonce,
+-									crossOrigin: node.crossOrigin
++									nonce: node.nonce || node.getAttribute( "nonce" ),
++									crossOrigin: node.crossOrigin || node.getAttribute( "crossOrigin" )
+ 								}, doc );
+ 							}
+ 						} else {

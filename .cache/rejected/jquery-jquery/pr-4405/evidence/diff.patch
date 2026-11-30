@@ -1,0 +1,177 @@
+diff --git a/src/ajax.js b/src/ajax.js
+index 3d4ce017ba..5c263b5dbd 100644
+--- a/src/ajax.js
++++ b/src/ajax.js
+@@ -711,7 +711,7 @@ jQuery.extend( {
+ 		}
+ 
+ 		// Callback for when everything is done
+-		function done( status, nativeStatusText, responses, headers ) {
++		function done( status, nativeStatusText, responses, headers, responseURL ) {
+ 			var isSuccess, success, error, response, modified,
+ 				statusText = nativeStatusText;
+ 
+@@ -798,6 +798,7 @@ jQuery.extend( {
+ 			// Set data for the fake xhr object
+ 			jqXHR.status = status;
+ 			jqXHR.statusText = ( nativeStatusText || statusText ) + "";
++			jqXHR.responseURL = responseURL;
+ 
+ 			// Success/Error
+ 			if ( isSuccess ) {
+diff --git a/src/ajax/xhr.js b/src/ajax/xhr.js
+index f6bd52337f..ebaf9f99a9 100644
+--- a/src/ajax/xhr.js
++++ b/src/ajax/xhr.js
+@@ -73,13 +73,12 @@ jQuery.ajaxTransport( function( options ) {
+ 						} else {
+ 							complete(
+ 								xhrSuccessStatus[ xhr.status ] || xhr.status,
+-								xhr.statusText,
+-
+-								// For XHR2 non-text, let the caller handle it (gh-2498)
++								xhr.statusText, // For XHR2 non-text, let the caller handle it (gh-2498)
+ 								( xhr.responseType || "text" ) === "text" ?
+ 									{ text: xhr.responseText } :
+ 									{ binary: xhr.response },
+-								xhr.getAllResponseHeaders()
++								xhr.getAllResponseHeaders(),
++								xhr.responseURL
+ 							);
+ 						}
+ 					}
+diff --git a/test/data/mock.php b/test/data/mock.php
+index 5b56d02c7e..bce87df035 100644
+--- a/test/data/mock.php
++++ b/test/data/mock.php
+@@ -215,6 +215,14 @@ protected function cspClean( $req ) {
+ 		file_put_contents( $this->cspFile, '' );
+ 		unlink( $this->cspFile );
+ 	}
++	
++	public function responseURL($req) {
++		if ( isset($req->query["url"]) ) {
++			header( "Location: $req->query[url]" );
++			exit;
++		}
++		echo "OK";
++	}
+ 
+ 	protected function errorWithScript( $req ) {
+ 		header( 'HTTP/1.0 404 Not Found' );
+diff --git a/test/middleware-mockserver.js b/test/middleware-mockserver.js
+index 314a6d162c..b3b5b3882d 100644
+--- a/test/middleware-mockserver.js
++++ b/test/middleware-mockserver.js
+@@ -238,6 +238,13 @@ var mocks = {
+ 		} else {
+ 			resp.end( "QUnit.assert.ok( false, \"Mock return erroneously executed\" );" );
+ 		}
++	},
++	responseURL: function( req, resp ) {
++		if ( req.query.url ) {
++			resp.writeHead( 302, { "Location": req.query.url } );
++		}
++		resp.write( "OK" );
++		resp.end();
+ 	}
+ };
+ var handlers = {
+diff --git a/test/unit/ajax.js b/test/unit/ajax.js
+index a2cc34e327..fc17e3ec3a 100644
+--- a/test/unit/ajax.js
++++ b/test/unit/ajax.js
+@@ -1523,6 +1523,93 @@ QUnit.module( "ajax", {
+ 		};
+ 	} );
+ 
++	ajaxTest( "jQuery.ajax() - responseURL", 13, function( assert ) {
++
++		// This function generates complete
++		// absolute URL without any relative path components
++		// Example:
++		// Input: http://localhost:9876/base/test/data/testinit.js/../../../test/data/mock.php?action=responseURL&155821644568982930
++		// Output: http://localhost:9876/base/test/data/mock.php?action=responseURL&155821644568982930
++		function normalizeUrl( url ) {
++			var finalUrl = url;
++			while ( finalUrl.indexOf( "/../" ) > -1 ) {
++				finalUrl = finalUrl.replace( /\/[^/]+\/\.\.\//g, "/" );
++			}
++			return finalUrl;
++		}
++
++		var successURL = url( "mock.php?action=responseURL" ),
++			errorURL = "http://example.invalid",
++			redirectAndSuccessURL = url( "mock.php?action=responseURL&url=" + encodeURIComponent( successURL ) ),
++			redirectAndErrorURL = url( "mock.php?action=responseURL&url=" + encodeURIComponent( errorURL ) ),
++			jsonpURL = baseURL + "mock.php?action=jsonp&callback=?",
++			scriptURL = url( "mock.php?action=testbar" );
++
++		return [
++			{
++				url: successURL,
++				beforeSend: function( jqXHR ) {
++					assert.strictEqual( jqXHR.responseURL, undefined, "jqXHR responseURL ok before sending request" );
++				},
++				success: function( _, __, jqXHR ) {
++					assert.strictEqual( jqXHR.responseURL, normalizeUrl( successURL ), "jqXHR responseURL ok for success" );
++				}
++			},
++			{
++				url: errorURL,
++				beforeSend: function( jqXHR ) {
++					assert.strictEqual( jqXHR.responseURL, undefined, "jqXHR responseURL ok before sending request" );
++				},
++				fail: function( jqXHR ) {
++					assert.strictEqual( jqXHR.responseURL, undefined, "jqXHR responseURL ok for error" );
++				}
++			},
++			{
++				url: redirectAndSuccessURL,
++				beforeSend: function( jqXHR ) {
++					assert.strictEqual( jqXHR.responseURL, undefined, "jqXHR responseURL ok before sending request" );
++				},
++				success: function( _, __, jqXHR ) {
++					assert.strictEqual( jqXHR.responseURL, normalizeUrl( successURL ), "jqXHR responseURL ok for redirect success" );
++				}
++			},
++			{
++				url: redirectAndErrorURL,
++				beforeSend: function( jqXHR ) {
++					assert.strictEqual( jqXHR.responseURL, undefined, "jqXHR responseURL ok before sending request" );
++				},
++				fail: function( jqXHR ) {
++					assert.strictEqual( jqXHR.responseURL, undefined, "jqXHR responseURL ok for redirect error" );
++				}
++			},
++			{
++				url: jsonpURL,
++				dataType: "jsonp",
++				crossDomain: true,
++				beforeSend: function( jqXHR ) {
++					assert.strictEqual( jqXHR.responseURL, undefined, "jqXHR responseURL ok before sending request" );
++				},
++				success: function( _, __, jqXHR ) {
++					assert.strictEqual( jqXHR.responseURL, undefined, "jqXHR responseURL ok for JSONP" );
++				}
++			},
++			{
++				setup: function() {
++					Globals.register( "testBar" );
++				},
++				url: scriptURL,
++				dataType: "script",
++				crossDomain: true,
++				beforeSend: function( jqXHR ) {
++					assert.strictEqual( jqXHR.responseURL, undefined, "jqXHR responseURL ok before sending request" );
++				},
++				success: function( _, __, jqXHR ) {
++					assert.strictEqual( jqXHR.responseURL, undefined, "jqXHR responseURL ok for script" );
++				}
++			}
++		];
++	} );
++
+ 	ajaxTest( "jQuery.ajax() - atom+xml", 1, function( assert ) {
+ 		return {
+ 			url: url( "mock.php?action=atom" ),
