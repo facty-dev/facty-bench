@@ -94,3 +94,34 @@ gets wrong.
   hand-adjudicated. 29 were found; they are the v0.5 target.
 - The extractor that measures "unsupported claims" is itself a model. Its error
   rate on a hand-labelled sample must be reported next to the result.
+
+---
+
+## The trajectory regime (added 2026-11-28, after ADR-0018 in facty)
+
+The one-shot arms measure the DECISION function: frozen evidence in,
+verdict out. Facty's hook integration changes the regime it is deployed
+in — the gate sits INSIDE an agent loop, and a deny is feedback the agent
+acts on. That is a different measurable object:
+
+| | verdict regime (current) | trajectory regime (new) |
+|---|---|---|
+| unit | one case, one verdict | one task, one agent run |
+| question | is the verdict right? | does the loop produce a good changeset? |
+| arms | stock judge vs facty gate | stock agent loop vs agent loop + facty hooks |
+| ground truth | construction labels | executed: does the final changeset pass tests, cover its behavior, parse? |
+| metrics | acc/prec/recall/over-block | final-changeset quality, denial rate, recovery rate (denied edit fixed vs thrash vs abandoned), loop overhead (turns/tokens/latency) |
+
+The verdict regime stays the primary benchmark — the decision function
+is unchanged by hooks and its numbers stand. The trajectory regime is
+the end-to-end arm the benchmark originally wanted ("can facty beat
+vibe-cli alone"): run `vibe -p` on a seeded task in a worktree, with and
+without the hooks wired, and score the RESULTING changeset mechanically
+(reuse the executed harness: apply, run tests, check coverage). The
+mutation machinery seeds the tasks instead of the evidence.
+
+Known honest risks to measure, not assume: denial friction (does the
+guard cause thrash or stalls? vibe caps retries at 3/turn — repeated
+denials hard-stop the turn), and the narrower interactive protection
+(the default hook path is the mechanical layer only; the full gate is
+the CI setting).
