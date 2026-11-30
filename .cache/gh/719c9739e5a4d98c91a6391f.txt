@@ -1,0 +1,158 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+index 390393ed68627..f9524c79bcd80 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+@@ -342,12 +342,15 @@ func (c *cacheWatcher) markBookmarkAfterRvSent(event *watchCacheEvent) {
+ }
+ 
+ // setBookmarkAfterResourceVersion sets the bookmarkAfterResourceVersion and the state associated with it
+-func (c *cacheWatcher) setBookmarkAfterResourceVersion(bookmarkAfterResourceVersion uint64) {
+-	state := cacheWatcherWaitingForBookmark
+-	if bookmarkAfterResourceVersion == 0 {
+-		state = cacheWatcherBookmarkSent // if no specific RV was requested we assume no-op
++func (c *cacheWatcher) setBookmarkAfterResourceVersion(bookmarkAfterResourceVersion uint64, cacheInterval *watchCacheInterval) {
++	switch {
++	case bookmarkAfterResourceVersion == 0:
++		c.state = cacheWatcherBookmarkSent // if no specific RV was requested we assume no-op
++	case cacheInterval != nil && cacheInterval.initialEventsEndBookmark != nil:
++		c.state = cacheWatcherBookmarkReceived
++	default:
++		c.state = cacheWatcherWaitingForBookmark
+ 	}
+-	c.state = state
+ 	c.bookmarkAfterResourceVersion = bookmarkAfterResourceVersion
+ }
+ 
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
+index 889687e1df5fd..71708e1e7958a 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
+@@ -302,7 +302,7 @@ func TestTimeBucketWatchersBasic(t *testing.T) {
+ 
+ 	newWatcher := func(deadline time.Time) *cacheWatcher {
+ 		w := newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, deadline, true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{})
+-		w.setBookmarkAfterResourceVersion(0)
++		w.setBookmarkAfterResourceVersion(0, nil)
+ 		return w
+ 	}
+ 
+@@ -446,7 +446,7 @@ func TestCacheWatcherDrainingNoBookmarkAfterResourceVersionReceived(t *testing.T
+ 		{Object: &v1.Pod{}, ResourceVersion: 2},
+ 	}
+ 	w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{})
+-	w.setBookmarkAfterResourceVersion(10)
++	w.setBookmarkAfterResourceVersion(10, nil)
+ 	w.input <- watcherInput{interval: intervalFromEvents(initEvents)}
+ 	go w.process(context.Background())
+ 
+@@ -519,7 +519,7 @@ func TestCacheWatcherDrainingNoBookmarkAfterResourceVersionSent(t *testing.T) {
+ 
+ 	fakeClock := testingclock.NewFakeClock(time.Now())
+ 	w = newCacheWatcher(2, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewWatcherMetricsObservers(schema.GroupResource{Resource: "pods"}), fakeClock, "", watchSelector{})
+-	w.setBookmarkAfterResourceVersion(10)
++	w.setBookmarkAfterResourceVersion(10, nil)
+ 	w.input <- watcherInput{interval: intervalFromEvents(initEvents)}
+ 	go w.process(ctx)
+ 	watchInitializationSignal.Wait()
+@@ -617,7 +617,7 @@ apiserver_watch_events_dispatch_duration_seconds_count{group="",resource="pods",
+ func TestBookmarkAfterResourceVersionWatchers(t *testing.T) {
+ 	newWatcher := func(id string, deadline time.Time) *cacheWatcher {
+ 		w := newCacheWatcher(0, filterAny, func(bool) {}, storage.APIObjectVersioner{}, deadline, true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, id, watchSelector{})
+-		w.setBookmarkAfterResourceVersion(10)
++		w.setBookmarkAfterResourceVersion(10, nil)
+ 		return w
+ 	}
+ 
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+index 97abd3ea2ed2b..3288a7087a410 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+@@ -678,7 +678,7 @@ func (c *Cacher) initWatcherIntervalLocked(ctx context.Context, watcher *cacheWa
+ 		bookmarkAfterResourceVersion = getBookmarkAfterResourceVersion(requestedWatchRV, requiredResourceVersion, cacheInterval.resourceVersion, opts)
+ 	}
+ 	// Update the bookMarkAfterResourceVersion
+-	watcher.setBookmarkAfterResourceVersion(bookmarkAfterResourceVersion)
++	watcher.setBookmarkAfterResourceVersion(bookmarkAfterResourceVersion, cacheInterval)
+ 	return cacheInterval, nil
+ }
+ 
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go
+index fa458775d50f3..d44fe811118cd 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go
+@@ -2484,7 +2484,6 @@ func RunTestWatchResync(ctx context.Context, t *testing.T, store storage.Interfa
+ 	initialBookmarkWithPod1RV := watch.Event{Type: watch.Bookmark, Object: &example.Pod{ObjectMeta: metav1.ObjectMeta{ResourceVersion: pod1.ResourceVersion, Annotations: map[string]string{metav1.InitialEventsAnnotationKey: "true"}}}}
+ 	initialBookmarkWithPod2RV := watch.Event{Type: watch.Bookmark, Object: &example.Pod{ObjectMeta: metav1.ObjectMeta{ResourceVersion: pod2.ResourceVersion, Annotations: map[string]string{metav1.InitialEventsAnnotationKey: "true"}}}}
+ 	initialBookmarkWithPod3RV := watch.Event{Type: watch.Bookmark, Object: &example.Pod{ObjectMeta: metav1.ObjectMeta{ResourceVersion: pod3.ResourceVersion, Annotations: map[string]string{metav1.InitialEventsAnnotationKey: "true"}}}}
+-	bookmarkWithPod2RV := watch.Event{Type: watch.Bookmark, Object: &example.Pod{ObjectMeta: metav1.ObjectMeta{ResourceVersion: pod2.ResourceVersion}}}
+ 
+ 	tests := []struct {
+ 		name                string
+@@ -2506,8 +2505,7 @@ func RunTestWatchResync(ctx context.Context, t *testing.T, store storage.Interfa
+ 			podsBeforeWatch:     []*example.Pod{pod1},
+ 			podsBeforeResync:    []*example.Pod{pod2},
+ 			podsAfterResync:     []*example.Pod{pod3},
+-			expectEtcd:          []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), added(pod3)},
+-			expectCacher:        []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), bookmarkWithPod2RV, added(pod3)},
++			expect:              []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), added(pod3)},
+ 		},
+ 		{
+ 			name:                "allowWatchBookmarks=true, sendInitialEvents=false, RV=unset",
+@@ -2549,8 +2547,7 @@ func RunTestWatchResync(ctx context.Context, t *testing.T, store storage.Interfa
+ 			podsBeforeWatch:     []*example.Pod{pod1},
+ 			podsBeforeResync:    []*example.Pod{pod2},
+ 			podsAfterResync:     []*example.Pod{pod3},
+-			expectEtcd:          []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), added(pod3)},
+-			expectCacher:        []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), bookmarkWithPod2RV, added(pod3)},
++			expect:              []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), added(pod3)},
+ 		},
+ 		{
+ 			name:                "allowWatchBookmarks=true, sendInitialEvents=false, RV=0",
+@@ -2596,8 +2593,7 @@ func RunTestWatchResync(ctx context.Context, t *testing.T, store storage.Interfa
+ 			podsBeforeWatch:     []*example.Pod{pod1},
+ 			podsBeforeResync:    []*example.Pod{pod2},
+ 			podsAfterResync:     []*example.Pod{pod3},
+-			expectEtcd:          []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), added(pod3)},
+-			expectCacher:        []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), bookmarkWithPod2RV, added(pod3)},
++			expect:              []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), added(pod3)},
+ 		},
+ 		{
+ 			name:                "allowWatchBookmarks=true, sendInitialEvents=false, RV=1",
+@@ -2643,8 +2639,7 @@ func RunTestWatchResync(ctx context.Context, t *testing.T, store storage.Interfa
+ 			podsBeforeWatch:     []*example.Pod{pod1},
+ 			podsBeforeResync:    []*example.Pod{pod2},
+ 			podsAfterResync:     []*example.Pod{pod3},
+-			expectEtcd:          []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), added(pod3)},
+-			expectCacher:        []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), bookmarkWithPod2RV, added(pod3)},
++			expect:              []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), added(pod3)},
+ 		},
+ 		{
+ 			name:                "allowWatchBookmarks=true, sendInitialEvents=false, RV=beforeTest",
+@@ -2690,8 +2685,7 @@ func RunTestWatchResync(ctx context.Context, t *testing.T, store storage.Interfa
+ 			podsBeforeWatch:     []*example.Pod{pod1},
+ 			podsBeforeResync:    []*example.Pod{pod2},
+ 			podsAfterResync:     []*example.Pod{pod3},
+-			expectEtcd:          []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), added(pod3)},
+-			expectCacher:        []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), bookmarkWithPod2RV, added(pod3)},
++			expect:              []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), added(pod3)},
+ 		},
+ 		{
+ 			name:                "allowWatchBookmarks=true, sendInitialEvents=false, RV=beforeWatch",
+@@ -2837,8 +2831,7 @@ func RunTestWatchResync(ctx context.Context, t *testing.T, store storage.Interfa
+ 			podsBeforeResync:    []*example.Pod{pod2},
+ 			compactBeforeResync: pod2,
+ 			podsAfterResync:     []*example.Pod{pod3},
+-			expectEtcd:          []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), added(pod3)},
+-			expectCacher:        []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), bookmarkWithPod2RV, added(pod3)},
++			expect:              []watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2), added(pod3)},
+ 		},
+ 	}
+ 
+@@ -2923,7 +2916,6 @@ func RunTestWatchResync(ctx context.Context, t *testing.T, store storage.Interfa
+ 			initialBookmarkWithPod1RV.Object.(*example.Pod).ResourceVersion = pod1.ResourceVersion
+ 			initialBookmarkWithPod2RV.Object.(*example.Pod).ResourceVersion = pod2.ResourceVersion
+ 			initialBookmarkWithPod3RV.Object.(*example.Pod).ResourceVersion = pod3.ResourceVersion
+-			bookmarkWithPod2RV.Object.(*example.Pod).ResourceVersion = pod2.ResourceVersion
+ 
+ 			TestCheckResultsInStrictOrder(t, w, expectedOut)
+ 		})

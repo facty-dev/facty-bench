@@ -1,0 +1,529 @@
+diff --git a/pkg/scheduler/backend/cache/cache_test.go b/pkg/scheduler/backend/cache/cache_test.go
+index 9aeae14e4d7b6..b3f1538905b18 100644
+--- a/pkg/scheduler/backend/cache/cache_test.go
++++ b/pkg/scheduler/backend/cache/cache_test.go
+@@ -1380,6 +1380,44 @@ func TestUpdatePodGroupStateSnapshot(t *testing.T) {
+ 	}
+ }
+ 
++// TestUpdateSnapshotRevertsSnapshotPodGroupMemberChanges verifies that pod group member changes
++// made directly on the snapshot are reverted by the next UpdateSnapshot.
++func TestUpdateSnapshotRevertsSnapshotPodGroupMemberChanges(t *testing.T) {
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.GenericWorkload, true)
++	pod1 := st.MakePod().Namespace("ns").Name("pod1").UID("uid1").PodGroupName("pg1").Obj()
++	pod1Bound := st.MakePod().Namespace("ns").Name("pod1").UID("uid1").PodGroupName("pg1").Node("node1").Obj()
++	pod2 := st.MakePod().Namespace("ns").Name("pod2").UID("uid2").PodGroupName("pg2").Obj()
++	pod3 := st.MakePod().Namespace("ns").Name("pod3").UID("uid3").PodGroupName("pg3").Obj()
++
++	logger, ctx := ktesting.NewTestContext(t)
++	cache := newCache(ctx, time.Second, nil, true, false)
++	cache.AddPodGroupMember(pod1)
++	cache.AddPodGroupMember(pod2)
++	snapshot := NewEmptySnapshot()
++	if err := cache.UpdateSnapshot(logger, snapshot); err != nil {
++		t.Fatalf("UpdateSnapshot failed: %v", err)
++	}
++
++	// Modify pg1, delete pg2 and create pg3 in the snapshot only.
++	if err := snapshot.UpdatePodGroupMember(pod1, pod1Bound); err != nil {
++		t.Fatalf("UpdatePodGroupMember failed: %v", err)
++	}
++	if err := snapshot.RemovePodGroupMember(pod2); err != nil {
++		t.Fatalf("RemovePodGroupMember failed: %v", err)
++	}
++	if err := snapshot.AddPodGroupMember(pod3); err != nil {
++		t.Fatalf("AddPodGroupMember failed: %v", err)
++	}
++
++	if err := cache.UpdateSnapshot(logger, snapshot); err != nil {
++		t.Fatalf("UpdateSnapshot failed: %v", err)
++	}
++	want := createPodGroupStates([]*v1.Pod{pod1, pod2})
++	if diff := cmp.Diff(want, snapshot.podGroupStates, podGroupStateCmpOpts...); diff != "" {
++		t.Errorf("Unexpected pod group states (-want +got):\n%s", diff)
++	}
++}
++
+ // TestBindingPodGroupMember simulates binding and tests that when an assumed or
+ // unscheduled pod gets bound, its state within pod group becomes assigned.
+ func TestBindingPodGroupMember(t *testing.T) {
+diff --git a/pkg/scheduler/backend/cache/snapshot.go b/pkg/scheduler/backend/cache/snapshot.go
+index 5661fc6955970..661eeba4b1f7c 100644
+--- a/pkg/scheduler/backend/cache/snapshot.go
++++ b/pkg/scheduler/backend/cache/snapshot.go
+@@ -977,6 +977,119 @@ func (s *Snapshot) RemoveGenericPodGroup(gpg *fwk.GenericPodGroup) error {
+ 	return nil
+ }
+ 
++// AddPodGroupMember adds the pod to its pod group state in the snapshot,
++// creating the state if it does not exist yet.
++// Depending on the NodeName, the pod is tracked as either assigned or unscheduled.
++// It returns an error if the pod is already in its pod group state.
++// The pod is stored by reference and must not be mutated afterwards.
++// The change only affects the snapshot and is reverted by the next Cache.UpdateSnapshot.
++// NOTE: this function is meant to be used by tests and simulation library ONLY.
++// This function is not thread safe, so it should be executed when no other routines can write/read from the snapshot.
++func (s *Snapshot) AddPodGroupMember(pod *v1.Pod) error {
++	if !s.genericWorkloadEnabled {
++		return fmt.Errorf("generic workload feature gate is disabled")
++	}
++	key, err := podGroupKeyOf(pod)
++	if err != nil {
++		return err
++	}
++	pgs := s.getOrCreatePodGroupState(key)
++	if _, ok := pgs.allPods[pod.UID]; ok {
++		return fmt.Errorf("pod %s already exists in pod group state %s", klog.KObj(pod), key)
++	}
++	pgs.addPod(pod)
++	return nil
++}
++
++// UpdatePodGroupMember updates the pod in its pod group state in the snapshot.
++// In case of binding, it moves the pod to the assigned pods.
++// It returns an error if oldPod and newPod differ in UID or pod group, if oldPod's node differs
++// from the stored pod's, or if an assigned pod would be moved to another node or unbound.
++// newPod is stored by reference and must not be mutated afterwards.
++// The change only affects the snapshot and is reverted by the next Cache.UpdateSnapshot.
++// NOTE: this function is meant to be used by tests and simulation library ONLY.
++// This function is not thread safe, so it should be executed when no other routines can write/read from the snapshot.
++func (s *Snapshot) UpdatePodGroupMember(oldPod, newPod *v1.Pod) error {
++	if !s.genericWorkloadEnabled {
++		return fmt.Errorf("generic workload feature gate is disabled")
++	}
++	oldKey, err := podGroupKeyOf(oldPod)
++	if err != nil {
++		return err
++	}
++	key, err := podGroupKeyOf(newPod)
++	if err != nil {
++		return err
++	}
++	if oldPod.UID != newPod.UID {
++		return fmt.Errorf("old pod does not match pod %s: it has a different UID", klog.KObj(newPod))
++	}
++	if oldKey != key {
++		return fmt.Errorf("cannot move pod %s from pod group %s to %s", klog.KObj(newPod), oldKey, key)
++	}
++	pgs, err := s.podGroupStateWithMember(key, newPod)
++	if err != nil {
++		return err
++	}
++	storedPod := pgs.allPods[newPod.UID]
++	if oldPod.Spec.NodeName != storedPod.Spec.NodeName {
++		return fmt.Errorf("old pod node %q does not match stored pod node %q for pod %s", oldPod.Spec.NodeName, storedPod.Spec.NodeName, klog.KObj(newPod))
++	}
++	if storedPod.Spec.NodeName != "" && storedPod.Spec.NodeName != newPod.Spec.NodeName {
++		return fmt.Errorf("cannot change node of assigned pod %s from %q to %q", klog.KObj(newPod), storedPod.Spec.NodeName, newPod.Spec.NodeName)
++	}
++	pgs.updatePod(storedPod, newPod)
++	return nil
++}
++
++// RemovePodGroupMember removes the pod from its pod group state in the snapshot,
++// deleting the state once it has neither pods nor a PodGroup object.
++// The change only affects the snapshot and is reverted by the next Cache.UpdateSnapshot.
++// NOTE: this function is meant to be used by tests and simulation library ONLY.
++// This function is not thread safe, so it should be executed when no other routines can write/read from the snapshot.
++func (s *Snapshot) RemovePodGroupMember(pod *v1.Pod) error {
++	if !s.genericWorkloadEnabled {
++		return fmt.Errorf("generic workload feature gate is disabled")
++	}
++	key, err := podGroupKeyOf(pod)
++	if err != nil {
++		return err
++	}
++	pgs, err := s.podGroupStateWithMember(key, pod)
++	if err != nil {
++		return err
++	}
++	pgs.deletePod(pod.UID)
++	if pgs.empty() {
++		delete(s.podGroupStates, key)
++	}
++	return nil
++}
++
++// podGroupKeyOf returns the key of the pod group that the pod belongs to.
++func podGroupKeyOf(pod *v1.Pod) (fwk.EntityKey, error) {
++	if len(pod.UID) == 0 {
++		return fwk.EntityKey{}, fmt.Errorf("pod %s has an empty UID", klog.KObj(pod))
++	}
++	if pod.Spec.SchedulingGroup == nil || pod.Spec.SchedulingGroup.PodGroupName == nil {
++		return fwk.EntityKey{}, fmt.Errorf("pod %s does not belong to a pod group", klog.KObj(pod))
++	}
++	return fwk.PodGroupKey(pod.Namespace, *pod.Spec.SchedulingGroup.PodGroupName), nil
++}
++
++// podGroupStateWithMember returns the pod group state with the given key, provided that it contains the pod.
++func (s *Snapshot) podGroupStateWithMember(key fwk.EntityKey, pod *v1.Pod) (*podGroupStateSnapshot, error) {
++	pgs, ok := s.podGroupStates[key]
++	if !ok {
++		return nil, fmt.Errorf("pod group state %s not found in snapshot", key)
++	}
++	// updatePod on an unknown pod would track it in allPods only, outside of any of the state sets.
++	if _, ok := pgs.allPods[pod.UID]; !ok {
++		return nil, fmt.Errorf("pod %s not found in pod group state %s", klog.KObj(pod), key)
++	}
++	return pgs, nil
++}
++
+ func (s *Snapshot) getOrCreatePodGroupState(key fwk.EntityKey) *podGroupStateSnapshot {
+ 	pgs, exists := s.podGroupStates[key]
+ 	if !exists {
+diff --git a/pkg/scheduler/backend/cache/snapshot_test.go b/pkg/scheduler/backend/cache/snapshot_test.go
+index 915d8f7aa92d7..15fb2bbe0d2cb 100644
+--- a/pkg/scheduler/backend/cache/snapshot_test.go
++++ b/pkg/scheduler/backend/cache/snapshot_test.go
+@@ -2522,3 +2522,351 @@ func TestSnapshot_RemoveGenericPodGroup(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestSnapshot_PodGroupMembers(t *testing.T) {
++	makePod := func(name, podGroup string) *v1.Pod {
++		return st.MakePod().Namespace("ns").Name(name).UID(name).PodGroupName(podGroup).Obj()
++	}
++	makeAssignedPod := func(name, podGroup string) *v1.Pod {
++		return st.MakePod().Namespace("ns").Name(name).UID(name).PodGroupName(podGroup).Node("node1").Obj()
++	}
++	// withLabel adds a label to the pod, e.g. to update the pod without binding it.
++	withLabel := func(pod *v1.Pod) *v1.Pod {
++		pod.Labels = map[string]string{"foo": "bar"}
++		return pod
++	}
++	makePG := func(name string) *schedulingv1beta1.PodGroup {
++		return st.MakePodGroup().Namespace("ns").Name(name).Obj()
++	}
++	// makePGState returns a pod group state with the given PodGroup object (nil for none) and pods.
++	makePGState := func(pg *schedulingv1beta1.PodGroup, pods ...*v1.Pod) *podGroupStateSnapshot {
++		pgs := &podGroupStateSnapshot{podGroupStateData: newPodGroupStateData()}
++		pgs.podGroup = pg
++		for _, pod := range pods {
++			pgs.addPod(pod)
++		}
++		return pgs
++	}
++
++	tests := []struct {
++		name                   string
++		disableGenericWorkload bool
++		initialPods            []*v1.Pod
++		initialPodGroups       []*schedulingv1beta1.PodGroup
++		action                 func(s *Snapshot) error
++		wantErr                bool
++		// wantPodGroupStates maps pod group names to their expected states.
++		wantPodGroupStates map[string]*podGroupStateSnapshot
++	}{
++		{
++			name:             "add unscheduled pod to existing pod group state",
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.AddPodGroupMember(makePod("p1", "pg1"))
++			},
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1"), makePod("p1", "pg1")),
++			},
++		},
++		{
++			name:        "add assigned pod to pod group state without PodGroup object",
++			initialPods: []*v1.Pod{makePod("p1", "pg1")},
++			action: func(s *Snapshot) error {
++				return s.AddPodGroupMember(makeAssignedPod("p2", "pg1"))
++			},
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(nil, makePod("p1", "pg1"), makeAssignedPod("p2", "pg1")),
++			},
++		},
++		{
++			name: "add pod creates missing pod group state",
++			action: func(s *Snapshot) error {
++				return s.AddPodGroupMember(makePod("p1", "pg1"))
++			},
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(nil, makePod("p1", "pg1")),
++			},
++		},
++		{
++			name:             "add pod already in its pod group state returns error",
++			initialPods:      []*v1.Pod{makePod("p1", "pg1")},
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.AddPodGroupMember(makeAssignedPod("p1", "pg1"))
++			},
++			wantErr: true,
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1"), makePod("p1", "pg1")),
++			},
++		},
++		{
++			name:             "add pod with empty UID returns error",
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.AddPodGroupMember(st.MakePod().Namespace("ns").Name("p1").PodGroupName("pg1").Obj())
++			},
++			wantErr: true,
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1")),
++			},
++		},
++		{
++			name:             "add pod without pod group returns error",
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.AddPodGroupMember(st.MakePod().Namespace("ns").Name("p1").UID("p1").Obj())
++			},
++			wantErr: true,
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1")),
++			},
++		},
++		{
++			name:                   "add pod with GenericWorkload disabled returns error",
++			disableGenericWorkload: true,
++			initialPodGroups:       []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.AddPodGroupMember(makePod("p1", "pg1"))
++			},
++			wantErr: true,
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1")),
++			},
++		},
++		{
++			name:             "update binds unscheduled pod",
++			initialPods:      []*v1.Pod{makePod("p1", "pg1"), makePod("p2", "pg1")},
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.UpdatePodGroupMember(makePod("p1", "pg1"), makeAssignedPod("p1", "pg1"))
++			},
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1"), makeAssignedPod("p1", "pg1"), makePod("p2", "pg1")),
++			},
++		},
++		{
++			name:             "update unscheduled pod without binding",
++			initialPods:      []*v1.Pod{makePod("p1", "pg1")},
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.UpdatePodGroupMember(makePod("p1", "pg1"), withLabel(makePod("p1", "pg1")))
++			},
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1"), withLabel(makePod("p1", "pg1"))),
++			},
++		},
++		{
++			name:             "update assigned pod",
++			initialPods:      []*v1.Pod{makeAssignedPod("p1", "pg1")},
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.UpdatePodGroupMember(makeAssignedPod("p1", "pg1"), withLabel(makeAssignedPod("p1", "pg1")))
++			},
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1"), withLabel(makeAssignedPod("p1", "pg1"))),
++			},
++		},
++		{
++			name:             "update with old pod of a different pod returns error",
++			initialPods:      []*v1.Pod{makePod("p1", "pg1"), makePod("p2", "pg1")},
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.UpdatePodGroupMember(makePod("p2", "pg1"), makeAssignedPod("p1", "pg1"))
++			},
++			wantErr: true,
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1"), makePod("p1", "pg1"), makePod("p2", "pg1")),
++			},
++		},
++		{
++			name:             "update with old pod of another pod group returns error",
++			initialPods:      []*v1.Pod{makePod("p1", "pg2")},
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1"), makePG("pg2")},
++			action: func(s *Snapshot) error {
++				return s.UpdatePodGroupMember(makePod("p1", "pg1"), makeAssignedPod("p1", "pg2"))
++			},
++			wantErr: true,
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1")),
++				"pg2": makePGState(makePG("pg2"), makePod("p1", "pg2")),
++			},
++		},
++		{
++			name:             "update with old pod node not matching stored pod returns error",
++			initialPods:      []*v1.Pod{makePod("p1", "pg1")},
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.UpdatePodGroupMember(makeAssignedPod("p1", "pg1"), withLabel(makeAssignedPod("p1", "pg1")))
++			},
++			wantErr: true,
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1"), makePod("p1", "pg1")),
++			},
++		},
++		{
++			name:             "update unbinding assigned pod returns error",
++			initialPods:      []*v1.Pod{makeAssignedPod("p1", "pg1")},
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.UpdatePodGroupMember(makeAssignedPod("p1", "pg1"), makePod("p1", "pg1"))
++			},
++			wantErr: true,
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1"), makeAssignedPod("p1", "pg1")),
++			},
++		},
++		{
++			name:             "update moving assigned pod to another node returns error",
++			initialPods:      []*v1.Pod{makeAssignedPod("p1", "pg1")},
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				movedPod := st.MakePod().Namespace("ns").Name("p1").UID("p1").PodGroupName("pg1").Node("node2").Obj()
++				return s.UpdatePodGroupMember(makeAssignedPod("p1", "pg1"), movedPod)
++			},
++			wantErr: true,
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1"), makeAssignedPod("p1", "pg1")),
++			},
++		},
++		{
++			name:             "update pod missing from its pod group state returns error",
++			initialPods:      []*v1.Pod{makePod("p1", "pg1")},
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.UpdatePodGroupMember(makePod("p2", "pg1"), makeAssignedPod("p2", "pg1"))
++			},
++			wantErr: true,
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1"), makePod("p1", "pg1")),
++			},
++		},
++		{
++			name:             "update moving pod to another pod group returns error",
++			initialPods:      []*v1.Pod{makePod("p1", "pg1")},
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1"), makePG("pg2")},
++			action: func(s *Snapshot) error {
++				return s.UpdatePodGroupMember(makePod("p1", "pg1"), makePod("p1", "pg2"))
++			},
++			wantErr: true,
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1"), makePod("p1", "pg1")),
++				"pg2": makePGState(makePG("pg2")),
++			},
++		},
++		{
++			name:                   "update pod with GenericWorkload disabled returns error",
++			disableGenericWorkload: true,
++			initialPods:            []*v1.Pod{makePod("p1", "pg1")},
++			initialPodGroups:       []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.UpdatePodGroupMember(makePod("p1", "pg1"), makeAssignedPod("p1", "pg1"))
++			},
++			wantErr: true,
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1"), makePod("p1", "pg1")),
++			},
++		},
++		{
++			name:             "remove pod keeps pod group state with remaining pods",
++			initialPods:      []*v1.Pod{makePod("p1", "pg1"), makePod("p2", "pg1")},
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.RemovePodGroupMember(makePod("p1", "pg1"))
++			},
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1"), makePod("p2", "pg1")),
++			},
++		},
++		{
++			name:             "remove assigned pod",
++			initialPods:      []*v1.Pod{makeAssignedPod("p1", "pg1"), makePod("p2", "pg1")},
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.RemovePodGroupMember(makeAssignedPod("p1", "pg1"))
++			},
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1"), makePod("p2", "pg1")),
++			},
++		},
++		{
++			name:             "remove last pod keeps pod group state with PodGroup object",
++			initialPods:      []*v1.Pod{makePod("p1", "pg1")},
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.RemovePodGroupMember(makePod("p1", "pg1"))
++			},
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1")),
++			},
++		},
++		{
++			name:        "remove last pod deletes pod group state without PodGroup object",
++			initialPods: []*v1.Pod{makePod("p1", "pg1"), makePod("p2", "pg2")},
++			action: func(s *Snapshot) error {
++				return s.RemovePodGroupMember(makePod("p1", "pg1"))
++			},
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg2": makePGState(nil, makePod("p2", "pg2")),
++			},
++		},
++		{
++			name:             "remove pod missing from its pod group state returns error",
++			initialPods:      []*v1.Pod{makePod("p1", "pg1")},
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.RemovePodGroupMember(makePod("p2", "pg1"))
++			},
++			wantErr: true,
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1"), makePod("p1", "pg1")),
++			},
++		},
++		{
++			name:             "remove pod of unknown pod group returns error",
++			initialPods:      []*v1.Pod{makePod("p1", "pg1")},
++			initialPodGroups: []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.RemovePodGroupMember(makePod("p2", "pg2"))
++			},
++			wantErr: true,
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1"), makePod("p1", "pg1")),
++			},
++		},
++		{
++			name:                   "remove pod with GenericWorkload disabled returns error",
++			disableGenericWorkload: true,
++			initialPods:            []*v1.Pod{makePod("p1", "pg1")},
++			initialPodGroups:       []*schedulingv1beta1.PodGroup{makePG("pg1")},
++			action: func(s *Snapshot) error {
++				return s.RemovePodGroupMember(makePod("p1", "pg1"))
++			},
++			wantErr: true,
++			wantPodGroupStates: map[string]*podGroupStateSnapshot{
++				"pg1": makePGState(makePG("pg1"), makePod("p1", "pg1")),
++			},
++		},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.GenericWorkload, true)
++			s := NewTestSnapshotWithPodGroups(tt.initialPods, nil, tt.initialPodGroups, nil)
++			// Disable GenericWorkload only after the initial pod group states are created from the pods.
++			s.genericWorkloadEnabled = !tt.disableGenericWorkload
++
++			err := tt.action(s)
++			if (err != nil) != tt.wantErr {
++				t.Fatalf("Unexpected error: %v, wantErr: %v", err, tt.wantErr)
++			}
++
++			want := make(map[fwk.EntityKey]*podGroupStateSnapshot, len(tt.wantPodGroupStates))
++			for name, pgs := range tt.wantPodGroupStates {
++				want[fwk.PodGroupKey("ns", name)] = pgs
++			}
++			if diff := cmp.Diff(want, s.podGroupStates, podGroupStateCmpOpts...); diff != "" {
++				t.Errorf("Unexpected pod group states (-want, +got):\n%s", diff)
++			}
++		})
++	}
++}

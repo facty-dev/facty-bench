@@ -1,0 +1,3482 @@
+diff --git a/api/openapi-spec/swagger.json b/api/openapi-spec/swagger.json
+index 6ba185dcf3c13..077684595a335 100644
+--- a/api/openapi-spec/swagger.json
++++ b/api/openapi-spec/swagger.json
+@@ -7139,6 +7139,10 @@
+           "type": "array",
+           "x-kubernetes-list-type": "atomic"
+         },
++        "hostCgroupNamespace": {
++          "description": "hostCgroupNamespace specifies whether the container uses the host's cgroup namespace. If true, the container shares the cgroup namespace with the host, so cgroups other than the container's own cgroup are visible to the container. If false, a new cgroup namespace rooted at the container's own cgroup is created for the container. If unset, the container runtime selects the behavior. Must not be set to true when the pod uses user namespaces (spec.hostUsers is false). Must not be set to true with securityContext.cgroupOptions.mountMode set to ReadWrite, unless securityContext.privileged is true. Must not be set when spec.os.name is windows. The runtime handler must support cgroup namespaces, otherwise the container will fail to start. Cannot be updated.",
++          "type": "boolean"
++        },
+         "image": {
+           "description": "image is the container image name. More info: https://kubernetes.io/docs/concepts/containers/images This field is optional to allow higher level config management to default or override container images in workload controllers like Deployments and StatefulSets.",
+           "type": "string"
+@@ -7939,6 +7943,10 @@
+           "type": "array",
+           "x-kubernetes-list-type": "atomic"
+         },
++        "hostCgroupNamespace": {
++          "description": "hostCgroupNamespace is not allowed for ephemeral containers.",
++          "type": "boolean"
++        },
+         "image": {
+           "description": "image is the container image name. More info: https://kubernetes.io/docs/concepts/containers/images",
+           "type": "string"
+@@ -9490,6 +9498,10 @@
+     "io.k8s.api.core.v1.NodeRuntimeHandlerFeatures": {
+       "description": "NodeRuntimeHandlerFeatures is a set of features implemented by the runtime handler.",
+       "properties": {
++        "cgroupNamespaces": {
++          "description": "cgroupNamespaces is set to true if the runtime handler supports specifying whether to use the host cgroup namespace for privileged and non-privileged containers.",
++          "type": "boolean"
++        },
+         "recursiveReadOnlyMounts": {
+           "description": "recursiveReadOnlyMounts is set to true if the runtime handler supports RecursiveReadOnlyMounts.",
+           "type": "boolean"
+diff --git a/api/openapi-spec/v3/api__v1_openapi.json b/api/openapi-spec/v3/api__v1_openapi.json
+index b5ce46e88454f..7736fbbf46fc6 100644
+--- a/api/openapi-spec/v3/api__v1_openapi.json
++++ b/api/openapi-spec/v3/api__v1_openapi.json
+@@ -1148,6 +1148,10 @@
+             "type": "array",
+             "x-kubernetes-list-type": "atomic"
+           },
++          "hostCgroupNamespace": {
++            "description": "hostCgroupNamespace specifies whether the container uses the host's cgroup namespace. If true, the container shares the cgroup namespace with the host, so cgroups other than the container's own cgroup are visible to the container. If false, a new cgroup namespace rooted at the container's own cgroup is created for the container. If unset, the container runtime selects the behavior. Must not be set to true when the pod uses user namespaces (spec.hostUsers is false). Must not be set to true with securityContext.cgroupOptions.mountMode set to ReadWrite, unless securityContext.privileged is true. Must not be set when spec.os.name is windows. The runtime handler must support cgroup namespaces, otherwise the container will fail to start. Cannot be updated.",
++            "type": "boolean"
++          },
+           "image": {
+             "description": "image is the container image name. More info: https://kubernetes.io/docs/concepts/containers/images This field is optional to allow higher level config management to default or override container images in workload controllers like Deployments and StatefulSets.",
+             "type": "string"
+@@ -2100,6 +2104,10 @@
+             "type": "array",
+             "x-kubernetes-list-type": "atomic"
+           },
++          "hostCgroupNamespace": {
++            "description": "hostCgroupNamespace is not allowed for ephemeral containers.",
++            "type": "boolean"
++          },
+           "image": {
+             "description": "image is the container image name. More info: https://kubernetes.io/docs/concepts/containers/images",
+             "type": "string"
+@@ -3913,6 +3921,10 @@
+       "io.k8s.api.core.v1.NodeRuntimeHandlerFeatures": {
+         "description": "NodeRuntimeHandlerFeatures is a set of features implemented by the runtime handler.",
+         "properties": {
++          "cgroupNamespaces": {
++            "description": "cgroupNamespaces is set to true if the runtime handler supports specifying whether to use the host cgroup namespace for privileged and non-privileged containers.",
++            "type": "boolean"
++          },
+           "recursiveReadOnlyMounts": {
+             "description": "recursiveReadOnlyMounts is set to true if the runtime handler supports RecursiveReadOnlyMounts.",
+             "type": "boolean"
+diff --git a/api/openapi-spec/v3/apis__apps__v1_openapi.json b/api/openapi-spec/v3/apis__apps__v1_openapi.json
+index 2693dac687b64..9ee980e8ff6fa 100644
+--- a/api/openapi-spec/v3/apis__apps__v1_openapi.json
++++ b/api/openapi-spec/v3/apis__apps__v1_openapi.json
+@@ -1802,6 +1802,10 @@
+             "type": "array",
+             "x-kubernetes-list-type": "atomic"
+           },
++          "hostCgroupNamespace": {
++            "description": "hostCgroupNamespace specifies whether the container uses the host's cgroup namespace. If true, the container shares the cgroup namespace with the host, so cgroups other than the container's own cgroup are visible to the container. If false, a new cgroup namespace rooted at the container's own cgroup is created for the container. If unset, the container runtime selects the behavior. Must not be set to true when the pod uses user namespaces (spec.hostUsers is false). Must not be set to true with securityContext.cgroupOptions.mountMode set to ReadWrite, unless securityContext.privileged is true. Must not be set when spec.os.name is windows. The runtime handler must support cgroup namespaces, otherwise the container will fail to start. Cannot be updated.",
++            "type": "boolean"
++          },
+           "image": {
+             "description": "image is the container image name. More info: https://kubernetes.io/docs/concepts/containers/images This field is optional to allow higher level config management to default or override container images in workload controllers like Deployments and StatefulSets.",
+             "type": "string"
+@@ -2289,6 +2293,10 @@
+             "type": "array",
+             "x-kubernetes-list-type": "atomic"
+           },
++          "hostCgroupNamespace": {
++            "description": "hostCgroupNamespace is not allowed for ephemeral containers.",
++            "type": "boolean"
++          },
+           "image": {
+             "description": "image is the container image name. More info: https://kubernetes.io/docs/concepts/containers/images",
+             "type": "string"
+diff --git a/api/openapi-spec/v3/apis__batch__v1_openapi.json b/api/openapi-spec/v3/apis__batch__v1_openapi.json
+index b38b19ec1ee15..0e6fd006d0885 100644
+--- a/api/openapi-spec/v3/apis__batch__v1_openapi.json
++++ b/api/openapi-spec/v3/apis__batch__v1_openapi.json
+@@ -1162,6 +1162,10 @@
+             "type": "array",
+             "x-kubernetes-list-type": "atomic"
+           },
++          "hostCgroupNamespace": {
++            "description": "hostCgroupNamespace specifies whether the container uses the host's cgroup namespace. If true, the container shares the cgroup namespace with the host, so cgroups other than the container's own cgroup are visible to the container. If false, a new cgroup namespace rooted at the container's own cgroup is created for the container. If unset, the container runtime selects the behavior. Must not be set to true when the pod uses user namespaces (spec.hostUsers is false). Must not be set to true with securityContext.cgroupOptions.mountMode set to ReadWrite, unless securityContext.privileged is true. Must not be set when spec.os.name is windows. The runtime handler must support cgroup namespaces, otherwise the container will fail to start. Cannot be updated.",
++            "type": "boolean"
++          },
+           "image": {
+             "description": "image is the container image name. More info: https://kubernetes.io/docs/concepts/containers/images This field is optional to allow higher level config management to default or override container images in workload controllers like Deployments and StatefulSets.",
+             "type": "string"
+@@ -1649,6 +1653,10 @@
+             "type": "array",
+             "x-kubernetes-list-type": "atomic"
+           },
++          "hostCgroupNamespace": {
++            "description": "hostCgroupNamespace is not allowed for ephemeral containers.",
++            "type": "boolean"
++          },
+           "image": {
+             "description": "image is the container image name. More info: https://kubernetes.io/docs/concepts/containers/images",
+             "type": "string"
+diff --git a/pkg/api/pod/util.go b/pkg/api/pod/util.go
+index 4a1b268d9ed7f..1189b7538068f 100644
+--- a/pkg/api/pod/util.go
++++ b/pkg/api/pod/util.go
+@@ -463,6 +463,13 @@ func dropDisabledFields(
+ 		dropContainerRestartRules(podSpec)
+ 	}
+ 
++	if !utilfeature.DefaultFeatureGate.Enabled(features.CgroupNamespacesSupport) && !hostCgroupNamespaceInUse(oldPodSpec) {
++		VisitContainers(podSpec, AllContainers, func(c *api.Container, _ ContainerType) bool {
++			c.HostCgroupNamespace = nil
++			return true
++		})
++	}
++
+ 	if !utilfeature.DefaultFeatureGate.Enabled(features.EmptyDirVolumeMode) && !emptyDirVolumeModeInUse(oldPodSpec) {
+ 		for i := range podSpec.Volumes {
+ 			if podSpec.Volumes[i].EmptyDir != nil {
+@@ -1117,6 +1124,21 @@ func clusterTrustBundleProjectionInUse(podSpec *api.PodSpec) bool {
+ 	return false
+ }
+ 
++func hostCgroupNamespaceInUse(podSpec *api.PodSpec) bool {
++	if podSpec == nil {
++		return false
++	}
++	var inUse bool
++	VisitContainers(podSpec, AllContainers, func(c *api.Container, _ ContainerType) bool {
++		if c.HostCgroupNamespace != nil {
++			inUse = true
++			return false
++		}
++		return true
++	})
++	return inUse
++}
++
+ func emptyDirVolumeModeInUse(podSpec *api.PodSpec) bool {
+ 	if podSpec == nil {
+ 		return false
+diff --git a/pkg/api/pod/util_test.go b/pkg/api/pod/util_test.go
+index 1e3fdce7d95d4..445da9ee49f94 100644
+--- a/pkg/api/pod/util_test.go
++++ b/pkg/api/pod/util_test.go
+@@ -4143,6 +4143,90 @@ func TestDropEmptyDirVolumeMode(t *testing.T) {
+ 	}
+ }
+ 
++func TestDropHostCgroupNamespace(t *testing.T) {
++	podWithHostCgroupNamespace := func() *api.Pod {
++		return &api.Pod{
++			Spec: api.PodSpec{
++				InitContainers:      []api.Container{{Name: "init", HostCgroupNamespace: new(false)}},
++				Containers:          []api.Container{{Name: "ctr", HostCgroupNamespace: new(true)}},
++				EphemeralContainers: []api.EphemeralContainer{{EphemeralContainerCommon: api.EphemeralContainerCommon{Name: "eph", HostCgroupNamespace: new(true)}}},
++			},
++		}
++	}
++	podWithoutHostCgroupNamespace := func() *api.Pod {
++		return &api.Pod{
++			Spec: api.PodSpec{
++				InitContainers:      []api.Container{{Name: "init"}},
++				Containers:          []api.Container{{Name: "ctr"}},
++				EphemeralContainers: []api.EphemeralContainer{{EphemeralContainerCommon: api.EphemeralContainerCommon{Name: "eph"}}},
++			},
++		}
++	}
++
++	podInfo := []struct {
++		description string
++		hasField    bool
++		pod         func() *api.Pod
++	}{
++		{
++			description: "pod with hostCgroupNamespace",
++			hasField:    true,
++			pod:         podWithHostCgroupNamespace,
++		},
++		{
++			description: "pod without hostCgroupNamespace",
++			hasField:    false,
++			pod:         podWithoutHostCgroupNamespace,
++		},
++		{
++			description: "is nil",
++			hasField:    false,
++			pod:         func() *api.Pod { return nil },
++		},
++	}
++
++	for _, enabled := range []bool{true, false} {
++		for _, oldPodInfo := range podInfo {
++			for _, newPodInfo := range podInfo {
++				oldPodHasField, oldPod := oldPodInfo.hasField, oldPodInfo.pod()
++				newPodHasField, newPod := newPodInfo.hasField, newPodInfo.pod()
++				if newPod == nil {
++					continue
++				}
++
++				t.Run(fmt.Sprintf("feature enabled=%v, old pod %v, new pod %v", enabled, oldPodInfo.description, newPodInfo.description), func(t *testing.T) {
++					featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.CgroupNamespacesSupport, enabled)
++
++					var oldPodSpec *api.PodSpec
++					if oldPod != nil {
++						oldPodSpec = &oldPod.Spec
++					}
++					dropDisabledFields(&newPod.Spec, nil, oldPodSpec, nil)
++
++					if !reflect.DeepEqual(oldPod, oldPodInfo.pod()) {
++						t.Errorf("old pod changed: %v", cmp.Diff(oldPod, oldPodInfo.pod()))
++					}
++
++					switch {
++					case enabled || oldPodHasField:
++						if !reflect.DeepEqual(newPod, newPodInfo.pod()) {
++							t.Errorf("new pod changed: %v", cmp.Diff(newPod, newPodInfo.pod()))
++						}
++					case newPodHasField:
++						if exp := podWithoutHostCgroupNamespace(); !reflect.DeepEqual(newPod, exp) {
++							t.Errorf("new pod had hostCgroupNamespace but should have been stripped: %v", cmp.Diff(newPod, exp))
++						}
++					default:
++						if !reflect.DeepEqual(newPod, newPodInfo.pod()) {
++							t.Errorf("new pod changed: %v", cmp.Diff(newPod, newPodInfo.pod()))
++						}
++					}
++				})
++			}
++		}
++	}
++}
++
+ func TestDropVolumeBindMountOptions(t *testing.T) {
+ 	podWithBindMountOptions := func() *api.Pod {
+ 		return &api.Pod{
+diff --git a/pkg/apis/core/types.go b/pkg/apis/core/types.go
+index cc4d1a4782fac..e9ee8866e46e0 100644
+--- a/pkg/apis/core/types.go
++++ b/pkg/apis/core/types.go
+@@ -2940,6 +2940,22 @@ type Container struct {
+ 	// If set, the fields of SecurityContext override the equivalent fields of PodSecurityContext.
+ 	// +optional
+ 	SecurityContext *SecurityContext
++	// HostCgroupNamespace specifies whether the container uses the host's cgroup namespace.
++	// If true, the container shares the cgroup namespace with the host, so cgroups
++	// other than the container's own cgroup are visible to the container.
++	// If false, a new cgroup namespace rooted at the container's own cgroup is created
++	// for the container.
++	// If unset, the container runtime selects the behavior.
++	// Must not be set to true when the pod uses user namespaces (spec.hostUsers is false).
++	// Must not be set to true with securityContext.cgroupOptions.mountMode set to ReadWrite,
++	// unless securityContext.privileged is true.
++	// Must not be set when spec.os.name is windows.
++	// The runtime handler must support cgroup namespaces, otherwise the container will
++	// fail to start.
++	// Cannot be updated.
++	// +featureGate=CgroupNamespacesSupport
++	// +optional
++	HostCgroupNamespace *bool
+ 
+ 	// Variables for interactive containers, these have very specialized use-cases (e.g. debugging)
+ 	// and shouldn't be used for general purpose containers.
+@@ -4846,6 +4862,10 @@ type EphemeralContainerCommon struct {
+ 	// If set, the fields of SecurityContext override the equivalent fields of PodSecurityContext.
+ 	// +optional
+ 	SecurityContext *SecurityContext
++	// HostCgroupNamespace is not allowed for ephemeral containers.
++	// +featureGate=CgroupNamespacesSupport
++	// +optional
++	HostCgroupNamespace *bool
+ 
+ 	// Variables for interactive containers, these have very specialized use-cases (e.g. debugging)
+ 	// and shouldn't be used for general purpose containers.
+@@ -5965,6 +5985,11 @@ type NodeRuntimeHandlerFeatures struct {
+ 	// UserNamespaces is set to true if the runtime handler supports UserNamespaces, including for volumes.
+ 	// +optional
+ 	UserNamespaces *bool
++	// CgroupNamespaces is set to true if the runtime handler supports specifying
++	// whether to use the host cgroup namespace for privileged and non-privileged containers.
++	// +featureGate=CgroupNamespacesSupport
++	// +optional
++	CgroupNamespaces *bool
+ }
+ 
+ // NodeRuntimeHandler is a set of runtime handler information.
+diff --git a/pkg/apis/core/v1/zz_generated.validations.go b/pkg/apis/core/v1/zz_generated.validations.go
+index b2df88a7d5866..e127b7291cd2e 100644
+--- a/pkg/apis/core/v1/zz_generated.validations.go
++++ b/pkg/apis/core/v1/zz_generated.validations.go
+@@ -417,6 +417,7 @@ func Validate_Container(
+ 		errs = append(errs, fn(fldPath.Child("securityContext"), obj.SecurityContext, oldVal, oldObj != nil)...)
+ 	}
+ 
++	// field corev1.Container.HostCgroupNamespace has no validation
+ 	// field corev1.Container.Stdin has no validation
+ 	// field corev1.Container.StdinOnce has no validation
+ 	// field corev1.Container.TTY has no validation
+@@ -547,6 +548,7 @@ func Validate_EphemeralContainerCommon(
+ 		errs = append(errs, fn(fldPath.Child("securityContext"), obj.SecurityContext, oldVal, oldObj != nil)...)
+ 	}
+ 
++	// field corev1.EphemeralContainerCommon.HostCgroupNamespace has no validation
+ 	// field corev1.EphemeralContainerCommon.Stdin has no validation
+ 	// field corev1.EphemeralContainerCommon.StdinOnce has no validation
+ 	// field corev1.EphemeralContainerCommon.TTY has no validation
+diff --git a/pkg/apis/core/validation/validation.go b/pkg/apis/core/validation/validation.go
+index 7e01ef80631fd..939677bbb9e9e 100644
+--- a/pkg/apis/core/validation/validation.go
++++ b/pkg/apis/core/validation/validation.go
+@@ -4026,6 +4026,24 @@ func validateContainerCommon(ctr *core.Container, volumes map[string]core.Volume
+ 	allErrs = append(allErrs, ValidateContainerResourceRequirements(&ctr.Resources, podClaimNames, path.Child("resources"), opts)...)
+ 	allErrs = append(allErrs, validateResizePolicy(ctr.ResizePolicy, path.Child("resizePolicy"), podRestartPolicy)...)
+ 	allErrs = append(allErrs, ValidateSecurityContext(ctr.SecurityContext, path.Child("securityContext"), hostUsers, opts.AllowSysAdminWhenPrivilegeEscalationFalse, opts.AllowSecurityProfileOCI)...)
++	allErrs = append(allErrs, validateHostCgroupNamespaceCgroupMountMode(ctr, path)...)
++	return allErrs
++}
++
++// validateHostCgroupNamespaceCgroupMountMode rejects a writable cgroup mount in the host cgroup namespace
++// for a non-privileged container, as it would expose the node's entire cgroup hierarchy as writable.
++func validateHostCgroupNamespaceCgroupMountMode(ctr *core.Container, path *field.Path) field.ErrorList {
++	allErrs := field.ErrorList{}
++	if ctr.HostCgroupNamespace == nil || !*ctr.HostCgroupNamespace {
++		return allErrs
++	}
++	sc := ctr.SecurityContext
++	if sc == nil || sc.CgroupOptions == nil || (sc.Privileged != nil && *sc.Privileged) {
++		return allErrs
++	}
++	if mountMode := sc.CgroupOptions.MountMode; mountMode != nil && *mountMode == core.CgroupMountModeReadWrite {
++		allErrs = append(allErrs, field.Invalid(path.Child("securityContext", "cgroupOptions", "mountMode"), *mountMode, "cannot be set to ReadWrite when `hostCgroupNamespace` is true, unless `privileged` is true"))
++	}
+ 	return allErrs
+ }
+ 
+@@ -4067,6 +4085,12 @@ func validateHostUsers(spec *core.PodSpec, fldPath *field.Path, opts PodValidati
+ 	if spec.HostIPC {
+ 		allErrs = append(allErrs, field.Forbidden(fldPath.Child("HostIPC"), "when `hostUsers` is false"))
+ 	}
++	podshelper.VisitContainersWithPath(spec, fldPath, func(c *core.Container, containerPath *field.Path) bool {
++		if c.HostCgroupNamespace != nil && *c.HostCgroupNamespace {
++			allErrs = append(allErrs, field.Forbidden(containerPath.Child("hostCgroupNamespace"), "when `hostUsers` is false"))
++		}
++		return true
++	})
+ 	if !opts.AllowUserNamespacesWithVolumeDevices {
+ 		// volumeDevices won't work, as they don't support idmap mounts nor we are chown-ing them.
+ 		// Let's return a clear error in this case.
+@@ -5149,6 +5173,9 @@ func validateWindows(spec *core.PodSpec, fldPath *field.Path) field.ErrorList {
+ 		if _, ok := c.Resources.Limits[core.ResourceSwap]; ok {
+ 			allErrs = append(allErrs, field.Forbidden(cFldPath.Child("resources", "limits").Key(string(core.ResourceSwap)), "cannot be set for a windows pod"))
+ 		}
++		if c.HostCgroupNamespace != nil {
++			allErrs = append(allErrs, field.Forbidden(cFldPath.Child("hostCgroupNamespace"), "cannot be set for a windows pod"))
++		}
+ 		// validate container security context
+ 		sc := c.SecurityContext
+ 		// OS based podSecurityContext validation
+diff --git a/pkg/apis/core/validation/validation_test.go b/pkg/apis/core/validation/validation_test.go
+index ea320337d5f6f..e0dc72165b428 100644
+--- a/pkg/apis/core/validation/validation_test.go
++++ b/pkg/apis/core/validation/validation_test.go
+@@ -9022,6 +9022,19 @@ func TestValidateEphemeralContainers(t *testing.T) {
+ 			},
+ 		}},
+ 		field.ErrorList{{Type: field.ErrorTypeForbidden, Field: "ephemeralContainers[0].ports"}},
++	}, {
++		"Container uses disallowed field: HostCgroupNamespace",
++		line(),
++		[]core.EphemeralContainer{{
++			EphemeralContainerCommon: core.EphemeralContainerCommon{
++				Name:                     "debug",
++				Image:                    "image",
++				ImagePullPolicy:          "IfNotPresent",
++				TerminationMessagePolicy: "File",
++				HostCgroupNamespace:      new(true),
++			},
++		}},
++		field.ErrorList{{Type: field.ErrorTypeForbidden, Field: "ephemeralContainers[0].hostCgroupNamespace"}},
+ 	}, {
+ 		"Container uses disallowed field: ReadinessProbe",
+ 		line(),
+@@ -24729,6 +24742,7 @@ func TestValidateOSFields(t *testing.T) {
+ 	// - Add documentation to the os field in the api
+ 	// - Add validation logic validateLinux, validateWindows functions to make sure the field is only set for eligible OSes
+ 	osSpecificFields := sets.NewString(
++		"Containers[*].HostCgroupNamespace",
+ 		"Containers[*].SecurityContext.AppArmorProfile",
+ 		"Containers[*].SecurityContext.AllowPrivilegeEscalation",
+ 		"Containers[*].SecurityContext.CgroupOptions",
+@@ -24741,6 +24755,7 @@ func TestValidateOSFields(t *testing.T) {
+ 		"Containers[*].SecurityContext.SELinuxOptions",
+ 		"Containers[*].SecurityContext.SeccompProfile",
+ 		"Containers[*].SecurityContext.WindowsOptions",
++		"InitContainers[*].HostCgroupNamespace",
+ 		"InitContainers[*].SecurityContext.AppArmorProfile",
+ 		"InitContainers[*].SecurityContext.AllowPrivilegeEscalation",
+ 		"InitContainers[*].SecurityContext.CgroupOptions",
+@@ -24753,6 +24768,7 @@ func TestValidateOSFields(t *testing.T) {
+ 		"InitContainers[*].SecurityContext.SELinuxOptions",
+ 		"InitContainers[*].SecurityContext.SeccompProfile",
+ 		"InitContainers[*].SecurityContext.WindowsOptions",
++		"EphemeralContainers[*].EphemeralContainerCommon.HostCgroupNamespace",
+ 		"EphemeralContainers[*].EphemeralContainerCommon.SecurityContext.AppArmorProfile",
+ 		"EphemeralContainers[*].EphemeralContainerCommon.SecurityContext.AllowPrivilegeEscalation",
+ 		"EphemeralContainers[*].EphemeralContainerCommon.SecurityContext.CgroupOptions",
+@@ -28260,6 +28276,43 @@ func TestValidateHostUsers(t *testing.T) {
+ 		opts: PodValidationOptions{
+ 			AllowUserNamespacesWithVolumeDevices: true,
+ 		},
++	}, {
++		name:    "hostUsers=false & hostCgroupNamespace=false",
++		success: true,
++		spec: &core.PodSpec{
++			HostUsers:  &falseVar,
++			Containers: []core.Container{{Name: "test-container", HostCgroupNamespace: &falseVar}},
++		},
++	}, {
++		name:    "hostUsers=true & hostCgroupNamespace=true",
++		success: true,
++		spec: &core.PodSpec{
++			HostUsers:  &trueVar,
++			Containers: []core.Container{{Name: "test-container", HostCgroupNamespace: &trueVar}},
++		},
++	}, {
++		name:    "hostUsers=false & container hostCgroupNamespace=true",
++		success: false,
++		spec: &core.PodSpec{
++			HostUsers:  &falseVar,
++			Containers: []core.Container{{Name: "test-container", HostCgroupNamespace: &trueVar}},
++		},
++	}, {
++		name:    "hostUsers=false & initContainer hostCgroupNamespace=true",
++		success: false,
++		spec: &core.PodSpec{
++			HostUsers:      &falseVar,
++			InitContainers: []core.Container{{Name: "test-container", HostCgroupNamespace: &trueVar}},
++		},
++	}, {
++		name:    "hostUsers=false & ephemeralContainer hostCgroupNamespace=true",
++		success: false,
++		spec: &core.PodSpec{
++			HostUsers: &falseVar,
++			EphemeralContainers: []core.EphemeralContainer{{
++				EphemeralContainerCommon: core.EphemeralContainerCommon{Name: "test-container", HostCgroupNamespace: &trueVar},
++			}},
++		},
+ 	},
+ 	}
+ 
+@@ -28278,6 +28331,32 @@ func TestValidateHostUsers(t *testing.T) {
+ 	}
+ }
+ 
++func TestValidateHostCgroupNamespaceOS(t *testing.T) {
++	fldPath := field.NewPath("spec")
++	for _, hostCgroupNamespace := range []bool{true, false} {
++		spec := &core.PodSpec{
++			InitContainers: []core.Container{{Name: "init", HostCgroupNamespace: new(hostCgroupNamespace)}},
++			Containers:     []core.Container{{Name: "ctr", HostCgroupNamespace: new(hostCgroupNamespace)}},
++			EphemeralContainers: []core.EphemeralContainer{{
++				EphemeralContainerCommon: core.EphemeralContainerCommon{Name: "eph", HostCgroupNamespace: new(hostCgroupNamespace)},
++			}},
++		}
++		t.Run(fmt.Sprintf("hostCgroupNamespace=%v", hostCgroupNamespace), func(t *testing.T) {
++			if errs := validateLinux(spec, fldPath); len(errs) != 0 {
++				t.Errorf("unexpected errors for a linux pod: %v", errs)
++			}
++			expected := field.ErrorList{
++				field.Forbidden(fldPath.Child("initContainers").Index(0).Child("hostCgroupNamespace"), "cannot be set for a windows pod"),
++				field.Forbidden(fldPath.Child("containers").Index(0).Child("hostCgroupNamespace"), "cannot be set for a windows pod"),
++				field.Forbidden(fldPath.Child("ephemeralContainers").Index(0).Child("hostCgroupNamespace"), "cannot be set for a windows pod"),
++			}
++			if errs := validateWindows(spec, fldPath); !reflect.DeepEqual(errs, expected) {
++				t.Errorf("unexpected errors for a windows pod: %v", cmp.Diff(expected, errs))
++			}
++		})
++	}
++}
++
+ func TestValidatePodHostName(t *testing.T) {
+ 	tests := []struct {
+ 		name         string
+@@ -34875,3 +34954,42 @@ func TestValidateSwapResourceRequirements(t *testing.T) {
+ 		}
+ 	})
+ }
++
++func TestValidateHostCgroupNamespaceCgroupMountMode(t *testing.T) {
++	path := field.NewPath("spec", "containers").Index(0)
++	mountModePath := path.Child("securityContext", "cgroupOptions", "mountMode")
++	readWrite, readOnly := core.CgroupMountModeReadWrite, core.CgroupMountModeReadOnly
++	for _, tc := range []struct {
++		name                string
++		hostCgroupNamespace *bool
++		privileged          *bool
++		mountMode           *core.CgroupMountMode
++		expectErr           bool
++	}{
++		{name: "hostCgroupNamespace unset, ReadWrite", mountMode: &readWrite},
++		{name: "hostCgroupNamespace false, ReadWrite", hostCgroupNamespace: new(false), mountMode: &readWrite},
++		{name: "hostCgroupNamespace true, no cgroupOptions", hostCgroupNamespace: new(true)},
++		{name: "hostCgroupNamespace true, ReadOnly", hostCgroupNamespace: new(true), mountMode: &readOnly},
++		{name: "hostCgroupNamespace true, ReadWrite, privileged", hostCgroupNamespace: new(true), privileged: new(true), mountMode: &readWrite},
++		{name: "hostCgroupNamespace true, ReadWrite, privileged false", hostCgroupNamespace: new(true), privileged: new(false), mountMode: &readWrite, expectErr: true},
++		{name: "hostCgroupNamespace true, ReadWrite, privileged unset", hostCgroupNamespace: new(true), mountMode: &readWrite, expectErr: true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			ctr := &core.Container{Name: "ctr", HostCgroupNamespace: tc.hostCgroupNamespace}
++			if tc.privileged != nil || tc.mountMode != nil {
++				ctr.SecurityContext = &core.SecurityContext{Privileged: tc.privileged}
++				if tc.mountMode != nil {
++					ctr.SecurityContext.CgroupOptions = &core.CgroupOptions{MountMode: tc.mountMode}
++				}
++			}
++			var expected field.ErrorList
++			if tc.expectErr {
++				expected = field.ErrorList{field.Invalid(mountModePath, readWrite, "cannot be set to ReadWrite when `hostCgroupNamespace` is true, unless `privileged` is true")}
++			}
++			errs := validateHostCgroupNamespaceCgroupMountMode(ctr, path)
++			if diff := cmp.Diff(expected, errs, cmpopts.EquateEmpty()); diff != "" {
++				t.Errorf("unexpected errors (-want, +got):\n%s", diff)
++			}
++		})
++	}
++}
+diff --git a/pkg/apis/core/zz_generated.deepcopy.go b/pkg/apis/core/zz_generated.deepcopy.go
+index 69723ad7a3778..398c416e777e6 100644
+--- a/pkg/apis/core/zz_generated.deepcopy.go
++++ b/pkg/apis/core/zz_generated.deepcopy.go
+@@ -904,6 +904,11 @@ func (in *Container) DeepCopyInto(out *Container) {
+ 		*out = new(SecurityContext)
+ 		(*in).DeepCopyInto(*out)
+ 	}
++	if in.HostCgroupNamespace != nil {
++		in, out := &in.HostCgroupNamespace, &out.HostCgroupNamespace
++		*out = new(bool)
++		**out = **in
++	}
+ 	return
+ }
+ 
+@@ -1666,6 +1671,11 @@ func (in *EphemeralContainerCommon) DeepCopyInto(out *EphemeralContainerCommon)
+ 		*out = new(SecurityContext)
+ 		(*in).DeepCopyInto(*out)
+ 	}
++	if in.HostCgroupNamespace != nil {
++		in, out := &in.HostCgroupNamespace, &out.HostCgroupNamespace
++		*out = new(bool)
++		**out = **in
++	}
+ 	return
+ }
+ 
+@@ -3111,6 +3121,11 @@ func (in *NodeRuntimeHandlerFeatures) DeepCopyInto(out *NodeRuntimeHandlerFeatur
+ 		*out = new(bool)
+ 		**out = **in
+ 	}
++	if in.CgroupNamespaces != nil {
++		in, out := &in.CgroupNamespaces, &out.CgroupNamespaces
++		*out = new(bool)
++		**out = **in
++	}
+ 	return
+ }
+ 
+diff --git a/pkg/features/kube_features.go b/pkg/features/kube_features.go
+index d520a4844d380..fc2494d86bab1 100644
+--- a/pkg/features/kube_features.go
++++ b/pkg/features/kube_features.go
+@@ -151,6 +151,12 @@ const (
+ 	// Adds support for using ML-DSA signed certificate signing request data in the CertificateSigningRequest spec.request field.
+ 	CertificateSigningRequestMLDSA featuregate.Feature = "CertificateSigningRequestMLDSA"
+ 
++	// owner: @AkihiroSuda
++	// kep: https://kep.k8s.io/5714
++	//
++	// Enables specifying whether containers use the host cgroup namespace.
++	CgroupNamespacesSupport featuregate.Feature = "CgroupNamespacesSupport"
++
+ 	// owner: @Divya063 @chrishenzie
+ 	// kep: https://kep.k8s.io/5474
+ 	//
+@@ -1398,6 +1404,10 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 		{Version: version.MustParse("1.38"), Default: true, PreRelease: featuregate.Beta, MinCompatibilityVersion: version.MustParse("1.38")},
+ 	},
+ 
++	CgroupNamespacesSupport: {
++		{Version: version.MustParse("1.38"), Default: false, PreRelease: featuregate.Alpha},
++	},
++
+ 	CgroupOptions: {
+ 		{Version: version.MustParse("1.38"), Default: false, PreRelease: featuregate.Alpha},
+ 	},
+@@ -2531,6 +2541,8 @@ var defaultKubernetesFeatureGateDependencies = map[featuregate.Feature][]feature
+ 
+ 	CertificateSigningRequestMLDSA: {},
+ 
++	CgroupNamespacesSupport: {},
++
+ 	CgroupOptions: {},
+ 
+ 	ChangeContainerStatusOnKubeletRestart: {},
+diff --git a/pkg/generated/openapi/zz_generated.openapi.go b/pkg/generated/openapi/zz_generated.openapi.go
+index b3b8ee0f1ce51..f882fe0dee219 100644
+--- a/pkg/generated/openapi/zz_generated.openapi.go
++++ b/pkg/generated/openapi/zz_generated.openapi.go
+@@ -21781,6 +21781,13 @@ func schema_k8sio_api_core_v1_Container(ref common.ReferenceCallback) common.Ope
+ 							Ref:         ref(corev1.SecurityContext{}.OpenAPIModelName()),
+ 						},
+ 					},
++					"hostCgroupNamespace": {
++						SchemaProps: spec.SchemaProps{
++							Description: "hostCgroupNamespace specifies whether the container uses the host's cgroup namespace. If true, the container shares the cgroup namespace with the host, so cgroups other than the container's own cgroup are visible to the container. If false, a new cgroup namespace rooted at the container's own cgroup is created for the container. If unset, the container runtime selects the behavior. Must not be set to true when the pod uses user namespaces (spec.hostUsers is false). Must not be set to true with securityContext.cgroupOptions.mountMode set to ReadWrite, unless securityContext.privileged is true. Must not be set when spec.os.name is windows. The runtime handler must support cgroup namespaces, otherwise the container will fail to start. Cannot be updated.",
++							Type:        []string{"boolean"},
++							Format:      "",
++						},
++					},
+ 					"stdin": {
+ 						SchemaProps: spec.SchemaProps{
+ 							Description: "stdin indicates whether this container should allocate a buffer for stdin in the container runtime. If this is not set, reads from stdin in the container will always result in EOF. Default is false.",
+@@ -23224,6 +23231,13 @@ func schema_k8sio_api_core_v1_EphemeralContainer(ref common.ReferenceCallback) c
+ 							Ref:         ref(corev1.SecurityContext{}.OpenAPIModelName()),
+ 						},
+ 					},
++					"hostCgroupNamespace": {
++						SchemaProps: spec.SchemaProps{
++							Description: "hostCgroupNamespace is not allowed for ephemeral containers.",
++							Type:        []string{"boolean"},
++							Format:      "",
++						},
++					},
+ 					"stdin": {
+ 						SchemaProps: spec.SchemaProps{
+ 							Description: "stdin indicates whether this container should allocate a buffer for stdin in the container runtime. If this is not set, reads from stdin in the container will always result in EOF. Default is false.",
+@@ -23542,6 +23556,13 @@ func schema_k8sio_api_core_v1_EphemeralContainerCommon(ref common.ReferenceCallb
+ 							Ref:         ref(corev1.SecurityContext{}.OpenAPIModelName()),
+ 						},
+ 					},
++					"hostCgroupNamespace": {
++						SchemaProps: spec.SchemaProps{
++							Description: "hostCgroupNamespace is not allowed for ephemeral containers.",
++							Type:        []string{"boolean"},
++							Format:      "",
++						},
++					},
+ 					"stdin": {
+ 						SchemaProps: spec.SchemaProps{
+ 							Description: "stdin indicates whether this container should allocate a buffer for stdin in the container runtime. If this is not set, reads from stdin in the container will always result in EOF. Default is false.",
+@@ -26200,6 +26221,13 @@ func schema_k8sio_api_core_v1_NodeRuntimeHandlerFeatures(ref common.ReferenceCal
+ 							Format:      "",
+ 						},
+ 					},
++					"cgroupNamespaces": {
++						SchemaProps: spec.SchemaProps{
++							Description: "cgroupNamespaces is set to true if the runtime handler supports specifying whether to use the host cgroup namespace for privileged and non-privileged containers.",
++							Type:        []string{"boolean"},
++							Format:      "",
++						},
++					},
+ 				},
+ 			},
+ 		},
+diff --git a/pkg/kubelet/allocation/allocation_manager_test.go b/pkg/kubelet/allocation/allocation_manager_test.go
+index bfdef6447e862..2767ad14e9ae3 100644
+--- a/pkg/kubelet/allocation/allocation_manager_test.go
++++ b/pkg/kubelet/allocation/allocation_manager_test.go
+@@ -356,7 +356,8 @@ func testUpdatePodFromAllocationFieldClassification(t *testing.T, dynamicContain
+ 			"Name", "Command", "Args", "WorkingDir", "Ports", "EnvFrom", "Env", "Resources",
+ 			"ResizePolicy", "RestartPolicy", "RestartPolicyRules", "VolumeMounts", "VolumeDevices",
+ 			"LivenessProbe", "ReadinessProbe", "StartupProbe", "Lifecycle", "TerminationMessagePath",
+-			"TerminationMessagePolicy", "ImagePullPolicy", "SecurityContext", "Stdin", "StdinOnce", "TTY",
++			"TerminationMessagePolicy", "ImagePullPolicy", "SecurityContext", "HostCgroupNamespace", "Stdin",
++			"StdinOnce", "TTY",
+ 		},
+ 	}
+ 	if dynamicContainers {
+diff --git a/pkg/kubelet/container/runtime.go b/pkg/kubelet/container/runtime.go
+index 85832df558e8a..db85cfd7f602e 100644
+--- a/pkg/kubelet/container/runtime.go
++++ b/pkg/kubelet/container/runtime.go
+@@ -678,12 +678,15 @@ type RuntimeHandler struct {
+ 	// SupportsUserNamespaces is true if the handler has support for
+ 	// user namespaces.
+ 	SupportsUserNamespaces bool
++	// SupportsCgroupNamespaces is true if the handler has support for
++	// specifying whether to use the host cgroup namespace.
++	SupportsCgroupNamespaces bool
+ }
+ 
+ // String formats the runtime handler into human readable string.
+ func (h *RuntimeHandler) String() string {
+-	return fmt.Sprintf("Name=%s SupportsRecursiveReadOnlyMounts: %v SupportsUserNamespaces: %v",
+-		h.Name, h.SupportsRecursiveReadOnlyMounts, h.SupportsUserNamespaces)
++	return fmt.Sprintf("Name=%s SupportsRecursiveReadOnlyMounts: %v SupportsUserNamespaces: %v SupportsCgroupNamespaces: %v",
++		h.Name, h.SupportsRecursiveReadOnlyMounts, h.SupportsUserNamespaces, h.SupportsCgroupNamespaces)
+ }
+ 
+ // RuntimeCondition contains condition information for the runtime.
+diff --git a/pkg/kubelet/container/runtime_test.go b/pkg/kubelet/container/runtime_test.go
+index 7adcaaec7b90e..d5fc65dcd3b22 100644
+--- a/pkg/kubelet/container/runtime_test.go
++++ b/pkg/kubelet/container/runtime_test.go
+@@ -654,7 +654,7 @@ func TestRuntimeStatusString(t *testing.T) {
+ 	}
+ 
+ 	result := status.String()
+-	expected := "Runtime Conditions: RuntimeReady=true reason:ready message:runtime is ready, NetworkReady=false reason:not ready message:network is not ready; Handlers: Name=handler1 SupportsRecursiveReadOnlyMounts: true SupportsUserNamespaces: false, Name=handler2 SupportsRecursiveReadOnlyMounts: false SupportsUserNamespaces: true, Features: SupplementalGroupsPolicy: true UserNamespacesHostNetwork: true MountOptions: false SeccompProfileOCI: false CgroupMountMode: false PodNetworkIsolated: false"
++	expected := "Runtime Conditions: RuntimeReady=true reason:ready message:runtime is ready, NetworkReady=false reason:not ready message:network is not ready; Handlers: Name=handler1 SupportsRecursiveReadOnlyMounts: true SupportsUserNamespaces: false SupportsCgroupNamespaces: false, Name=handler2 SupportsRecursiveReadOnlyMounts: false SupportsUserNamespaces: true SupportsCgroupNamespaces: false, Features: SupplementalGroupsPolicy: true UserNamespacesHostNetwork: true MountOptions: false SeccompProfileOCI: false CgroupMountMode: false PodNetworkIsolated: false"
+ 	assert.Equal(t, expected, result, "String()")
+ }
+ 
+@@ -670,8 +670,9 @@ func TestRuntimeHandlerString(t *testing.T) {
+ 				Name:                            "test-handler",
+ 				SupportsRecursiveReadOnlyMounts: true,
+ 				SupportsUserNamespaces:          true,
++				SupportsCgroupNamespaces:        true,
+ 			},
+-			expected: "Name=test-handler SupportsRecursiveReadOnlyMounts: true SupportsUserNamespaces: true",
++			expected: "Name=test-handler SupportsRecursiveReadOnlyMounts: true SupportsUserNamespaces: true SupportsCgroupNamespaces: true",
+ 		},
+ 		{
+ 			name: "handler with no features",
+@@ -679,8 +680,9 @@ func TestRuntimeHandlerString(t *testing.T) {
+ 				Name:                            "test-handler",
+ 				SupportsRecursiveReadOnlyMounts: false,
+ 				SupportsUserNamespaces:          false,
++				SupportsCgroupNamespaces:        false,
+ 			},
+-			expected: "Name=test-handler SupportsRecursiveReadOnlyMounts: false SupportsUserNamespaces: false",
++			expected: "Name=test-handler SupportsRecursiveReadOnlyMounts: false SupportsUserNamespaces: false SupportsCgroupNamespaces: false",
+ 		},
+ 	}
+ 
+diff --git a/pkg/kubelet/kubelet.go b/pkg/kubelet/kubelet.go
+index ea29b443bf567..28c561d98a433 100644
+--- a/pkg/kubelet/kubelet.go
++++ b/pkg/kubelet/kubelet.go
+@@ -1142,6 +1142,7 @@ func NewMainKubelet(ctx context.Context,
+ 	if utilfeature.DefaultFeatureGate.Enabled(features.NodeDeclaredFeatures) || utilfeature.DefaultFeatureGate.Enabled(features.SecurityProfileOCI) {
+ 		if status, err := klet.containerRuntime.Status(ctx); err == nil && status != nil {
+ 			klet.runtimeState.setRuntimeFeatures(status.Features)
++			klet.runtimeState.setRuntimeHandlers(status.Handlers)
+ 		} else if err != nil {
+ 			logger.V(4).Info("Unable to prefetch container runtime features", "err", err)
+ 		}
+diff --git a/pkg/kubelet/kubelet_node_declared_features.go b/pkg/kubelet/kubelet_node_declared_features.go
+index b8ea745d543ab..89f8be7925447 100644
+--- a/pkg/kubelet/kubelet_node_declared_features.go
++++ b/pkg/kubelet/kubelet_node_declared_features.go
+@@ -46,6 +46,9 @@ func (kl *Kubelet) discoverNodeDeclaredFeatures() []string {
+ 		runtimeFeatures.CgroupMountMode = features.CgroupMountMode
+ 		runtimeFeatures.PodNetworkIsolated = features.PodNetworkIsolated
+ 	}
++	// Only the default runtime handler is considered, as declared features are per node.
++	// For other handlers, the kubelet fails container creation if they lack the support.
++	runtimeFeatures.CgroupNamespaces = runtimeHandlerSupportsCgroupNamespaces("", kl.runtimeState.runtimeHandlers())
+ 
+ 	cfg := &nodedeclaredfeatures.NodeConfiguration{
+ 		FeatureGates:    adaptedFG,
+diff --git a/pkg/kubelet/kubelet_node_declared_features_test.go b/pkg/kubelet/kubelet_node_declared_features_test.go
+index 85d65a960b70d..7eb2bbbe940a0 100644
+--- a/pkg/kubelet/kubelet_node_declared_features_test.go
++++ b/pkg/kubelet/kubelet_node_declared_features_test.go
+@@ -27,6 +27,7 @@ import (
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+ 	ndf "k8s.io/component-helpers/nodedeclaredfeatures"
+ 	ndffeatures "k8s.io/component-helpers/nodedeclaredfeatures/features"
++	"k8s.io/kubernetes/pkg/features"
+ 	kubecontainer "k8s.io/kubernetes/pkg/kubelet/container"
+ )
+ 
+@@ -90,3 +91,33 @@ func TestRegisteredFeatureDiscovery(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestCgroupNamespacesSupportFeatureDiscovery(t *testing.T) {
++	for _, tc := range []struct {
++		name        string
++		gateEnabled bool
++		handlers    []kubecontainer.RuntimeHandler
++		expected    bool
++	}{
++		{name: "gate disabled", gateEnabled: false, handlers: []kubecontainer.RuntimeHandler{{Name: "", SupportsCgroupNamespaces: true}}, expected: false},
++		{name: "default handler supports cgroupns", gateEnabled: true, handlers: []kubecontainer.RuntimeHandler{{Name: "", SupportsCgroupNamespaces: true}}, expected: true},
++		{name: "only a non-default handler supports cgroupns", gateEnabled: true, handlers: []kubecontainer.RuntimeHandler{{Name: ""}, {Name: "other", SupportsCgroupNamespaces: true}}, expected: false},
++		{name: "runtime does not report handlers", gateEnabled: true, handlers: nil, expected: false},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.CgroupNamespacesSupport, tc.gateEnabled)
++			testKubelet := newTestKubelet(t, false /* controllerAttachDetachEnabled */)
++			defer testKubelet.Cleanup()
++			kubelet := testKubelet.kubelet
++			kubelet.nodeDeclaredFeaturesFramework = ndf.New(ndffeatures.AllFeatures)
++			kubelet.runtimeState.setRuntimeHandlers(tc.handlers)
++
++			declared := kubelet.discoverNodeDeclaredFeatures()
++			if tc.expected {
++				assert.Contains(t, declared, "CgroupNamespacesSupport")
++			} else {
++				assert.NotContains(t, declared, "CgroupNamespacesSupport")
++			}
++		})
++	}
++}
+diff --git a/pkg/kubelet/kubelet_pods.go b/pkg/kubelet/kubelet_pods.go
+index 0f09f591c4e39..ca9af5501cc89 100644
+--- a/pkg/kubelet/kubelet_pods.go
++++ b/pkg/kubelet/kubelet_pods.go
+@@ -681,6 +681,9 @@ func (kl *Kubelet) EffectiveEphemeralVolumeLimit(pod *v1.Pod, volumeName string)
+ // the container runtime to set parameters for launching a container.
+ func (kl *Kubelet) GenerateRunContainerOptions(ctx context.Context, pod *v1.Pod, container *v1.Container, podIP string, podIPs []string, imageVolumes kubecontainer.ImageVolumes) (*kubecontainer.RunContainerOptions, func(), error) {
+ 	logger := klog.FromContext(ctx)
++	if err := kl.checkCgroupNamespaceSupport(pod, container); err != nil {
++		return nil, nil, err
++	}
+ 	supportsRRO := kl.runtimeClassSupportsRecursiveReadOnlyMounts(logger, pod)
+ 
+ 	opts, err := kl.containerManager.GetResources(ctx, pod, container)
+@@ -3143,6 +3146,38 @@ func runtimeHandlerSupportsRecursiveReadOnlyMounts(logger klog.Logger, runtimeHa
+ 	return false
+ }
+ 
++// checkCgroupNamespaceSupport returns an error if the container specifies hostCgroupNamespace
++// but the kubelet or the runtime handler cannot honor it, so that the field is not silently ignored.
++func (kl *Kubelet) checkCgroupNamespaceSupport(pod *v1.Pod, container *v1.Container) error {
++	if container.HostCgroupNamespace == nil {
++		return nil
++	}
++	if !utilfeature.DefaultFeatureGate.Enabled(features.CgroupNamespacesSupport) {
++		return fmt.Errorf("container %q specifies hostCgroupNamespace, but the %s feature gate is disabled on the kubelet", container.Name, features.CgroupNamespacesSupport)
++	}
++	var runtimeHandlerName string
++	if kl.runtimeClassManager != nil {
++		var err error
++		runtimeHandlerName, err = kl.runtimeClassManager.LookupRuntimeHandler(pod.Spec.RuntimeClassName)
++		if err != nil {
++			return fmt.Errorf("failed to look up the runtime handler: %w", err)
++		}
++	}
++	if !runtimeHandlerSupportsCgroupNamespaces(runtimeHandlerName, kl.runtimeState.runtimeHandlers()) {
++		return fmt.Errorf("container %q specifies hostCgroupNamespace, but the runtime handler %q does not support cgroup namespaces", container.Name, runtimeHandlerName)
++	}
++	return nil
++}
++
++func runtimeHandlerSupportsCgroupNamespaces(runtimeHandlerName string, runtimeHandlers []kubecontainer.RuntimeHandler) bool {
++	for _, h := range runtimeHandlers {
++		if h.Name == runtimeHandlerName {
++			return h.SupportsCgroupNamespaces
++		}
++	}
++	return false
++}
++
+ // resolveRecursiveReadOnly resolves the recursive read-only mount mode.
+ func resolveRecursiveReadOnly(m v1.VolumeMount, runtimeSupportsRRO bool) (bool, error) {
+ 	if m.RecursiveReadOnly == nil || *m.RecursiveReadOnly == v1.RecursiveReadOnlyDisabled {
+diff --git a/pkg/kubelet/kubelet_pods_test.go b/pkg/kubelet/kubelet_pods_test.go
+index aafd6b7f5ea1f..8a65a986c3c13 100644
+--- a/pkg/kubelet/kubelet_pods_test.go
++++ b/pkg/kubelet/kubelet_pods_test.go
+@@ -11146,3 +11146,71 @@ func TestGenerateAPIPodStatusSwapEnforcement(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestCheckCgroupNamespaceSupport(t *testing.T) {
++	testCases := []struct {
++		name         string
++		gateEnabled  bool
++		handlers     []kubecontainer.RuntimeHandler
++		hostCgroupNS *bool
++		expectedErr  string
++	}{
++		{
++			name:         "unset",
++			gateEnabled:  true,
++			handlers:     []kubecontainer.RuntimeHandler{{Name: ""}},
++			hostCgroupNS: nil,
++		},
++		{
++			name:         "supported",
++			gateEnabled:  true,
++			handlers:     []kubecontainer.RuntimeHandler{{Name: "", SupportsCgroupNamespaces: true}},
++			hostCgroupNS: new(true),
++		},
++		{
++			name:         "unsupported",
++			gateEnabled:  true,
++			handlers:     []kubecontainer.RuntimeHandler{{Name: "", SupportsCgroupNamespaces: false}, {Name: "other", SupportsCgroupNamespaces: true}},
++			hostCgroupNS: new(false),
++			expectedErr:  `container "ctr" specifies hostCgroupNamespace, but the runtime handler "" does not support cgroup namespaces`,
++		},
++		{
++			name:         "runtime does not report handlers",
++			gateEnabled:  true,
++			handlers:     nil,
++			hostCgroupNS: new(true),
++			expectedErr:  `container "ctr" specifies hostCgroupNamespace, but the runtime handler "" does not support cgroup namespaces`,
++		},
++		{
++			name:         "gate disabled",
++			gateEnabled:  false,
++			handlers:     []kubecontainer.RuntimeHandler{{Name: "", SupportsCgroupNamespaces: true}},
++			hostCgroupNS: new(true),
++			expectedErr:  `container "ctr" specifies hostCgroupNamespace, but the CgroupNamespacesSupport feature gate is disabled on the kubelet`,
++		},
++		{
++			name:         "gate disabled, unset",
++			gateEnabled:  false,
++			handlers:     []kubecontainer.RuntimeHandler{{Name: ""}},
++			hostCgroupNS: nil,
++		},
++	}
++	for _, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.CgroupNamespacesSupport, tc.gateEnabled)
++			testKubelet := newTestKubelet(t, false /* controllerAttachDetachEnabled */)
++			defer testKubelet.Cleanup()
++			kl := testKubelet.kubelet
++			kl.runtimeState.setRuntimeHandlers(tc.handlers)
++
++			container := v1.Container{Name: "ctr", HostCgroupNamespace: tc.hostCgroupNS}
++			pod := &v1.Pod{Spec: v1.PodSpec{Containers: []v1.Container{container}}}
++			err := kl.checkCgroupNamespaceSupport(pod, &container)
++			if tc.expectedErr == "" {
++				assert.NoError(t, err)
++			} else {
++				assert.EqualError(t, err, tc.expectedErr)
++			}
++		})
++	}
++}
+diff --git a/pkg/kubelet/kuberuntime/helpers.go b/pkg/kubelet/kuberuntime/helpers.go
+index f2ee4eccd73d2..fcc2d0fc79133 100644
+--- a/pkg/kubelet/kuberuntime/helpers.go
++++ b/pkg/kubelet/kuberuntime/helpers.go
+@@ -249,14 +249,17 @@ func toKubeRuntimeStatus(status *runtimeapi.RuntimeStatus, handlers []*runtimeap
+ 	for i, h := range handlers {
+ 		supportsRRO := false
+ 		supportsUserns := false
++		supportsCgroupns := false
+ 		if h.Features != nil {
+ 			supportsRRO = h.Features.RecursiveReadOnlyMounts
+ 			supportsUserns = h.Features.UserNamespaces
++			supportsCgroupns = h.Features.CgroupNamespaces
+ 		}
+ 		retHandlers[i] = kubecontainer.RuntimeHandler{
+ 			Name:                            h.Name,
+ 			SupportsRecursiveReadOnlyMounts: supportsRRO,
+ 			SupportsUserNamespaces:          supportsUserns,
++			SupportsCgroupNamespaces:        supportsCgroupns,
+ 		}
+ 	}
+ 	var retFeatures *kubecontainer.RuntimeFeatures
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_container_linux_test.go b/pkg/kubelet/kuberuntime/kuberuntime_container_linux_test.go
+index 25780e592b1e5..cf214661c66c7 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_container_linux_test.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_container_linux_test.go
+@@ -1334,10 +1334,11 @@ func TestGenerateLinuxContainerConfigNamespaces(t *testing.T) {
+ 	}
+ 
+ 	for _, tc := range []struct {
+-		name   string
+-		pod    *v1.Pod
+-		target *kubecontainer.ContainerID
+-		want   *runtimeapi.NamespaceOption
++		name             string
++		pod              *v1.Pod
++		target           *kubecontainer.ContainerID
++		want             *runtimeapi.NamespaceOption
++		cgroupnsDisabled bool
+ 	}{
+ 		{
+ 			"Default namespaces",
+@@ -1352,6 +1353,7 @@ func TestGenerateLinuxContainerConfigNamespaces(t *testing.T) {
+ 			&runtimeapi.NamespaceOption{
+ 				Pid: runtimeapi.NamespaceMode_CONTAINER,
+ 			},
++			false,
+ 		},
+ 		{
+ 			"PID Namespace POD",
+@@ -1367,6 +1369,7 @@ func TestGenerateLinuxContainerConfigNamespaces(t *testing.T) {
+ 			&runtimeapi.NamespaceOption{
+ 				Pid: runtimeapi.NamespaceMode_POD,
+ 			},
++			false,
+ 		},
+ 		{
+ 			"PID Namespace TARGET",
+@@ -1382,9 +1385,58 @@ func TestGenerateLinuxContainerConfigNamespaces(t *testing.T) {
+ 				Pid:      runtimeapi.NamespaceMode_TARGET,
+ 				TargetId: "really-long-id-string",
+ 			},
++			false,
++		},
++		{
++			"Cgroup Namespace NODE",
++			&v1.Pod{
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{
++						{Name: "test", HostCgroupNamespace: new(true)},
++					},
++				},
++			},
++			nil,
++			&runtimeapi.NamespaceOption{
++				Pid:             runtimeapi.NamespaceMode_CONTAINER,
++				CgroupnsOptions: &runtimeapi.CgroupNamespace{Mode: runtimeapi.NamespaceMode_NODE},
++			},
++			false,
++		},
++		{
++			"Cgroup Namespace CONTAINER",
++			&v1.Pod{
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{
++						{Name: "test", HostCgroupNamespace: new(false)},
++					},
++				},
++			},
++			nil,
++			&runtimeapi.NamespaceOption{
++				Pid:             runtimeapi.NamespaceMode_CONTAINER,
++				CgroupnsOptions: &runtimeapi.CgroupNamespace{Mode: runtimeapi.NamespaceMode_CONTAINER},
++			},
++			false,
++		},
++		{
++			"Cgroup Namespace with the feature gate disabled",
++			&v1.Pod{
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{
++						{Name: "test", HostCgroupNamespace: new(true)},
++					},
++				},
++			},
++			nil,
++			&runtimeapi.NamespaceOption{
++				Pid: runtimeapi.NamespaceMode_CONTAINER,
++			},
++			true,
+ 		},
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.CgroupNamespacesSupport, !tc.cgroupnsDisabled)
+ 			got, err := m.generateLinuxContainerConfig(tCtx, &tc.pod.Spec.Containers[0], tc.pod, nil, "", tc.target, false)
+ 			assert.NoError(t, err)
+ 			if !proto.Equal(tc.want, got.SecurityContext.NamespaceOptions) {
+@@ -3817,3 +3869,37 @@ func TestConfigureContainerSwapResourcesWorkloadControlled(t *testing.T) {
+ 		assert.Empty(t, fakeRecorder.Events)
+ 	})
+ }
++
++func TestValidateCgroupNamespaceMountMode(t *testing.T) {
++	for _, tc := range []struct {
++		name        string
++		mode        *runtimeapi.NamespaceMode
++		mountMode   runtimeapi.CgroupMountMode
++		privileged  bool
++		expectedErr bool
++	}{
++		{name: "default", mountMode: runtimeapi.CgroupMountMode_CGROUP_MOUNT_MODE_READ_WRITE},
++		{name: "CONTAINER, READ_WRITE", mode: ptr.To(runtimeapi.NamespaceMode_CONTAINER), mountMode: runtimeapi.CgroupMountMode_CGROUP_MOUNT_MODE_READ_WRITE},
++		{name: "NODE, unspecified", mode: ptr.To(runtimeapi.NamespaceMode_NODE)},
++		{name: "NODE, READ_ONLY", mode: ptr.To(runtimeapi.NamespaceMode_NODE), mountMode: runtimeapi.CgroupMountMode_CGROUP_MOUNT_MODE_READ_ONLY},
++		{name: "NODE, READ_WRITE, privileged", mode: ptr.To(runtimeapi.NamespaceMode_NODE), mountMode: runtimeapi.CgroupMountMode_CGROUP_MOUNT_MODE_READ_WRITE, privileged: true},
++		{name: "NODE, READ_WRITE, non-privileged", mode: ptr.To(runtimeapi.NamespaceMode_NODE), mountMode: runtimeapi.CgroupMountMode_CGROUP_MOUNT_MODE_READ_WRITE, expectedErr: true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			sc := &runtimeapi.LinuxContainerSecurityContext{
++				NamespaceOptions: &runtimeapi.NamespaceOption{},
++				CgroupMountMode:  tc.mountMode,
++				Privileged:       tc.privileged,
++			}
++			if tc.mode != nil {
++				sc.NamespaceOptions.CgroupnsOptions = &runtimeapi.CgroupNamespace{Mode: *tc.mode}
++			}
++			err := validateCgroupNamespaceMountMode("test", sc)
++			if tc.expectedErr {
++				assert.EqualError(t, err, `container "test" must be privileged to use a read-write cgroup mount with the host cgroup namespace`)
++			} else {
++				assert.NoError(t, err)
++			}
++		})
++	}
++}
+diff --git a/pkg/kubelet/kuberuntime/security_context.go b/pkg/kubelet/kuberuntime/security_context.go
+index 4051f4f96be8a..ffbd99f83b367 100644
+--- a/pkg/kubelet/kuberuntime/security_context.go
++++ b/pkg/kubelet/kuberuntime/security_context.go
+@@ -65,6 +65,14 @@ func (m *kubeGenericRuntimeManager) determineEffectiveSecurityContext(ctx contex
+ 		return nil, err
+ 	}
+ 	synthesized.NamespaceOptions = namespaceOptions
++	if utilfeature.DefaultFeatureGate.Enabled(features.CgroupNamespacesSupport) && container.HostCgroupNamespace != nil {
++		// Leaving CgroupnsOptions nil lets the runtime apply its default mode.
++		mode := runtimeapi.NamespaceMode_CONTAINER
++		if *container.HostCgroupNamespace {
++			mode = runtimeapi.NamespaceMode_NODE
++		}
++		synthesized.NamespaceOptions.CgroupnsOptions = &runtimeapi.CgroupNamespace{Mode: mode}
++	}
+ 	podSc := pod.Spec.SecurityContext
+ 	if podSc != nil {
+ 		if podSc.FSGroup != nil {
+@@ -109,6 +117,10 @@ func (m *kubeGenericRuntimeManager) determineEffectiveSecurityContext(ctx contex
+ 		}
+ 	}
+ 
++	if err := validateCgroupNamespaceMountMode(container.Name, synthesized); err != nil {
++		return nil, err
++	}
++
+ 	return synthesized, nil
+ }
+ 
+@@ -185,3 +197,14 @@ func convertToRuntimeCapabilities(opts *v1.Capabilities) *runtimeapi.Capability
+ 
+ 	return capabilities
+ }
++
++// validateCgroupNamespaceMountMode rejects a writable cgroup filesystem in the host cgroup namespace
++// for a non-privileged container, as it would expose the node's entire cgroup hierarchy as writable.
++func validateCgroupNamespaceMountMode(containerName string, sc *runtimeapi.LinuxContainerSecurityContext) error {
++	if sc.GetNamespaceOptions().GetCgroupnsOptions().GetMode() == runtimeapi.NamespaceMode_NODE &&
++		sc.GetCgroupMountMode() == runtimeapi.CgroupMountMode_CGROUP_MOUNT_MODE_READ_WRITE &&
++		!sc.GetPrivileged() {
++		return fmt.Errorf("container %q must be privileged to use a read-write cgroup mount with the host cgroup namespace", containerName)
++	}
++	return nil
++}
+diff --git a/pkg/kubelet/nodestatus/setters.go b/pkg/kubelet/nodestatus/setters.go
+index 72ddb3c4133c5..ce991f8e22da6 100644
+--- a/pkg/kubelet/nodestatus/setters.go
++++ b/pkg/kubelet/nodestatus/setters.go
+@@ -459,6 +459,9 @@ func RuntimeHandlers(fn func() []kubecontainer.RuntimeHandler) Setter {
+ 					UserNamespaces:          &h.SupportsUserNamespaces,
+ 				},
+ 			}
++			if utilfeature.DefaultFeatureGate.Enabled(features.CgroupNamespacesSupport) {
++				node.Status.RuntimeHandlers[i].Features.CgroupNamespaces = &h.SupportsCgroupNamespaces
++			}
+ 		}
+ 		return nil
+ 	}
+diff --git a/pkg/kubelet/nodestatus/setters_test.go b/pkg/kubelet/nodestatus/setters_test.go
+index e6cf9d238d3c7..c19998a1be7f0 100644
+--- a/pkg/kubelet/nodestatus/setters_test.go
++++ b/pkg/kubelet/nodestatus/setters_test.go
+@@ -37,9 +37,12 @@ import (
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/util/rand"
+ 	"k8s.io/apimachinery/pkg/util/uuid"
++	utilfeature "k8s.io/apiserver/pkg/util/feature"
++	featuregatetesting "k8s.io/component-base/featuregate/testing"
+ 	"k8s.io/component-base/version"
+ 	"k8s.io/klog/v2"
+ 	"k8s.io/ktesting"
++	"k8s.io/kubernetes/pkg/features"
+ 	"k8s.io/kubernetes/pkg/kubelet/cm"
+ 	kubecontainer "k8s.io/kubernetes/pkg/kubelet/container"
+ 	kubecontainertest "k8s.io/kubernetes/pkg/kubelet/container/testing"
+@@ -1941,3 +1944,46 @@ func makeDiskPressureCondition(pressure bool, transition, heartbeat time.Time) *
+ 		LastHeartbeatTime:  metav1.NewTime(heartbeat),
+ 	}
+ }
++
++func TestRuntimeHandlersCgroupNamespaces(t *testing.T) {
++	handlers := []kubecontainer.RuntimeHandler{
++		{Name: "supported", SupportsRecursiveReadOnlyMounts: true, SupportsUserNamespaces: true, SupportsCgroupNamespaces: true},
++		{Name: "unsupported"},
++	}
++	for _, enabled := range []bool{true, false} {
++		t.Run(fmt.Sprintf("CgroupNamespacesSupport=%v", enabled), func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.CgroupNamespacesSupport, enabled)
++			tCtx := ktesting.Init(t)
++			node := &v1.Node{}
++			require.NoError(t, RuntimeHandlers(func() []kubecontainer.RuntimeHandler { return handlers })(tCtx, node))
++
++			cgroupNamespaces := func(b bool) *bool {
++				if !enabled {
++					return nil
++				}
++				return new(b)
++			}
++			expected := []v1.NodeRuntimeHandler{
++				{
++					Name: "supported",
++					Features: &v1.NodeRuntimeHandlerFeatures{
++						RecursiveReadOnlyMounts: new(true),
++						UserNamespaces:          new(true),
++						CgroupNamespaces:        cgroupNamespaces(true),
++					},
++				},
++				{
++					Name: "unsupported",
++					Features: &v1.NodeRuntimeHandlerFeatures{
++						RecursiveReadOnlyMounts: new(false),
++						UserNamespaces:          new(false),
++						CgroupNamespaces:        cgroupNamespaces(false),
++					},
++				},
++			}
++			if diff := cmp.Diff(expected, node.Status.RuntimeHandlers); diff != "" {
++				t.Errorf("unexpected runtime handlers (-want, +got):\n%s", diff)
++			}
++		})
++	}
++}
+diff --git a/pkg/registry/core/node/strategy.go b/pkg/registry/core/node/strategy.go
+index ee42571383e12..8e4d83571f792 100644
+--- a/pkg/registry/core/node/strategy.go
++++ b/pkg/registry/core/node/strategy.go
+@@ -106,6 +106,8 @@ func dropDisabledFields(node *api.Node, oldNode *api.Node) {
+ 		node.Spec.ConfigSource = nil
+ 	}
+ 
++	dropDisabledRuntimeHandlerFeatures(node, oldNode)
++
+ 	if !utilfeature.DefaultFeatureGate.Enabled(features.NodeDeclaredFeatures) && !nodeDeclaredFeaturesInUse(oldNode) {
+ 		node.Status.DeclaredFeatures = nil
+ 	}
+@@ -115,6 +117,29 @@ func dropDisabledFields(node *api.Node, oldNode *api.Node) {
+ 	}
+ }
+ 
++func dropDisabledRuntimeHandlerFeatures(node *api.Node, oldNode *api.Node) {
++	if !utilfeature.DefaultFeatureGate.Enabled(features.CgroupNamespacesSupport) && !nodeCgroupNamespacesInUse(oldNode) {
++		for i := range node.Status.RuntimeHandlers {
++			if node.Status.RuntimeHandlers[i].Features != nil {
++				node.Status.RuntimeHandlers[i].Features.CgroupNamespaces = nil
++			}
++		}
++	}
++}
++
++// nodeCgroupNamespacesInUse returns true if any of node's Status RuntimeHandlers has CgroupNamespaces set
++func nodeCgroupNamespacesInUse(node *api.Node) bool {
++	if node == nil {
++		return false
++	}
++	for _, h := range node.Status.RuntimeHandlers {
++		if h.Features != nil && h.Features.CgroupNamespaces != nil {
++			return true
++		}
++	}
++	return false
++}
++
+ // nodeConfigSourceInUse returns true if node's Spec ConfigSource is set(used)
+ func nodeConfigSourceInUse(node *api.Node) bool {
+ 	if node == nil {
+@@ -194,6 +219,8 @@ func (nodeStatusStrategy) PrepareForUpdate(ctx context.Context, obj, old runtime
+ 	if !utilfeature.DefaultFeatureGate.Enabled(features.KubeletInUserNamespace) && oldNode.Status.NodeInfo.RunningInUserNamespace == nil {
+ 		newNode.Status.NodeInfo.RunningInUserNamespace = nil
+ 	}
++
++	dropDisabledRuntimeHandlerFeatures(newNode, oldNode)
+ }
+ 
+ // nodeStatusConfigInUse returns true if node's Status Config is set(used)
+diff --git a/pkg/registry/core/node/strategy_test.go b/pkg/registry/core/node/strategy_test.go
+index 88d7f7f56000c..724e53e549a70 100644
+--- a/pkg/registry/core/node/strategy_test.go
++++ b/pkg/registry/core/node/strategy_test.go
+@@ -628,3 +628,82 @@ func TestDropPodPreemptionPolicy(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestDropRuntimeHandlerCgroupNamespaces(t *testing.T) {
++	nodeWith := func(cgroupNamespaces *bool) *api.Node {
++		return &api.Node{
++			ObjectMeta: metav1.ObjectMeta{Name: "node", ResourceVersion: "1"},
++			Status: api.NodeStatus{
++				RuntimeHandlers: []api.NodeRuntimeHandler{{
++					Name: "runc",
++					Features: &api.NodeRuntimeHandlerFeatures{
++						RecursiveReadOnlyMounts: new(true),
++						UserNamespaces:          new(true),
++						CgroupNamespaces:        cgroupNamespaces,
++					},
++				}},
++			},
++		}
++	}
++
++	testCases := []struct {
++		name               string
++		featureGateEnabled bool
++		oldNode            *api.Node
++		newNode            *api.Node
++		expected           *bool
++	}{
++		{
++			name:               "feature gate enabled, create",
++			featureGateEnabled: true,
++			newNode:            nodeWith(new(true)),
++			expected:           new(true),
++		},
++		{
++			name:               "feature gate disabled, create",
++			featureGateEnabled: false,
++			newNode:            nodeWith(new(true)),
++			expected:           nil,
++		},
++		{
++			name:               "feature gate disabled, update, not in use",
++			featureGateEnabled: false,
++			oldNode:            nodeWith(nil),
++			newNode:            nodeWith(new(true)),
++			expected:           nil,
++		},
++		{
++			name:               "feature gate disabled, update, in use",
++			featureGateEnabled: false,
++			oldNode:            nodeWith(new(false)),
++			newNode:            nodeWith(new(true)),
++			expected:           new(true),
++		},
++	}
++
++	for _, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.CgroupNamespacesSupport, tc.featureGateEnabled)
++
++			check := func(t *testing.T, node *api.Node) {
++				t.Helper()
++				features := node.Status.RuntimeHandlers[0].Features
++				if diff := cmp.Diff(tc.expected, features.CgroupNamespaces); diff != "" {
++					t.Errorf("unexpected cgroupNamespaces (-want, +got):\n%s", diff)
++				}
++				if !*features.RecursiveReadOnlyMounts || !*features.UserNamespaces {
++					t.Errorf("unrelated features must not be dropped: %+v", features)
++				}
++			}
++
++			newNode := tc.newNode.DeepCopy()
++			if tc.oldNode == nil {
++				Strategy.PrepareForCreate(context.TODO(), newNode)
++				check(t, newNode)
++				return
++			}
++			StatusStrategy.PrepareForUpdate(context.TODO(), newNode, tc.oldNode)
++			check(t, newNode)
++		})
++	}
++}
+diff --git a/staging/src/k8s.io/api/core/v1/generated.pb.go b/staging/src/k8s.io/api/core/v1/generated.pb.go
+index 16b7403ddcc58..2bd6a20522197 100644
+--- a/staging/src/k8s.io/api/core/v1/generated.pb.go
++++ b/staging/src/k8s.io/api/core/v1/generated.pb.go
+@@ -2115,6 +2115,18 @@ func (m *Container) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+ 	_ = i
+ 	var l int
+ 	_ = l
++	if m.HostCgroupNamespace != nil {
++		i--
++		if *m.HostCgroupNamespace {
++			dAtA[i] = 1
++		} else {
++			dAtA[i] = 0
++		}
++		i--
++		dAtA[i] = 0x1
++		i--
++		dAtA[i] = 0xd0
++	}
+ 	if len(m.RestartPolicyRules) > 0 {
+ 		for iNdEx := len(m.RestartPolicyRules) - 1; iNdEx >= 0; iNdEx-- {
+ 			{
+@@ -3715,6 +3727,18 @@ func (m *EphemeralContainerCommon) MarshalToSizedBuffer(dAtA []byte) (int, error
+ 	_ = i
+ 	var l int
+ 	_ = l
++	if m.HostCgroupNamespace != nil {
++		i--
++		if *m.HostCgroupNamespace {
++			dAtA[i] = 1
++		} else {
++			dAtA[i] = 0
++		}
++		i--
++		dAtA[i] = 0x1
++		i--
++		dAtA[i] = 0xd0
++	}
+ 	if len(m.RestartPolicyRules) > 0 {
+ 		for iNdEx := len(m.RestartPolicyRules) - 1; iNdEx >= 0; iNdEx-- {
+ 			{
+@@ -6927,6 +6951,16 @@ func (m *NodeRuntimeHandlerFeatures) MarshalToSizedBuffer(dAtA []byte) (int, err
+ 	_ = i
+ 	var l int
+ 	_ = l
++	if m.CgroupNamespaces != nil {
++		i--
++		if *m.CgroupNamespaces {
++			dAtA[i] = 1
++		} else {
++			dAtA[i] = 0
++		}
++		i--
++		dAtA[i] = 0x18
++	}
+ 	if m.UserNamespaces != nil {
+ 		i--
+ 		if *m.UserNamespaces {
+@@ -16290,6 +16324,9 @@ func (m *Container) Size() (n int) {
+ 			n += 2 + l + sovGenerated(uint64(l))
+ 		}
+ 	}
++	if m.HostCgroupNamespace != nil {
++		n += 3
++	}
+ 	return n
+ }
+ 
+@@ -16891,6 +16928,9 @@ func (m *EphemeralContainerCommon) Size() (n int) {
+ 			n += 2 + l + sovGenerated(uint64(l))
+ 		}
+ 	}
++	if m.HostCgroupNamespace != nil {
++		n += 3
++	}
+ 	return n
+ }
+ 
+@@ -17986,6 +18026,9 @@ func (m *NodeRuntimeHandlerFeatures) Size() (n int) {
+ 	if m.UserNamespaces != nil {
+ 		n += 2
+ 	}
++	if m.CgroupNamespaces != nil {
++		n += 2
++	}
+ 	return n
+ }
+ 
+@@ -21690,6 +21733,7 @@ func (this *Container) String() string {
+ 		`ResizePolicy:` + repeatedStringForResizePolicy + `,`,
+ 		`RestartPolicy:` + valueToStringGenerated(this.RestartPolicy) + `,`,
+ 		`RestartPolicyRules:` + repeatedStringForRestartPolicyRules + `,`,
++		`HostCgroupNamespace:` + valueToStringGenerated(this.HostCgroupNamespace) + `,`,
+ 		`}`,
+ 	}, "")
+ 	return s
+@@ -22134,6 +22178,7 @@ func (this *EphemeralContainerCommon) String() string {
+ 		`ResizePolicy:` + repeatedStringForResizePolicy + `,`,
+ 		`RestartPolicy:` + valueToStringGenerated(this.RestartPolicy) + `,`,
+ 		`RestartPolicyRules:` + repeatedStringForRestartPolicyRules + `,`,
++		`HostCgroupNamespace:` + valueToStringGenerated(this.HostCgroupNamespace) + `,`,
+ 		`}`,
+ 	}, "")
+ 	return s
+@@ -23004,6 +23049,7 @@ func (this *NodeRuntimeHandlerFeatures) String() string {
+ 	s := strings.Join([]string{`&NodeRuntimeHandlerFeatures{`,
+ 		`RecursiveReadOnlyMounts:` + valueToStringGenerated(this.RecursiveReadOnlyMounts) + `,`,
+ 		`UserNamespaces:` + valueToStringGenerated(this.UserNamespaces) + `,`,
++		`CgroupNamespaces:` + valueToStringGenerated(this.CgroupNamespaces) + `,`,
+ 		`}`,
+ 	}, "")
+ 	return s
+@@ -31144,6 +31190,27 @@ func (m *Container) Unmarshal(dAtA []byte) error {
+ 				return err
+ 			}
+ 			iNdEx = postIndex
++		case 26:
++			if wireType != 0 {
++				return fmt.Errorf("proto: wrong wireType = %d for field HostCgroupNamespace", wireType)
++			}
++			var v int
++			for shift := uint(0); ; shift += 7 {
++				if shift >= 64 {
++					return ErrIntOverflowGenerated
++				}
++				if iNdEx >= l {
++					return io.ErrUnexpectedEOF
++				}
++				b := dAtA[iNdEx]
++				iNdEx++
++				v |= int(b&0x7F) << shift
++				if b < 0x80 {
++					break
++				}
++			}
++			b := bool(v != 0)
++			m.HostCgroupNamespace = &b
+ 		default:
+ 			iNdEx = preIndex
+ 			skippy, err := skipGenerated(dAtA[iNdEx:])
+@@ -36105,6 +36172,27 @@ func (m *EphemeralContainerCommon) Unmarshal(dAtA []byte) error {
+ 				return err
+ 			}
+ 			iNdEx = postIndex
++		case 26:
++			if wireType != 0 {
++				return fmt.Errorf("proto: wrong wireType = %d for field HostCgroupNamespace", wireType)
++			}
++			var v int
++			for shift := uint(0); ; shift += 7 {
++				if shift >= 64 {
++					return ErrIntOverflowGenerated
++				}
++				if iNdEx >= l {
++					return io.ErrUnexpectedEOF
++				}
++				b := dAtA[iNdEx]
++				iNdEx++
++				v |= int(b&0x7F) << shift
++				if b < 0x80 {
++					break
++				}
++			}
++			b := bool(v != 0)
++			m.HostCgroupNamespace = &b
+ 		default:
+ 			iNdEx = preIndex
+ 			skippy, err := skipGenerated(dAtA[iNdEx:])
+@@ -45719,6 +45807,27 @@ func (m *NodeRuntimeHandlerFeatures) Unmarshal(dAtA []byte) error {
+ 			}
+ 			b := bool(v != 0)
+ 			m.UserNamespaces = &b
++		case 3:
++			if wireType != 0 {
++				return fmt.Errorf("proto: wrong wireType = %d for field CgroupNamespaces", wireType)
++			}
++			var v int
++			for shift := uint(0); ; shift += 7 {
++				if shift >= 64 {
++					return ErrIntOverflowGenerated
++				}
++				if iNdEx >= l {
++					return io.ErrUnexpectedEOF
++				}
++				b := dAtA[iNdEx]
++				iNdEx++
++				v |= int(b&0x7F) << shift
++				if b < 0x80 {
++					break
++				}
++			}
++			b := bool(v != 0)
++			m.CgroupNamespaces = &b
+ 		default:
+ 			iNdEx = preIndex
+ 			skippy, err := skipGenerated(dAtA[iNdEx:])
+diff --git a/staging/src/k8s.io/api/core/v1/generated.proto b/staging/src/k8s.io/api/core/v1/generated.proto
+index f6abcc91dce64..27e30a9e1756a 100644
+--- a/staging/src/k8s.io/api/core/v1/generated.proto
++++ b/staging/src/k8s.io/api/core/v1/generated.proto
+@@ -934,6 +934,23 @@ message Container {
+   // +k8s:alpha(since: "1.38")=+k8s:optional
+   optional SecurityContext securityContext = 15;
+ 
++  // hostCgroupNamespace specifies whether the container uses the host's cgroup namespace.
++  // If true, the container shares the cgroup namespace with the host, so cgroups
++  // other than the container's own cgroup are visible to the container.
++  // If false, a new cgroup namespace rooted at the container's own cgroup is created
++  // for the container.
++  // If unset, the container runtime selects the behavior.
++  // Must not be set to true when the pod uses user namespaces (spec.hostUsers is false).
++  // Must not be set to true with securityContext.cgroupOptions.mountMode set to ReadWrite,
++  // unless securityContext.privileged is true.
++  // Must not be set when spec.os.name is windows.
++  // The runtime handler must support cgroup namespaces, otherwise the container will
++  // fail to start.
++  // Cannot be updated.
++  // +featureGate=CgroupNamespacesSupport
++  // +optional
++  optional bool hostCgroupNamespace = 26;
++
+   // stdin indicates whether this container should allocate a buffer for stdin in the container runtime. If this
+   // is not set, reads from stdin in the container will always result in EOF.
+   // Default is false.
+@@ -1727,6 +1744,11 @@ message EphemeralContainerCommon {
+   // +k8s:alpha(since: "1.38")=+k8s:optional
+   optional SecurityContext securityContext = 15;
+ 
++  // hostCgroupNamespace is not allowed for ephemeral containers.
++  // +featureGate=CgroupNamespacesSupport
++  // +optional
++  optional bool hostCgroupNamespace = 26;
++
+   // stdin indicates whether this container should allocate a buffer for stdin in the container runtime. If this
+   // is not set, reads from stdin in the container will always result in EOF.
+   // Default is false.
+@@ -3053,6 +3075,12 @@ message NodeRuntimeHandlerFeatures {
+   // userNamespaces is set to true if the runtime handler supports UserNamespaces, including for volumes.
+   // +optional
+   optional bool userNamespaces = 2;
++
++  // cgroupNamespaces is set to true if the runtime handler supports specifying
++  // whether to use the host cgroup namespace for privileged and non-privileged containers.
++  // +featureGate=CgroupNamespacesSupport
++  // +optional
++  optional bool cgroupNamespaces = 3;
+ }
+ 
+ // A node selector represents the union of the results of one or more label queries
+diff --git a/staging/src/k8s.io/api/core/v1/types.go b/staging/src/k8s.io/api/core/v1/types.go
+index b1791b5154fa3..28d7673625b60 100644
+--- a/staging/src/k8s.io/api/core/v1/types.go
++++ b/staging/src/k8s.io/api/core/v1/types.go
+@@ -3425,6 +3425,22 @@ type Container struct {
+ 	// +optional
+ 	// +k8s:alpha(since: "1.38")=+k8s:optional
+ 	SecurityContext *SecurityContext `json:"securityContext,omitempty" protobuf:"bytes,15,opt,name=securityContext"`
++	// hostCgroupNamespace specifies whether the container uses the host's cgroup namespace.
++	// If true, the container shares the cgroup namespace with the host, so cgroups
++	// other than the container's own cgroup are visible to the container.
++	// If false, a new cgroup namespace rooted at the container's own cgroup is created
++	// for the container.
++	// If unset, the container runtime selects the behavior.
++	// Must not be set to true when the pod uses user namespaces (spec.hostUsers is false).
++	// Must not be set to true with securityContext.cgroupOptions.mountMode set to ReadWrite,
++	// unless securityContext.privileged is true.
++	// Must not be set when spec.os.name is windows.
++	// The runtime handler must support cgroup namespaces, otherwise the container will
++	// fail to start.
++	// Cannot be updated.
++	// +featureGate=CgroupNamespacesSupport
++	// +optional
++	HostCgroupNamespace *bool `json:"hostCgroupNamespace,omitempty" protobuf:"varint,26,opt,name=hostCgroupNamespace"`
+ 
+ 	// Variables for interactive containers, these have very specialized use-cases (e.g. debugging)
+ 	// and shouldn't be used for general purpose containers.
+@@ -5763,6 +5779,10 @@ type EphemeralContainerCommon struct {
+ 	// +optional
+ 	// +k8s:alpha(since: "1.38")=+k8s:optional
+ 	SecurityContext *SecurityContext `json:"securityContext,omitempty" protobuf:"bytes,15,opt,name=securityContext"`
++	// hostCgroupNamespace is not allowed for ephemeral containers.
++	// +featureGate=CgroupNamespacesSupport
++	// +optional
++	HostCgroupNamespace *bool `json:"hostCgroupNamespace,omitempty" protobuf:"varint,26,opt,name=hostCgroupNamespace"`
+ 
+ 	// Variables for interactive containers, these have very specialized use-cases (e.g. debugging)
+ 	// and shouldn't be used for general purpose containers.
+@@ -7276,6 +7296,11 @@ type NodeRuntimeHandlerFeatures struct {
+ 	// userNamespaces is set to true if the runtime handler supports UserNamespaces, including for volumes.
+ 	// +optional
+ 	UserNamespaces *bool `json:"userNamespaces,omitempty" protobuf:"varint,2,opt,name=userNamespaces"`
++	// cgroupNamespaces is set to true if the runtime handler supports specifying
++	// whether to use the host cgroup namespace for privileged and non-privileged containers.
++	// +featureGate=CgroupNamespacesSupport
++	// +optional
++	CgroupNamespaces *bool `json:"cgroupNamespaces,omitempty" protobuf:"varint,3,opt,name=cgroupNamespaces"`
+ }
+ 
+ // NodeRuntimeHandler is a set of runtime handler information.
+diff --git a/staging/src/k8s.io/api/core/v1/types_swagger_doc_generated.go b/staging/src/k8s.io/api/core/v1/types_swagger_doc_generated.go
+index 2fc0851e6488c..68a84d8f247e6 100644
+--- a/staging/src/k8s.io/api/core/v1/types_swagger_doc_generated.go
++++ b/staging/src/k8s.io/api/core/v1/types_swagger_doc_generated.go
+@@ -383,6 +383,7 @@ var map_Container = map[string]string{
+ 	"terminationMessagePolicy": "terminationMessagePolicy indicates how the termination message should be populated. File will use the contents of terminationMessagePath to populate the container status message on both success and failure. FallbackToLogsOnError will use the last chunk of container log output if the termination message file is empty and the container exited with an error. The log output is limited to 2048 bytes or 80 lines, whichever is smaller. Defaults to File. Cannot be updated.",
+ 	"imagePullPolicy":          "imagePullPolicy is the image pull policy. One of Always, Never, IfNotPresent. Defaults to Always if :latest tag is specified, or IfNotPresent otherwise. Cannot be updated. More info: https://kubernetes.io/docs/concepts/containers/images#updating-images",
+ 	"securityContext":          "securityContext defines the security options the container should be run with. If set, the fields of SecurityContext override the equivalent fields of PodSecurityContext. More info: https://kubernetes.io/docs/tasks/configure-pod-container/security-context/",
++	"hostCgroupNamespace":      "hostCgroupNamespace specifies whether the container uses the host's cgroup namespace. If true, the container shares the cgroup namespace with the host, so cgroups other than the container's own cgroup are visible to the container. If false, a new cgroup namespace rooted at the container's own cgroup is created for the container. If unset, the container runtime selects the behavior. Must not be set to true when the pod uses user namespaces (spec.hostUsers is false). Must not be set to true with securityContext.cgroupOptions.mountMode set to ReadWrite, unless securityContext.privileged is true. Must not be set when spec.os.name is windows. The runtime handler must support cgroup namespaces, otherwise the container will fail to start. Cannot be updated.",
+ 	"stdin":                    "stdin indicates whether this container should allocate a buffer for stdin in the container runtime. If this is not set, reads from stdin in the container will always result in EOF. Default is false.",
+ 	"stdinOnce":                "stdinOnce indicates whether the container runtime should close the stdin channel after it has been opened by a single attach. When stdin is true the stdin stream will remain open across multiple attach sessions. If stdinOnce is set to true, stdin is opened on container start, is empty until the first client attaches to stdin, and then remains open and accepts data until the client disconnects, at which time stdin is closed and remains closed until the container is restarted. If this flag is false, a container processes that reads from stdin will never receive an EOF. Default is false",
+ 	"tty":                      "tty indicates whether this container should allocate a TTY for itself, also requires 'stdin' to be true. Default is false.",
+@@ -709,6 +710,7 @@ var map_EphemeralContainerCommon = map[string]string{
+ 	"terminationMessagePolicy": "terminationMessagePolicy indicates how the termination message should be populated. File will use the contents of terminationMessagePath to populate the container status message on both success and failure. FallbackToLogsOnError will use the last chunk of container log output if the termination message file is empty and the container exited with an error. The log output is limited to 2048 bytes or 80 lines, whichever is smaller. Defaults to File. Cannot be updated.",
+ 	"imagePullPolicy":          "imagePullPolicy is the image pull policy. One of Always, Never, IfNotPresent. Defaults to Always if :latest tag is specified, or IfNotPresent otherwise. Cannot be updated. More info: https://kubernetes.io/docs/concepts/containers/images#updating-images",
+ 	"securityContext":          "securityContext is optional: SecurityContext defines the security options the ephemeral container should be run with. If set, the fields of SecurityContext override the equivalent fields of PodSecurityContext.",
++	"hostCgroupNamespace":      "hostCgroupNamespace is not allowed for ephemeral containers.",
+ 	"stdin":                    "stdin indicates whether this container should allocate a buffer for stdin in the container runtime. If this is not set, reads from stdin in the container will always result in EOF. Default is false.",
+ 	"stdinOnce":                "stdinOnce indicates whether the container runtime should close the stdin channel after it has been opened by a single attach. When stdin is true the stdin stream will remain open across multiple attach sessions. If stdinOnce is set to true, stdin is opened on container start, is empty until the first client attaches to stdin, and then remains open and accepts data until the client disconnects, at which time stdin is closed and remains closed until the container is restarted. If this flag is false, a container processes that reads from stdin will never receive an EOF. Default is false",
+ 	"tty":                      "tty indicates whether this container should allocate a TTY for itself, also requires 'stdin' to be true. Default is false.",
+@@ -1367,6 +1369,7 @@ var map_NodeRuntimeHandlerFeatures = map[string]string{
+ 	"":                        "NodeRuntimeHandlerFeatures is a set of features implemented by the runtime handler.",
+ 	"recursiveReadOnlyMounts": "recursiveReadOnlyMounts is set to true if the runtime handler supports RecursiveReadOnlyMounts.",
+ 	"userNamespaces":          "userNamespaces is set to true if the runtime handler supports UserNamespaces, including for volumes.",
++	"cgroupNamespaces":        "cgroupNamespaces is set to true if the runtime handler supports specifying whether to use the host cgroup namespace for privileged and non-privileged containers.",
+ }
+ 
+ func (NodeRuntimeHandlerFeatures) SwaggerDoc() map[string]string {
+diff --git a/staging/src/k8s.io/api/core/v1/zz_generated.deepcopy.go b/staging/src/k8s.io/api/core/v1/zz_generated.deepcopy.go
+index c015eab05d1d9..f72517c1780a3 100644
+--- a/staging/src/k8s.io/api/core/v1/zz_generated.deepcopy.go
++++ b/staging/src/k8s.io/api/core/v1/zz_generated.deepcopy.go
+@@ -904,6 +904,11 @@ func (in *Container) DeepCopyInto(out *Container) {
+ 		*out = new(SecurityContext)
+ 		(*in).DeepCopyInto(*out)
+ 	}
++	if in.HostCgroupNamespace != nil {
++		in, out := &in.HostCgroupNamespace, &out.HostCgroupNamespace
++		*out = new(bool)
++		**out = **in
++	}
+ 	return
+ }
+ 
+@@ -1666,6 +1671,11 @@ func (in *EphemeralContainerCommon) DeepCopyInto(out *EphemeralContainerCommon)
+ 		*out = new(SecurityContext)
+ 		(*in).DeepCopyInto(*out)
+ 	}
++	if in.HostCgroupNamespace != nil {
++		in, out := &in.HostCgroupNamespace, &out.HostCgroupNamespace
++		*out = new(bool)
++		**out = **in
++	}
+ 	return
+ }
+ 
+@@ -3109,6 +3119,11 @@ func (in *NodeRuntimeHandlerFeatures) DeepCopyInto(out *NodeRuntimeHandlerFeatur
+ 		*out = new(bool)
+ 		**out = **in
+ 	}
++	if in.CgroupNamespaces != nil {
++		in, out := &in.CgroupNamespaces, &out.CgroupNamespaces
++		*out = new(bool)
++		**out = **in
++	}
+ 	return
+ }
+ 
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.DaemonSet.json b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.DaemonSet.json
+index a39e1212e7b83..e0d05e2ef5734 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.DaemonSet.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.DaemonSet.json
+@@ -853,6 +853,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1188,6 +1189,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1523,6 +1525,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.DaemonSet.pb b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.DaemonSet.pb
+index c9bfa9ca091a2..85a709f2722bc 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.DaemonSet.pb and b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.DaemonSet.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.DaemonSet.yaml b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.DaemonSet.yaml
+index cf2771f51986b..a409235ca7468 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.DaemonSet.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.DaemonSet.yaml
+@@ -245,6 +245,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -490,6 +491,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -741,6 +743,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.Deployment.json b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.Deployment.json
+index d757c87cad004..3925950a3d5b1 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.Deployment.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.Deployment.json
+@@ -854,6 +854,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1189,6 +1190,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1524,6 +1526,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.Deployment.pb b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.Deployment.pb
+index 9d4bfa84cd9f0..f6f55f26f9760 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.Deployment.pb and b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.Deployment.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.Deployment.yaml b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.Deployment.yaml
+index 72a133b8f4f41..0a081819c2ce5 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.Deployment.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.Deployment.yaml
+@@ -268,6 +268,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -513,6 +514,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -764,6 +766,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.ReplicaSet.json b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.ReplicaSet.json
+index ef209c48acbe6..76e683a5e627d 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.ReplicaSet.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.ReplicaSet.json
+@@ -855,6 +855,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1190,6 +1191,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1525,6 +1527,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.ReplicaSet.pb b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.ReplicaSet.pb
+index 023858216f34b..388d863c112b0 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.ReplicaSet.pb and b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.ReplicaSet.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.ReplicaSet.yaml b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.ReplicaSet.yaml
+index df850af04e786..e878582903aeb 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.ReplicaSet.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.ReplicaSet.yaml
+@@ -245,6 +245,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -490,6 +491,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -741,6 +743,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.StatefulSet.json b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.StatefulSet.json
+index 961e174417b29..c2bab92d4e5b8 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.StatefulSet.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.StatefulSet.json
+@@ -854,6 +854,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1189,6 +1190,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1524,6 +1526,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.StatefulSet.pb b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.StatefulSet.pb
+index 0e403785857e9..2fc632e92d8a4 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.StatefulSet.pb and b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.StatefulSet.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.StatefulSet.yaml b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.StatefulSet.yaml
+index 37a30fae8c64e..f103954b31fdc 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1.StatefulSet.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1.StatefulSet.yaml
+@@ -253,6 +253,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -498,6 +499,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -749,6 +751,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.Deployment.json b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.Deployment.json
+index b0b1663946f9a..c9f85d57cc907 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.Deployment.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.Deployment.json
+@@ -854,6 +854,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1189,6 +1190,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1524,6 +1526,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.Deployment.pb b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.Deployment.pb
+index c299a8a633a2d..e1e05eebd8309 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.Deployment.pb and b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.Deployment.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.Deployment.yaml b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.Deployment.yaml
+index 7d3ca4fc845ee..1292e7208789d 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.Deployment.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.Deployment.yaml
+@@ -270,6 +270,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -515,6 +516,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -766,6 +768,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.StatefulSet.json b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.StatefulSet.json
+index da8814e779183..9bfb660669b62 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.StatefulSet.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.StatefulSet.json
+@@ -854,6 +854,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1189,6 +1190,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1524,6 +1526,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.StatefulSet.pb b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.StatefulSet.pb
+index 5d9bf3c2ffe4e..71cc68d555b94 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.StatefulSet.pb and b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.StatefulSet.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.StatefulSet.yaml b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.StatefulSet.yaml
+index d96a48d1730c4..94662b39c2b62 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.StatefulSet.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta1.StatefulSet.yaml
+@@ -253,6 +253,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -498,6 +499,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -749,6 +751,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.DaemonSet.json b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.DaemonSet.json
+index 3f97fec75c0aa..23e53afde49de 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.DaemonSet.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.DaemonSet.json
+@@ -853,6 +853,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1188,6 +1189,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1523,6 +1525,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.DaemonSet.pb b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.DaemonSet.pb
+index 1c8f24beb3a96..15445a52e54cc 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.DaemonSet.pb and b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.DaemonSet.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.DaemonSet.yaml b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.DaemonSet.yaml
+index ff5a65966b3a8..958628fa966cc 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.DaemonSet.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.DaemonSet.yaml
+@@ -245,6 +245,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -490,6 +491,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -741,6 +743,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.Deployment.json b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.Deployment.json
+index 7b8c41279315a..25f62ecae114f 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.Deployment.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.Deployment.json
+@@ -854,6 +854,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1189,6 +1190,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1524,6 +1526,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.Deployment.pb b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.Deployment.pb
+index 85127c8c4d525..4ebac7ac3882a 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.Deployment.pb and b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.Deployment.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.Deployment.yaml b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.Deployment.yaml
+index 94268c35d6a7e..505147ad39dae 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.Deployment.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.Deployment.yaml
+@@ -268,6 +268,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -513,6 +514,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -764,6 +766,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.ReplicaSet.json b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.ReplicaSet.json
+index f6bbadb09e503..ec6211e8f19a6 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.ReplicaSet.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.ReplicaSet.json
+@@ -855,6 +855,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1190,6 +1191,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1525,6 +1527,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.ReplicaSet.pb b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.ReplicaSet.pb
+index 27ab984a90525..80d4cf264ff68 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.ReplicaSet.pb and b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.ReplicaSet.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.ReplicaSet.yaml b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.ReplicaSet.yaml
+index f5511b9436e51..2cf8e4b50a01a 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.ReplicaSet.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.ReplicaSet.yaml
+@@ -245,6 +245,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -490,6 +491,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -741,6 +743,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.StatefulSet.json b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.StatefulSet.json
+index eea7a94e982b3..36ef27df046fa 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.StatefulSet.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.StatefulSet.json
+@@ -854,6 +854,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1189,6 +1190,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1524,6 +1526,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.StatefulSet.pb b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.StatefulSet.pb
+index b499f0df8b85a..81ff0003bcba4 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.StatefulSet.pb and b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.StatefulSet.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.StatefulSet.yaml b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.StatefulSet.yaml
+index ef1917250f32c..4eb3244a56467 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.StatefulSet.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/apps.v1beta2.StatefulSet.yaml
+@@ -253,6 +253,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -498,6 +499,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -749,6 +751,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/batch.v1.CronJob.json b/staging/src/k8s.io/api/testdata/HEAD/batch.v1.CronJob.json
+index 577242ebe13c0..c9e5c59ba52b3 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/batch.v1.CronJob.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/batch.v1.CronJob.json
+@@ -938,6 +938,7 @@
+                     "mountMode": "mountModeValue"
+                   }
+                 },
++                "hostCgroupNamespace": true,
+                 "stdin": true,
+                 "stdinOnce": true,
+                 "tty": true
+@@ -1273,6 +1274,7 @@
+                     "mountMode": "mountModeValue"
+                   }
+                 },
++                "hostCgroupNamespace": true,
+                 "stdin": true,
+                 "stdinOnce": true,
+                 "tty": true
+@@ -1608,6 +1610,7 @@
+                     "mountMode": "mountModeValue"
+                   }
+                 },
++                "hostCgroupNamespace": true,
+                 "stdin": true,
+                 "stdinOnce": true,
+                 "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/batch.v1.CronJob.pb b/staging/src/k8s.io/api/testdata/HEAD/batch.v1.CronJob.pb
+index 39efca8fe7d6e..3e4754d5e3b22 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/batch.v1.CronJob.pb and b/staging/src/k8s.io/api/testdata/HEAD/batch.v1.CronJob.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/batch.v1.CronJob.yaml b/staging/src/k8s.io/api/testdata/HEAD/batch.v1.CronJob.yaml
+index 0cd534646dead..efc0efda85aa3 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/batch.v1.CronJob.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/batch.v1.CronJob.yaml
+@@ -321,6 +321,7 @@ spec:
+               secretRef:
+                 name: nameValue
+                 optional: true
++            hostCgroupNamespace: true
+             image: imageValue
+             imagePullPolicy: imagePullPolicyValue
+             lifecycle:
+@@ -566,6 +567,7 @@ spec:
+               secretRef:
+                 name: nameValue
+                 optional: true
++            hostCgroupNamespace: true
+             image: imageValue
+             imagePullPolicy: imagePullPolicyValue
+             lifecycle:
+@@ -817,6 +819,7 @@ spec:
+               secretRef:
+                 name: nameValue
+                 optional: true
++            hostCgroupNamespace: true
+             image: imageValue
+             imagePullPolicy: imagePullPolicyValue
+             lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/batch.v1.Job.json b/staging/src/k8s.io/api/testdata/HEAD/batch.v1.Job.json
+index 46345ff9152a9..b26884f83d5a2 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/batch.v1.Job.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/batch.v1.Job.json
+@@ -889,6 +889,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1224,6 +1225,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1559,6 +1561,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/batch.v1.Job.pb b/staging/src/k8s.io/api/testdata/HEAD/batch.v1.Job.pb
+index 8559eecd49bae..3e592e02edc33 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/batch.v1.Job.pb and b/staging/src/k8s.io/api/testdata/HEAD/batch.v1.Job.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/batch.v1.Job.yaml b/staging/src/k8s.io/api/testdata/HEAD/batch.v1.Job.yaml
+index 226fceda714a9..2fef1d37f8d07 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/batch.v1.Job.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/batch.v1.Job.yaml
+@@ -285,6 +285,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -530,6 +531,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -781,6 +783,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/batch.v1beta1.CronJob.json b/staging/src/k8s.io/api/testdata/HEAD/batch.v1beta1.CronJob.json
+index 83361830e68ac..3052e583d5a6c 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/batch.v1beta1.CronJob.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/batch.v1beta1.CronJob.json
+@@ -938,6 +938,7 @@
+                     "mountMode": "mountModeValue"
+                   }
+                 },
++                "hostCgroupNamespace": true,
+                 "stdin": true,
+                 "stdinOnce": true,
+                 "tty": true
+@@ -1273,6 +1274,7 @@
+                     "mountMode": "mountModeValue"
+                   }
+                 },
++                "hostCgroupNamespace": true,
+                 "stdin": true,
+                 "stdinOnce": true,
+                 "tty": true
+@@ -1608,6 +1610,7 @@
+                     "mountMode": "mountModeValue"
+                   }
+                 },
++                "hostCgroupNamespace": true,
+                 "stdin": true,
+                 "stdinOnce": true,
+                 "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/batch.v1beta1.CronJob.pb b/staging/src/k8s.io/api/testdata/HEAD/batch.v1beta1.CronJob.pb
+index 012c69752c142..9082e35266bdf 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/batch.v1beta1.CronJob.pb and b/staging/src/k8s.io/api/testdata/HEAD/batch.v1beta1.CronJob.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/batch.v1beta1.CronJob.yaml b/staging/src/k8s.io/api/testdata/HEAD/batch.v1beta1.CronJob.yaml
+index fde45325b926c..3cae11d103dc4 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/batch.v1beta1.CronJob.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/batch.v1beta1.CronJob.yaml
+@@ -321,6 +321,7 @@ spec:
+               secretRef:
+                 name: nameValue
+                 optional: true
++            hostCgroupNamespace: true
+             image: imageValue
+             imagePullPolicy: imagePullPolicyValue
+             lifecycle:
+@@ -566,6 +567,7 @@ spec:
+               secretRef:
+                 name: nameValue
+                 optional: true
++            hostCgroupNamespace: true
+             image: imageValue
+             imagePullPolicy: imagePullPolicyValue
+             lifecycle:
+@@ -817,6 +819,7 @@ spec:
+               secretRef:
+                 name: nameValue
+                 optional: true
++            hostCgroupNamespace: true
+             image: imageValue
+             imagePullPolicy: imagePullPolicyValue
+             lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/core.v1.Node.json b/staging/src/k8s.io/api/testdata/HEAD/core.v1.Node.json
+index 636588571fd03..968a6511370db 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/core.v1.Node.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/core.v1.Node.json
+@@ -171,7 +171,8 @@
+         "name": "nameValue",
+         "features": {
+           "recursiveReadOnlyMounts": true,
+-          "userNamespaces": true
++          "userNamespaces": true,
++          "cgroupNamespaces": true
+         }
+       }
+     ],
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/core.v1.Node.pb b/staging/src/k8s.io/api/testdata/HEAD/core.v1.Node.pb
+index 170b099c14a5b..24251575b87ec 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/core.v1.Node.pb and b/staging/src/k8s.io/api/testdata/HEAD/core.v1.Node.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/core.v1.Node.yaml b/staging/src/k8s.io/api/testdata/HEAD/core.v1.Node.yaml
+index 0e03c91a747d1..5be492e8bc671 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/core.v1.Node.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/core.v1.Node.yaml
+@@ -120,6 +120,7 @@ status:
+   phase: phaseValue
+   runtimeHandlers:
+   - features:
++      cgroupNamespaces: true
+       recursiveReadOnlyMounts: true
+       userNamespaces: true
+     name: nameValue
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/core.v1.Pod.json b/staging/src/k8s.io/api/testdata/HEAD/core.v1.Pod.json
+index 8d5c03265850b..2027aca4e3829 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/core.v1.Pod.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/core.v1.Pod.json
+@@ -795,6 +795,7 @@
+             "mountMode": "mountModeValue"
+           }
+         },
++        "hostCgroupNamespace": true,
+         "stdin": true,
+         "stdinOnce": true,
+         "tty": true
+@@ -1130,6 +1131,7 @@
+             "mountMode": "mountModeValue"
+           }
+         },
++        "hostCgroupNamespace": true,
+         "stdin": true,
+         "stdinOnce": true,
+         "tty": true
+@@ -1465,6 +1467,7 @@
+             "mountMode": "mountModeValue"
+           }
+         },
++        "hostCgroupNamespace": true,
+         "stdin": true,
+         "stdinOnce": true,
+         "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/core.v1.Pod.pb b/staging/src/k8s.io/api/testdata/HEAD/core.v1.Pod.pb
+index 80c2f88ee2fca..1ca3d6a9040c7 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/core.v1.Pod.pb and b/staging/src/k8s.io/api/testdata/HEAD/core.v1.Pod.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/core.v1.Pod.yaml b/staging/src/k8s.io/api/testdata/HEAD/core.v1.Pod.yaml
+index 23594a1ded93d..7aa4819e3593a 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/core.v1.Pod.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/core.v1.Pod.yaml
+@@ -201,6 +201,7 @@ spec:
+       secretRef:
+         name: nameValue
+         optional: true
++    hostCgroupNamespace: true
+     image: imageValue
+     imagePullPolicy: imagePullPolicyValue
+     lifecycle:
+@@ -446,6 +447,7 @@ spec:
+       secretRef:
+         name: nameValue
+         optional: true
++    hostCgroupNamespace: true
+     image: imageValue
+     imagePullPolicy: imagePullPolicyValue
+     lifecycle:
+@@ -697,6 +699,7 @@ spec:
+       secretRef:
+         name: nameValue
+         optional: true
++    hostCgroupNamespace: true
+     image: imageValue
+     imagePullPolicy: imagePullPolicyValue
+     lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/core.v1.PodTemplate.json b/staging/src/k8s.io/api/testdata/HEAD/core.v1.PodTemplate.json
+index ad48656ce7770..bcb30517fbfa4 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/core.v1.PodTemplate.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/core.v1.PodTemplate.json
+@@ -838,6 +838,7 @@
+               "mountMode": "mountModeValue"
+             }
+           },
++          "hostCgroupNamespace": true,
+           "stdin": true,
+           "stdinOnce": true,
+           "tty": true
+@@ -1173,6 +1174,7 @@
+               "mountMode": "mountModeValue"
+             }
+           },
++          "hostCgroupNamespace": true,
+           "stdin": true,
+           "stdinOnce": true,
+           "tty": true
+@@ -1508,6 +1510,7 @@
+               "mountMode": "mountModeValue"
+             }
+           },
++          "hostCgroupNamespace": true,
+           "stdin": true,
+           "stdinOnce": true,
+           "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/core.v1.PodTemplate.pb b/staging/src/k8s.io/api/testdata/HEAD/core.v1.PodTemplate.pb
+index 0bb75909d2cc2..3e4c716a4a043 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/core.v1.PodTemplate.pb and b/staging/src/k8s.io/api/testdata/HEAD/core.v1.PodTemplate.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/core.v1.PodTemplate.yaml b/staging/src/k8s.io/api/testdata/HEAD/core.v1.PodTemplate.yaml
+index ff8b0bd3808a8..64f8754846fb4 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/core.v1.PodTemplate.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/core.v1.PodTemplate.yaml
+@@ -234,6 +234,7 @@ template:
+         secretRef:
+           name: nameValue
+           optional: true
++      hostCgroupNamespace: true
+       image: imageValue
+       imagePullPolicy: imagePullPolicyValue
+       lifecycle:
+@@ -479,6 +480,7 @@ template:
+         secretRef:
+           name: nameValue
+           optional: true
++      hostCgroupNamespace: true
+       image: imageValue
+       imagePullPolicy: imagePullPolicyValue
+       lifecycle:
+@@ -730,6 +732,7 @@ template:
+         secretRef:
+           name: nameValue
+           optional: true
++      hostCgroupNamespace: true
+       image: imageValue
+       imagePullPolicy: imagePullPolicyValue
+       lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/core.v1.ReplicationController.json b/staging/src/k8s.io/api/testdata/HEAD/core.v1.ReplicationController.json
+index ecf734aaad612..c8e6a1a335974 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/core.v1.ReplicationController.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/core.v1.ReplicationController.json
+@@ -844,6 +844,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1179,6 +1180,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1514,6 +1516,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/core.v1.ReplicationController.pb b/staging/src/k8s.io/api/testdata/HEAD/core.v1.ReplicationController.pb
+index cb7d9ead5dde8..eb7e9fa769182 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/core.v1.ReplicationController.pb and b/staging/src/k8s.io/api/testdata/HEAD/core.v1.ReplicationController.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/core.v1.ReplicationController.yaml b/staging/src/k8s.io/api/testdata/HEAD/core.v1.ReplicationController.yaml
+index 8147b469276ee..ab4eb07d3d9d4 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/core.v1.ReplicationController.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/core.v1.ReplicationController.yaml
+@@ -239,6 +239,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -484,6 +485,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -735,6 +737,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.DaemonSet.json b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.DaemonSet.json
+index ef384943c8549..6f026ff89ccda 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.DaemonSet.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.DaemonSet.json
+@@ -853,6 +853,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1188,6 +1189,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1523,6 +1525,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.DaemonSet.pb b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.DaemonSet.pb
+index 4d3d94bec736e..38eee33ba294b 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.DaemonSet.pb and b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.DaemonSet.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.DaemonSet.yaml b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.DaemonSet.yaml
+index 01d3ab47bc982..6ceadf4ef2d90 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.DaemonSet.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.DaemonSet.yaml
+@@ -245,6 +245,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -490,6 +491,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -741,6 +743,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.Deployment.json b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.Deployment.json
+index 8b335fbd22c62..9d44854f6e2bb 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.Deployment.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.Deployment.json
+@@ -854,6 +854,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1189,6 +1190,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1524,6 +1526,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.Deployment.pb b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.Deployment.pb
+index 61ee704e620a2..9464f9c3353da 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.Deployment.pb and b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.Deployment.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.Deployment.yaml b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.Deployment.yaml
+index d1fa08198b563..4a1986badedcd 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.Deployment.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.Deployment.yaml
+@@ -270,6 +270,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -515,6 +516,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -766,6 +768,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.ReplicaSet.json b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.ReplicaSet.json
+index d242a3b21313f..bf67c2b349d8f 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.ReplicaSet.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.ReplicaSet.json
+@@ -855,6 +855,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1190,6 +1191,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true
+@@ -1525,6 +1527,7 @@
+                 "mountMode": "mountModeValue"
+               }
+             },
++            "hostCgroupNamespace": true,
+             "stdin": true,
+             "stdinOnce": true,
+             "tty": true,
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.ReplicaSet.pb b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.ReplicaSet.pb
+index 54d63d1ec8c25..d0f90a751ffe1 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.ReplicaSet.pb and b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.ReplicaSet.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.ReplicaSet.yaml b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.ReplicaSet.yaml
+index b85f82cfaeec9..033734a55aa03 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.ReplicaSet.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/extensions.v1beta1.ReplicaSet.yaml
+@@ -245,6 +245,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -490,6 +491,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+@@ -741,6 +743,7 @@ spec:
+           secretRef:
+             name: nameValue
+             optional: true
++        hostCgroupNamespace: true
+         image: imageValue
+         imagePullPolicy: imagePullPolicyValue
+         lifecycle:
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/core/v1/container.go b/staging/src/k8s.io/client-go/applyconfigurations/core/v1/container.go
+index 514b8584fbada..43e72743400a6 100644
+--- a/staging/src/k8s.io/client-go/applyconfigurations/core/v1/container.go
++++ b/staging/src/k8s.io/client-go/applyconfigurations/core/v1/container.go
+@@ -164,6 +164,20 @@ type ContainerApplyConfiguration struct {
+ 	// If set, the fields of SecurityContext override the equivalent fields of PodSecurityContext.
+ 	// More info: https://kubernetes.io/docs/tasks/configure-pod-container/security-context/
+ 	SecurityContext *SecurityContextApplyConfiguration `json:"securityContext,omitempty"`
++	// hostCgroupNamespace specifies whether the container uses the host's cgroup namespace.
++	// If true, the container shares the cgroup namespace with the host, so cgroups
++	// other than the container's own cgroup are visible to the container.
++	// If false, a new cgroup namespace rooted at the container's own cgroup is created
++	// for the container.
++	// If unset, the container runtime selects the behavior.
++	// Must not be set to true when the pod uses user namespaces (spec.hostUsers is false).
++	// Must not be set to true with securityContext.cgroupOptions.mountMode set to ReadWrite,
++	// unless securityContext.privileged is true.
++	// Must not be set when spec.os.name is windows.
++	// The runtime handler must support cgroup namespaces, otherwise the container will
++	// fail to start.
++	// Cannot be updated.
++	HostCgroupNamespace *bool `json:"hostCgroupNamespace,omitempty"`
+ 	// stdin indicates whether this container should allocate a buffer for stdin in the container runtime. If this
+ 	// is not set, reads from stdin in the container will always result in EOF.
+ 	// Default is false.
+@@ -402,6 +416,14 @@ func (b *ContainerApplyConfiguration) WithSecurityContext(value *SecurityContext
+ 	return b
+ }
+ 
++// WithHostCgroupNamespace sets the HostCgroupNamespace field in the declarative configuration to the given value
++// and returns the receiver, so that objects can be built by chaining "With" function invocations.
++// If called multiple times, the HostCgroupNamespace field is set to the value of the last call.
++func (b *ContainerApplyConfiguration) WithHostCgroupNamespace(value bool) *ContainerApplyConfiguration {
++	b.HostCgroupNamespace = &value
++	return b
++}
++
+ // WithStdin sets the Stdin field in the declarative configuration to the given value
+ // and returns the receiver, so that objects can be built by chaining "With" function invocations.
+ // If called multiple times, the Stdin field is set to the value of the last call.
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/core/v1/ephemeralcontainer.go b/staging/src/k8s.io/client-go/applyconfigurations/core/v1/ephemeralcontainer.go
+index c698b98697b59..25e3643fefd9c 100644
+--- a/staging/src/k8s.io/client-go/applyconfigurations/core/v1/ephemeralcontainer.go
++++ b/staging/src/k8s.io/client-go/applyconfigurations/core/v1/ephemeralcontainer.go
+@@ -269,6 +269,14 @@ func (b *EphemeralContainerApplyConfiguration) WithSecurityContext(value *Securi
+ 	return b
+ }
+ 
++// WithHostCgroupNamespace sets the HostCgroupNamespace field in the declarative configuration to the given value
++// and returns the receiver, so that objects can be built by chaining "With" function invocations.
++// If called multiple times, the HostCgroupNamespace field is set to the value of the last call.
++func (b *EphemeralContainerApplyConfiguration) WithHostCgroupNamespace(value bool) *EphemeralContainerApplyConfiguration {
++	b.EphemeralContainerCommonApplyConfiguration.HostCgroupNamespace = &value
++	return b
++}
++
+ // WithStdin sets the Stdin field in the declarative configuration to the given value
+ // and returns the receiver, so that objects can be built by chaining "With" function invocations.
+ // If called multiple times, the Stdin field is set to the value of the last call.
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/core/v1/ephemeralcontainercommon.go b/staging/src/k8s.io/client-go/applyconfigurations/core/v1/ephemeralcontainercommon.go
+index 06ae6a80a232a..cac6867ecb109 100644
+--- a/staging/src/k8s.io/client-go/applyconfigurations/core/v1/ephemeralcontainercommon.go
++++ b/staging/src/k8s.io/client-go/applyconfigurations/core/v1/ephemeralcontainercommon.go
+@@ -122,6 +122,8 @@ type EphemeralContainerCommonApplyConfiguration struct {
+ 	// securityContext is optional: SecurityContext defines the security options the ephemeral container should be run with.
+ 	// If set, the fields of SecurityContext override the equivalent fields of PodSecurityContext.
+ 	SecurityContext *SecurityContextApplyConfiguration `json:"securityContext,omitempty"`
++	// hostCgroupNamespace is not allowed for ephemeral containers.
++	HostCgroupNamespace *bool `json:"hostCgroupNamespace,omitempty"`
+ 	// stdin indicates whether this container should allocate a buffer for stdin in the container runtime. If this
+ 	// is not set, reads from stdin in the container will always result in EOF.
+ 	// Default is false.
+@@ -360,6 +362,14 @@ func (b *EphemeralContainerCommonApplyConfiguration) WithSecurityContext(value *
+ 	return b
+ }
+ 
++// WithHostCgroupNamespace sets the HostCgroupNamespace field in the declarative configuration to the given value
++// and returns the receiver, so that objects can be built by chaining "With" function invocations.
++// If called multiple times, the HostCgroupNamespace field is set to the value of the last call.
++func (b *EphemeralContainerCommonApplyConfiguration) WithHostCgroupNamespace(value bool) *EphemeralContainerCommonApplyConfiguration {
++	b.HostCgroupNamespace = &value
++	return b
++}
++
+ // WithStdin sets the Stdin field in the declarative configuration to the given value
+ // and returns the receiver, so that objects can be built by chaining "With" function invocations.
+ // If called multiple times, the Stdin field is set to the value of the last call.
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/core/v1/noderuntimehandlerfeatures.go b/staging/src/k8s.io/client-go/applyconfigurations/core/v1/noderuntimehandlerfeatures.go
+index a68607aec1856..e276b675bf593 100644
+--- a/staging/src/k8s.io/client-go/applyconfigurations/core/v1/noderuntimehandlerfeatures.go
++++ b/staging/src/k8s.io/client-go/applyconfigurations/core/v1/noderuntimehandlerfeatures.go
+@@ -27,6 +27,9 @@ type NodeRuntimeHandlerFeaturesApplyConfiguration struct {
+ 	RecursiveReadOnlyMounts *bool `json:"recursiveReadOnlyMounts,omitempty"`
+ 	// userNamespaces is set to true if the runtime handler supports UserNamespaces, including for volumes.
+ 	UserNamespaces *bool `json:"userNamespaces,omitempty"`
++	// cgroupNamespaces is set to true if the runtime handler supports specifying
++	// whether to use the host cgroup namespace for privileged and non-privileged containers.
++	CgroupNamespaces *bool `json:"cgroupNamespaces,omitempty"`
+ }
+ 
+ // NodeRuntimeHandlerFeaturesApplyConfiguration constructs a declarative configuration of the NodeRuntimeHandlerFeatures type for use with
+@@ -50,3 +53,11 @@ func (b *NodeRuntimeHandlerFeaturesApplyConfiguration) WithUserNamespaces(value
+ 	b.UserNamespaces = &value
+ 	return b
+ }
++
++// WithCgroupNamespaces sets the CgroupNamespaces field in the declarative configuration to the given value
++// and returns the receiver, so that objects can be built by chaining "With" function invocations.
++// If called multiple times, the CgroupNamespaces field is set to the value of the last call.
++func (b *NodeRuntimeHandlerFeaturesApplyConfiguration) WithCgroupNamespaces(value bool) *NodeRuntimeHandlerFeaturesApplyConfiguration {
++	b.CgroupNamespaces = &value
++	return b
++}
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/internal/internal.go b/staging/src/k8s.io/client-go/applyconfigurations/internal/internal.go
+index 73054c240e46e..2f50a38924090 100644
+--- a/staging/src/k8s.io/client-go/applyconfigurations/internal/internal.go
++++ b/staging/src/k8s.io/client-go/applyconfigurations/internal/internal.go
+@@ -4970,6 +4970,9 @@ var schemaYAML = typed.YAMLObject(`types:
+           elementType:
+             namedType: io.k8s.api.core.v1.EnvFromSource
+           elementRelationship: atomic
++    - name: hostCgroupNamespace
++      type:
++        scalar: boolean
+     - name: image
+       type:
+         scalar: string
+@@ -5469,6 +5472,9 @@ var schemaYAML = typed.YAMLObject(`types:
+           elementType:
+             namedType: io.k8s.api.core.v1.EnvFromSource
+           elementRelationship: atomic
++    - name: hostCgroupNamespace
++      type:
++        scalar: boolean
+     - name: image
+       type:
+         scalar: string
+@@ -6390,6 +6396,9 @@ var schemaYAML = typed.YAMLObject(`types:
+ - name: io.k8s.api.core.v1.NodeRuntimeHandlerFeatures
+   map:
+     fields:
++    - name: cgroupNamespaces
++      type:
++        scalar: boolean
+     - name: recursiveReadOnlyMounts
+       type:
+         scalar: boolean
+diff --git a/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/cgroupnamespaces/feature.go b/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/cgroupnamespaces/feature.go
+new file mode 100644
+index 0000000000000..6b7640607206d
+--- /dev/null
++++ b/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/cgroupnamespaces/feature.go
+@@ -0,0 +1,93 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package cgroupnamespaces
++
++import (
++	v1 "k8s.io/api/core/v1"
++	"k8s.io/apimachinery/pkg/util/version"
++	"k8s.io/component-helpers/nodedeclaredfeatures/types"
++)
++
++// Ensure the feature struct implements the unified Feature interface.
++var _ types.Feature = &cgroupNamespacesFeature{}
++
++const (
++	// CgroupNamespacesSupportFeatureGate is the feature gate name.
++	CgroupNamespacesSupportFeatureGate = "CgroupNamespacesSupport"
++	// CgroupNamespacesSupport is the declared feature name.
++	CgroupNamespacesSupport = "CgroupNamespacesSupport"
++)
++
++// Feature is the implementation of the `CgroupNamespacesSupport` feature.
++var Feature = &cgroupNamespacesFeature{}
++
++type cgroupNamespacesFeature struct{}
++
++func (f *cgroupNamespacesFeature) Name() string {
++	return CgroupNamespacesSupport
++}
++
++func (f *cgroupNamespacesFeature) Requirements() *types.FeatureRequirements {
++	return &types.FeatureRequirements{
++		EnabledFeatureGates: []string{CgroupNamespacesSupportFeatureGate},
++		RequiredRuntimeFeatures: &types.RuntimeFeatures{
++			CgroupNamespaces: true,
++		},
++	}
++}
++
++func (f *cgroupNamespacesFeature) Discover(cfg *types.NodeConfiguration) bool {
++	// A kubelet without the feature gate ignores hostCgroupNamespace, and so does
++	// a runtime without cgroup namespace support.
++	if !cfg.FeatureGates.Enabled(CgroupNamespacesSupportFeatureGate) {
++		return false
++	}
++
++	return cfg.RuntimeFeatures.CgroupNamespaces
++}
++
++func (f *cgroupNamespacesFeature) InferForScheduling(podInfo *types.PodInfo) bool {
++	return podSpecUsesHostCgroupNamespace(podInfo.Spec)
++}
++
++func (f *cgroupNamespacesFeature) InferForUpdate(oldPodInfo, newPodInfo *types.PodInfo) bool {
++	// hostCgroupNamespace cannot be updated, and cannot be set for ephemeral containers.
++	return false
++}
++
++func (f *cgroupNamespacesFeature) MaxVersion() *version.Version {
++	return nil
++}
++
++// podSpecUsesHostCgroupNamespace returns true if any container sets hostCgroupNamespace,
++// to either true or false, as both need the kubelet and the runtime to honor the field.
++func podSpecUsesHostCgroupNamespace(spec *v1.PodSpec) bool {
++	if spec == nil {
++		return false
++	}
++	for i := range spec.InitContainers {
++		if spec.InitContainers[i].HostCgroupNamespace != nil {
++			return true
++		}
++	}
++	for i := range spec.Containers {
++		if spec.Containers[i].HostCgroupNamespace != nil {
++			return true
++		}
++	}
++	return false
++}
+diff --git a/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/cgroupnamespaces/feature_test.go b/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/cgroupnamespaces/feature_test.go
+new file mode 100644
+index 0000000000000..280dcfa3f2d0a
+--- /dev/null
++++ b/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/cgroupnamespaces/feature_test.go
+@@ -0,0 +1,98 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package cgroupnamespaces
++
++import (
++	"testing"
++
++	v1 "k8s.io/api/core/v1"
++	"k8s.io/component-helpers/nodedeclaredfeatures/types"
++)
++
++type fakeFeatureGate map[string]bool
++
++func (f fakeFeatureGate) Enabled(key string) bool {
++	return f[key]
++}
++
++func TestDiscover(t *testing.T) {
++	for _, tc := range []struct {
++		name           string
++		featureGate    bool
++		runtimeSupport bool
++		expected       bool
++	}{
++		{name: "feature gate disabled", featureGate: false, runtimeSupport: true, expected: false},
++		{name: "feature gate enabled but no runtime support", featureGate: true, runtimeSupport: false, expected: false},
++		{name: "feature gate enabled and runtime supports it", featureGate: true, runtimeSupport: true, expected: true},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			cfg := &types.NodeConfiguration{
++				FeatureGates:    fakeFeatureGate{CgroupNamespacesSupportFeatureGate: tc.featureGate},
++				RuntimeFeatures: types.RuntimeFeatures{CgroupNamespaces: tc.runtimeSupport},
++			}
++			if got := Feature.Discover(cfg); got != tc.expected {
++				t.Errorf("Discover() = %v, expected %v", got, tc.expected)
++			}
++		})
++	}
++}
++
++func TestRequirements(t *testing.T) {
++	reqs := Feature.Requirements()
++	if reqs == nil || len(reqs.EnabledFeatureGates) != 1 || reqs.EnabledFeatureGates[0] != CgroupNamespacesSupportFeatureGate {
++		t.Fatalf("unexpected requirements: %+v", reqs)
++	}
++	if reqs.RequiredRuntimeFeatures == nil || !reqs.RequiredRuntimeFeatures.CgroupNamespaces {
++		t.Errorf("expected the CgroupNamespaces runtime feature to be required, got %+v", reqs.RequiredRuntimeFeatures)
++	}
++}
++
++func TestName(t *testing.T) {
++	if Feature.Name() != CgroupNamespacesSupport {
++		t.Fatalf("expected Name to be %s, got %s", CgroupNamespacesSupport, Feature.Name())
++	}
++}
++
++func TestInferForScheduling(t *testing.T) {
++	tests := []struct {
++		name     string
++		spec     *v1.PodSpec
++		expected bool
++	}{
++		{name: "nil spec", spec: nil, expected: false},
++		{name: "unset", spec: &v1.PodSpec{InitContainers: []v1.Container{{Name: "init"}}, Containers: []v1.Container{{Name: "ctr"}}}, expected: false},
++		{name: "container sets true", spec: &v1.PodSpec{Containers: []v1.Container{{Name: "ctr", HostCgroupNamespace: new(true)}}}, expected: true},
++		{name: "container sets false", spec: &v1.PodSpec{Containers: []v1.Container{{Name: "ctr", HostCgroupNamespace: new(false)}}}, expected: true},
++		{name: "init container sets false", spec: &v1.PodSpec{InitContainers: []v1.Container{{Name: "init", HostCgroupNamespace: new(false)}}, Containers: []v1.Container{{Name: "ctr"}}}, expected: true},
++	}
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			if got := Feature.InferForScheduling(&types.PodInfo{Spec: tc.spec}); got != tc.expected {
++				t.Errorf("InferForScheduling() = %v, expected %v", got, tc.expected)
++			}
++		})
++	}
++}
++
++func TestInferForUpdate(t *testing.T) {
++	withField := &types.PodInfo{Spec: &v1.PodSpec{Containers: []v1.Container{{Name: "ctr", HostCgroupNamespace: new(true)}}}}
++	withoutField := &types.PodInfo{Spec: &v1.PodSpec{Containers: []v1.Container{{Name: "ctr"}}}}
++	if Feature.InferForUpdate(withoutField, withField) {
++		t.Errorf("InferForUpdate() = true, expected false as the field is immutable")
++	}
++}
+diff --git a/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/registry.go b/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/registry.go
+index 92113f0012b70..3336ff3001677 100644
+--- a/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/registry.go
++++ b/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/registry.go
+@@ -17,6 +17,7 @@ limitations under the License.
+ package features
+ 
+ import (
++	"k8s.io/component-helpers/nodedeclaredfeatures/features/cgroupnamespaces"
+ 	"k8s.io/component-helpers/nodedeclaredfeatures/features/cgroupoptions"
+ 	"k8s.io/component-helpers/nodedeclaredfeatures/features/dranodeallocatableresources"
+ 	"k8s.io/component-helpers/nodedeclaredfeatures/features/draoptionalnodeoperations"
+@@ -50,4 +51,5 @@ var AllFeatures = []types.Feature{
+ 	dynamiccontainers.Feature,
+ 	cgroupoptions.Feature,
+ 	networkisolatedpods.Feature,
++	cgroupnamespaces.Feature,
+ }
+diff --git a/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/types/types.go b/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/types/types.go
+index b397db2706190..073be3af4f086 100644
+--- a/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/types/types.go
++++ b/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/types/types.go
+@@ -92,6 +92,9 @@ type RuntimeFeatures struct {
+ 	// PodNetworkIsolated indicates if the runtime supports sandboxes that are not
+ 	// attached to the pod network (PodSandboxConfig.pod_network = POD_NETWORK_ISOLATED).
+ 	PodNetworkIsolated bool
++	// CgroupNamespaces indicates if the default runtime handler supports specifying
++	// whether to use the host cgroup namespace.
++	CgroupNamespaces bool
+ }
+ 
+ // StaticConfiguration provides a view of a node's static configuration required for feature discovery.
+diff --git a/staging/src/k8s.io/pod-security-admission/policy/check_hostNamespaces.go b/staging/src/k8s.io/pod-security-admission/policy/check_hostNamespaces.go
+index 9092b64e92a45..5803d5198fbfc 100644
+--- a/staging/src/k8s.io/pod-security-admission/policy/check_hostNamespaces.go
++++ b/staging/src/k8s.io/pod-security-admission/policy/check_hostNamespaces.go
+@@ -17,6 +17,7 @@ limitations under the License.
+ package policy
+ 
+ import (
++	"fmt"
+ 	"strings"
+ 
+ 	corev1 "k8s.io/api/core/v1"
+@@ -25,13 +26,16 @@ import (
+ )
+ 
+ /*
+-Sharing the host network, PID, and IPC namespaces must be disallowed.
++Sharing the host network, PID, IPC, and cgroup namespaces must be disallowed.
+ 
+ **Restricted Fields:**
+ 
+ spec.hostNetwork
+ spec.hostPID
+ spec.hostIPC
++spec.containers[*].hostCgroupNamespace
++spec.initContainers[*].hostCgroupNamespace
++spec.ephemeralContainers[*].hostCgroupNamespace
+ 
+ **Allowed Values:** undefined, false
+ */
+@@ -70,6 +74,22 @@ func hostNamespaces_1_0(podMetadata *metav1.ObjectMeta, podSpec *corev1.PodSpec)
+ 		hostNamespaces = append(hostNamespaces, "hostIPC=true")
+ 	}
+ 
++	// Checked in all versions, as the field did not exist before v1.38
++	// and older versions of the policy must not allow it either.
++	var hostCgroupNamespaceContainers []string
++	visitContainers(podSpec, func(container *corev1.Container) {
++		if container.HostCgroupNamespace != nil && *container.HostCgroupNamespace {
++			hostCgroupNamespaceContainers = append(hostCgroupNamespaceContainers, container.Name)
++		}
++	})
++	if len(hostCgroupNamespaceContainers) > 0 {
++		hostNamespaces = append(hostNamespaces, fmt.Sprintf(
++			"%s %s must not set hostCgroupNamespace=true",
++			pluralize("container", "containers", len(hostCgroupNamespaceContainers)),
++			joinQuote(hostCgroupNamespaceContainers),
++		))
++	}
++
+ 	if len(hostNamespaces) > 0 {
+ 		return CheckResult{
+ 			Allowed:         false,
+diff --git a/staging/src/k8s.io/pod-security-admission/policy/check_hostNamespaces_test.go b/staging/src/k8s.io/pod-security-admission/policy/check_hostNamespaces_test.go
+index 6b842e28c2f9b..48f49c46d8c08 100644
+--- a/staging/src/k8s.io/pod-security-admission/policy/check_hostNamespaces_test.go
++++ b/staging/src/k8s.io/pod-security-admission/policy/check_hostNamespaces_test.go
+@@ -39,6 +39,29 @@ func TestHostNamespaces(t *testing.T) {
+ 			expectReason: `host namespaces`,
+ 			expectDetail: `hostNetwork=true, hostPID=true, hostIPC=true`,
+ 		},
++		{
++			name: "host cgroup namespace",
++			pod: &corev1.Pod{Spec: corev1.PodSpec{
++				InitContainers: []corev1.Container{{Name: "a", HostCgroupNamespace: new(true)}},
++				Containers: []corev1.Container{
++					{Name: "b", HostCgroupNamespace: new(false)},
++					{Name: "c", HostCgroupNamespace: new(true)},
++					{Name: "d"},
++				},
++				EphemeralContainers: []corev1.EphemeralContainer{{EphemeralContainerCommon: corev1.EphemeralContainerCommon{Name: "e", HostCgroupNamespace: new(true)}}},
++			}},
++			expectReason: `host namespaces`,
++			expectDetail: `containers "a", "c", "e" must not set hostCgroupNamespace=true`,
++		},
++		{
++			name: "host network and host cgroup namespace",
++			pod: &corev1.Pod{Spec: corev1.PodSpec{
++				HostNetwork: true,
++				Containers:  []corev1.Container{{Name: "a", HostCgroupNamespace: new(true)}},
++			}},
++			expectReason: `host namespaces`,
++			expectDetail: `hostNetwork=true, container "a" must not set hostCgroupNamespace=true`,
++		},
+ 	}
+ 
+ 	for _, tc := range tests {
+diff --git a/test/compatibility_lifecycle/reference/feature_list.md b/test/compatibility_lifecycle/reference/feature_list.md
+index 9794b06db9081..9206ea7046455 100644
+--- a/test/compatibility_lifecycle/reference/feature_list.md
++++ b/test/compatibility_lifecycle/reference/feature_list.md
+@@ -29,6 +29,7 @@
+ | CSIServiceAccountTokenSecrets | :ballot_box_with_check:&nbsp;1.35+ | :closed_lock_with_key:&nbsp;1.36+ |  | 1.35 | 1.36– |  |  | [code](https://cs.k8s.io/?q=%5CbCSIServiceAccountTokenSecrets%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbCSIServiceAccountTokenSecrets%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | CSIVolumeHealth |  |  | 1.21– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbCSIVolumeHealth%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbCSIVolumeHealth%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | CertificateSigningRequestMLDSA | :ballot_box_with_check:&nbsp;1.38+ |  |  | 1.38– |  |  |  | [code](https://cs.k8s.io/?q=%5CbCertificateSigningRequestMLDSA%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbCertificateSigningRequestMLDSA%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
++| CgroupNamespacesSupport |  |  | 1.38– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbCgroupNamespacesSupport%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbCgroupNamespacesSupport%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | CgroupOptions |  |  | 1.38– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbCgroupOptions%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbCgroupOptions%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | ChangeContainerStatusOnKubeletRestart | :ballot_box_with_check:&nbsp;1.0+ |  |  |  | 1.0–1.34 | 1.35– |  | [code](https://cs.k8s.io/?q=%5CbChangeContainerStatusOnKubeletRestart%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbChangeContainerStatusOnKubeletRestart%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | ClearingNominatedNodeNameAfterBinding | :ballot_box_with_check:&nbsp;1.35+ |  | 1.34 | 1.35– |  |  |  | [code](https://cs.k8s.io/?q=%5CbClearingNominatedNodeNameAfterBinding%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbClearingNominatedNodeNameAfterBinding%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+diff --git a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+index 3cf3e566ad30f..3ff8fb2eaa7a3 100644
+--- a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
++++ b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+@@ -118,6 +118,12 @@
+     preRelease: Beta
+     version: "1.38"
+     minCompatibilityVersion: "1.38"
++- name: CgroupNamespacesSupport
++  versionedSpecs:
++  - default: false
++    lockToDefault: false
++    preRelease: Alpha
++    version: "1.38"
+ - name: CgroupOptions
+   versionedSpecs:
+   - default: false
+diff --git a/test/e2e/common/node/security_context.go b/test/e2e/common/node/security_context.go
+index 2e29b978bbdf3..fd95b19f5b73f 100644
+--- a/test/e2e/common/node/security_context.go
++++ b/test/e2e/common/node/security_context.go
+@@ -28,11 +28,13 @@ import (
+ 	v1 "k8s.io/api/core/v1"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/util/uuid"
++	"k8s.io/kubernetes/pkg/features"
+ 	"k8s.io/kubernetes/pkg/kubelet/events"
+ 	"k8s.io/kubernetes/pkg/kubelet/metrics"
+ 	"k8s.io/kubernetes/test/e2e/feature"
+ 	"k8s.io/kubernetes/test/e2e/framework"
+ 	e2emetrics "k8s.io/kubernetes/test/e2e/framework/metrics"
++	e2enode "k8s.io/kubernetes/test/e2e/framework/node"
+ 	e2epod "k8s.io/kubernetes/test/e2e/framework/pod"
+ 	e2epodoutput "k8s.io/kubernetes/test/e2e/framework/pod/output"
+ 	e2eskipper "k8s.io/kubernetes/test/e2e/framework/skipper"
+@@ -671,6 +673,70 @@ var _ = SIGDescribe("Security Context", func() {
+ 		})
+ 	})
+ 
++	ginkgo.Context("When creating a container with HostCgroupNamespace", framework.WithFeatureGate(features.CgroupNamespacesSupport), func() {
++		var nodeName string
++		ginkgo.BeforeEach(func(ctx context.Context) {
++			e2eskipper.SkipIfNodeOSDistroIs("windows")
++			nodes, err := e2enode.GetReadySchedulableNodes(ctx, f.ClientSet)
++			framework.ExpectNoError(err)
++			for _, node := range nodes.Items {
++				for _, h := range node.Status.RuntimeHandlers {
++					// Pods without runtimeClassName use the default handler ("").
++					if h.Name == "" && h.Features != nil && ptr.Deref(h.Features.CgroupNamespaces, false) {
++						nodeName = node.Name
++						return
++					}
++				}
++			}
++			e2eskipper.Skipf("no node has a runtime that supports cgroup namespaces")
++		})
++
++		// readSelfCgroup returns the cgroup path in /proc/self/cgroup, as seen from the container.
++		readSelfCgroup := func(ctx context.Context, privileged, hostCgroupNamespace bool) string {
++			podName := "cgroupns-" + string(uuid.NewUUID())
++			pod := &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{
++					Name: podName,
++				},
++				Spec: v1.PodSpec{
++					RestartPolicy: v1.RestartPolicyNever,
++					Containers: []v1.Container{
++						{
++							Name:                podName,
++							Image:               imageutils.GetE2EImage(imageutils.BusyBox),
++							Command:             []string{"cat", "/proc/self/cgroup"},
++							HostCgroupNamespace: &hostCgroupNamespace,
++							SecurityContext: &v1.SecurityContext{
++								Privileged: &privileged,
++							},
++						},
++					},
++				},
++			}
++			e2epod.SetNodeSelection(&pod.Spec, e2epod.NodeSelection{Name: nodeName})
++			podClient.Create(ctx, pod)
++			podClient.WaitForSuccess(ctx, podName, framework.PodStartTimeout)
++			logs, err := e2epod.GetPodLogs(ctx, f.ClientSet, f.Namespace.Name, podName, podName)
++			framework.ExpectNoError(err, "GetPodLogs for pod %q", podName)
++			framework.Logf("Got logs for pod %q: %q", podName, logs)
++			cgroupPath, ok := strings.CutPrefix(strings.TrimSpace(logs), "0::")
++			if !ok || strings.Contains(cgroupPath, "\n") {
++				e2eskipper.Skipf("cgroup v2 is required, got /proc/self/cgroup: %q", logs)
++			}
++			return cgroupPath
++		}
++
++		for _, privileged := range []bool{false, true} {
++			f.It(fmt.Sprintf("should unshare the cgroup namespace if set to false (privileged=%v) [LinuxOnly]", privileged), func(ctx context.Context) {
++				gomega.Expect(readSelfCgroup(ctx, privileged, false)).To(gomega.Equal("/"))
++			})
++
++			f.It(fmt.Sprintf("should use the host cgroup namespace if set to true (privileged=%v) [LinuxOnly]", privileged), func(ctx context.Context) {
++				gomega.Expect(readSelfCgroup(ctx, privileged, true)).NotTo(gomega.Equal("/"))
++			})
++		}
++	})
++
+ 	ginkgo.Context("when creating containers with AllowPrivilegeEscalation", func() {
+ 		makeAllowPrivilegeEscalationPod := func(podName string, allowPrivilegeEscalation *bool, uid int64) *v1.Pod {
+ 			return &v1.Pod{

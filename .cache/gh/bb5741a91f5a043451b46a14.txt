@@ -1,0 +1,255 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+index a3d9f722b6131..5966e4672b4f8 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+@@ -607,8 +607,11 @@ func (c *Cacher) Watch(ctx context.Context, key string, opts storage.ListOptions
+ 		return newErrWatcher(err), nil
+ 	}
+ 
+-	c.setInitialEventsEndBookmarkIfRequested(cacheInterval, opts, c.watchCache.resourceVersion)
+-	bookmarkAfterResourceVersion := c.getBookmarkAfterResourceVersionLocked(requestedWatchRV, requiredResourceVersion, opts)
++	var bookmarkAfterResourceVersion uint64
++	if isListWatchRequest(opts) {
++		c.setInitialEventsEndBookmark(cacheInterval, c.watchCache.resourceVersion)
++		bookmarkAfterResourceVersion = c.getBookmarkAfterResourceVersionLocked(requestedWatchRV, requiredResourceVersion, opts)
++	}
+ 
+ 	addedWatcher := false
+ 	func() {
+@@ -1312,10 +1315,6 @@ func (c *Cacher) LastSyncResourceVersion() (uint64, error) {
+ //
+ // Must be called under the watchCache lock.
+ func (c *Cacher) getBookmarkAfterResourceVersionLocked(parsedResourceVersion, requiredResourceVersion uint64, opts storage.ListOptions) uint64 {
+-	if !isListWatchRequest(opts) {
+-		return 0
+-	}
+-
+ 	switch {
+ 	case len(opts.ResourceVersion) == 0:
+ 		return requiredResourceVersion
+@@ -1360,24 +1359,22 @@ func (c *Cacher) Wait(ctx context.Context) error {
+ 	return c.ready.wait(ctx)
+ }
+ 
+-// setInitialEventsEndBookmarkIfRequested sets initialEventsEndBookmark field in watchCacheInterval for watchlist request
+-func (c *Cacher) setInitialEventsEndBookmarkIfRequested(cacheInterval *watchCacheInterval, opts storage.ListOptions, currentResourceVersion uint64) {
+-	if opts.SendInitialEvents != nil && *opts.SendInitialEvents && opts.Predicate.AllowWatchBookmarks {
+-		// We don't need to set the InitialEventsAnnotation for this bookmark event,
+-		// because this will be automatically set during event conversion in cacheWatcher.convertToWatchEvent method
+-		initialEventsEndBookmark := &watchCacheEvent{
+-			Type:            watch.Bookmark,
+-			Object:          c.newFunc(),
+-			ResourceVersion: currentResourceVersion,
+-		}
+-
+-		if err := c.versioner.UpdateObject(initialEventsEndBookmark.Object, initialEventsEndBookmark.ResourceVersion); err != nil {
+-			klog.Errorf("failure to set resourceVersion to %d on initialEventsEndBookmark event %+v for watchlist request and wait for bookmark trigger to send", initialEventsEndBookmark.ResourceVersion, initialEventsEndBookmark.Object)
+-			initialEventsEndBookmark = nil
+-		}
++// setInitialEventsEndBookmark sets initialEventsEndBookmark field in watchCacheInterval for watchlist request
++func (c *Cacher) setInitialEventsEndBookmark(cacheInterval *watchCacheInterval, currentResourceVersion uint64) {
++	// We don't need to set the InitialEventsAnnotation for this bookmark event,
++	// because this will be automatically set during event conversion in cacheWatcher.convertToWatchEvent method
++	initialEventsEndBookmark := &watchCacheEvent{
++		Type:            watch.Bookmark,
++		Object:          c.newFunc(),
++		ResourceVersion: currentResourceVersion,
++	}
+ 
+-		cacheInterval.initialEventsEndBookmark = initialEventsEndBookmark
++	if err := c.versioner.UpdateObject(initialEventsEndBookmark.Object, initialEventsEndBookmark.ResourceVersion); err != nil {
++		klog.Errorf("failure to set resourceVersion to %d on initialEventsEndBookmark event %+v for watchlist request and wait for bookmark trigger to send", initialEventsEndBookmark.ResourceVersion, initialEventsEndBookmark.Object)
++		initialEventsEndBookmark = nil
+ 	}
++
++	cacheInterval.initialEventsEndBookmark = initialEventsEndBookmark
+ }
+ 
+ func (c *Cacher) getKeys(ctx context.Context) ([]string, error) {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+index d156a0b20f323..aaae30bd85d6b 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+@@ -2884,26 +2884,12 @@ func TestGetWatchCacheResourceVersion(t *testing.T) {
+ 	}
+ }
+ 
+-// TestGetBookmarkAfterResourceVersionLockedFunc test the following cases:
+-//
+-// +-----------------+---------------------+-----------------------+
+-// | ResourceVersion | AllowWatchBookmarks | SendInitialEvents     |
+-// +=================+=====================+=======================+
+-// | Unset           | true/false          | nil/true/false        |
+-// | 0               | true/false          | nil/true/false        |
+-// | 95             | true/false          | nil/true/false         |
+-// +-----------------+---------------------+-----------------------+
+-// where:
+-// - false indicates the value of the param was set to "false" by a test case
+-// - true  indicates the value of the param was set to "true" by a test case
+-func TestGetBookmarkAfterResourceVersionLockedFunc(t *testing.T) {
+-	listOptions := func(allowBookmarks bool, sendInitialEvents *bool, rv string) storage.ListOptions {
++func TestGetBookmarkAfterResourceVersionLocked(t *testing.T) {
++	listOptions := func(rv string) storage.ListOptions {
+ 		p := storage.Everything
+-		p.AllowWatchBookmarks = allowBookmarks
+ 
+ 		opts := storage.ListOptions{}
+ 		opts.Predicate = p
+-		opts.SendInitialEvents = sendInitialEvents
+ 		opts.ResourceVersion = rv
+ 		return opts
+ 	}
+@@ -2916,147 +2902,27 @@ func TestGetBookmarkAfterResourceVersionLockedFunc(t *testing.T) {
+ 
+ 		expectedBookmarkResourceVersion int
+ 	}{
+-		// +-----------------+---------------------+-----------------------+
+-		// | ResourceVersion | AllowWatchBookmarks | SendInitialEvents     |
+-		// +=================+=====================+=======================+
+-		// | Unset           | true/false          | nil/true/false        |
+-		// +-----------------+---------------------+-----------------------+
+-		{
+-			name:                            "RV=unset, allowWatchBookmarks=true, sendInitialEvents=nil",
+-			opts:                            listOptions(true, nil, ""),
+-			requiredResourceVersion:         100,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 0,
+-		},
+ 		{
+-			name:                            "RV=unset, allowWatchBookmarks=true, sendInitialEvents=true",
+-			opts:                            listOptions(true, ptr.To(true), ""),
++			name:                            "RV=unset",
++			opts:                            listOptions(""),
+ 			requiredResourceVersion:         100,
+ 			watchCacheResourceVersion:       99,
+ 			expectedBookmarkResourceVersion: 100,
+ 		},
+ 		{
+-			name:                            "RV=unset, allowWatchBookmarks=true, sendInitialEvents=false",
+-			opts:                            listOptions(true, ptr.To(false), ""),
+-			requiredResourceVersion:         100,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 0,
+-		},
+-		{
+-			name:                            "RV=unset, allowWatchBookmarks=false, sendInitialEvents=nil",
+-			opts:                            listOptions(false, nil, ""),
+-			requiredResourceVersion:         100,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 0,
+-		},
+-		{
+-			name:                            "RV=unset, allowWatchBookmarks=false, sendInitialEvents=true",
+-			opts:                            listOptions(false, ptr.To(true), ""),
+-			requiredResourceVersion:         100,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 0,
+-		},
+-		{
+-			name:                            "RV=unset, allowWatchBookmarks=false, sendInitialEvents=false",
+-			opts:                            listOptions(false, ptr.To(false), ""),
+-			requiredResourceVersion:         100,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 0,
+-		},
+-		// +-----------------+---------------------+-----------------------+
+-		// | ResourceVersion | AllowWatchBookmarks | SendInitialEvents     |
+-		// +=================+=====================+=======================+
+-		// | 0               | true/false          | nil/true/false        |
+-		// +-----------------+---------------------+-----------------------+
+-		{
+-			name:                            "RV=0, allowWatchBookmarks=true, sendInitialEvents=nil",
+-			opts:                            listOptions(true, nil, "0"),
+-			requiredResourceVersion:         0,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 0,
+-		},
+-		{
+-			name:                            "RV=0, allowWatchBookmarks=true, sendInitialEvents=true",
+-			opts:                            listOptions(true, ptr.To(true), "0"),
++			name:                            "RV=0",
++			opts:                            listOptions("0"),
+ 			requiredResourceVersion:         0,
+ 			watchCacheResourceVersion:       99,
+ 			expectedBookmarkResourceVersion: 99,
+ 		},
+ 		{
+-			name:                            "RV=0, allowWatchBookmarks=true, sendInitialEvents=false",
+-			opts:                            listOptions(true, ptr.To(false), "0"),
+-			requiredResourceVersion:         0,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 0,
+-		},
+-		{
+-			name:                            "RV=0, allowWatchBookmarks=false, sendInitialEvents=nil",
+-			opts:                            listOptions(false, nil, "0"),
+-			requiredResourceVersion:         0,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 0,
+-		},
+-		{
+-			name:                            "RV=0, allowWatchBookmarks=false, sendInitialEvents=true",
+-			opts:                            listOptions(false, ptr.To(true), "0"),
+-			requiredResourceVersion:         0,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 0,
+-		},
+-		{
+-			name:                            "RV=0, allowWatchBookmarks=false, sendInitialEvents=false",
+-			opts:                            listOptions(false, ptr.To(false), "0"),
+-			requiredResourceVersion:         0,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 0,
+-		},
+-		// +-----------------+---------------------+-----------------------+
+-		// | ResourceVersion | AllowWatchBookmarks | SendInitialEvents     |
+-		// +=================+=====================+=======================+
+-		// | 95             | true/false          | nil/true/false         |
+-		// +-----------------+---------------------+-----------------------+
+-		{
+-			name:                            "RV=95, allowWatchBookmarks=true, sendInitialEvents=nil",
+-			opts:                            listOptions(true, nil, "95"),
+-			requiredResourceVersion:         0,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 0,
+-		},
+-		{
+-			name:                            "RV=95, allowWatchBookmarks=true, sendInitialEvents=true",
+-			opts:                            listOptions(true, ptr.To(true), "95"),
++			name:                            "RV=95",
++			opts:                            listOptions("95"),
+ 			requiredResourceVersion:         0,
+ 			watchCacheResourceVersion:       99,
+ 			expectedBookmarkResourceVersion: 95,
+ 		},
+-		{
+-			name:                            "RV=95, allowWatchBookmarks=true, sendInitialEvents=false",
+-			opts:                            listOptions(true, ptr.To(false), "95"),
+-			requiredResourceVersion:         0,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 0,
+-		},
+-		{
+-			name:                            "RV=95, allowWatchBookmarks=false, sendInitialEvents=nil",
+-			opts:                            listOptions(false, nil, "95"),
+-			requiredResourceVersion:         100,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 0,
+-		},
+-		{
+-			name:                            "RV=95, allowWatchBookmarks=false, sendInitialEvents=true",
+-			opts:                            listOptions(false, ptr.To(true), "95"),
+-			requiredResourceVersion:         0,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 0,
+-		},
+-		{
+-			name:                            "RV=95, allowWatchBookmarks=false, sendInitialEvents=false",
+-			opts:                            listOptions(false, ptr.To(false), "95"),
+-			requiredResourceVersion:         0,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 0,
+-		},
+ 	}
+ 	for _, scenario := range scenarios {
+ 		t.Run(scenario.name, func(t *testing.T) {

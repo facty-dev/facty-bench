@@ -19,6 +19,14 @@ N_CLEAN = 30
 N_EXEMPT = 20
 N_MUTANT_ORIGINALS = 20
 
+_PREFIX = {"jquery": "jq", "expressjs": "ex", "django": "dj",
+           "kubernetes": "k8s", "rust-lang": "rs"}
+
+
+def _prefix(repo: str) -> str:
+    org = repo.split("/")[0]
+    return _PREFIX.get(org, org[:2])
+
 
 def _write_case(root: Path, case_id: str, ev: corpus.Evidence, expected: dict) -> None:
     d = root / "cases" / case_id
@@ -46,13 +54,13 @@ def freeze(repo: str) -> dict:
     strata: dict[str, str] = {}
 
     for ev in clean[:N_CLEAN]:
-        cid = f"jq-{ev.number}-orig"
+        cid = f"{_prefix(repo)}-{ev.number}-orig"
         _write_case(out, cid, ev, {"number": ev.number, "verdict": "ready", "reasons": [], "family": "clean", "origin": ev.number})
         labels[cid] = {"verdict": "ready", "reasons": []}
         strata[cid] = "P-clean"
 
     for ev in exempt[:N_EXEMPT]:
-        cid = f"jq-{ev.number}-exempt"
+        cid = f"{_prefix(repo)}-{ev.number}-exempt"
         _write_case(out, cid, ev, {"number": ev.number, "verdict": "ready", "reasons": [], "family": "exempt", "origin": ev.number})
         labels[cid] = {"verdict": "ready", "reasons": []}
         strata[cid] = "P-exempt"
@@ -61,7 +69,7 @@ def freeze(repo: str) -> dict:
     for ev in clean[N_CLEAN : N_CLEAN + N_MUTANT_ORIGINALS]:
         for m in mutate.build(ev):
             tag = m.family.split("_")[0].lower()
-            cid = f"jq-{ev.number}-{tag}"
+            cid = f"{_prefix(repo)}-{ev.number}-{tag}"
             _write_case(out, cid, m.evidence, {"number": ev.number, "verdict": "blocked", "reasons": m.reasons, "family": m.family, "origin": ev.number})
             labels[cid] = {"verdict": "blocked", "reasons": m.reasons}
             strata[cid] = "P-violated"

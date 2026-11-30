@@ -1,0 +1,1649 @@
+diff --git a/hack/tools/instrumentation/documentation/documentation-list.yaml b/hack/tools/instrumentation/documentation/documentation-list.yaml
+index a0400ecc57cc8..f35153340a912 100644
+--- a/hack/tools/instrumentation/documentation/documentation-list.yaml
++++ b/hack/tools/instrumentation/documentation/documentation-list.yaml
+@@ -4081,8 +4081,8 @@
+     endpoint: /metrics
+ - name: memory_qos_node_memory_low_bytes
+   subsystem: kubelet
+-  help: Total cgroup v2 memory.low in bytes for Burstable pods. This memory is soft-reserved
+-    and may be reclaimed under extreme pressure.
++  help: Total requested memory in bytes protected by cgroup v2 memory.low. This memory
++    is soft-reserved and may be reclaimed under extreme pressure.
+   type: Gauge
+   stabilityLevel: ALPHA
+   componentEndpoints:
+@@ -4090,8 +4090,8 @@
+     endpoint: /metrics
+ - name: memory_qos_node_memory_min_bytes
+   subsystem: kubelet
+-  help: Total cgroup v2 memory.min in bytes for Guaranteed pods. This memory is hard-reserved
+-    and never reclaimed by the kernel.
++  help: Total requested memory in bytes protected by cgroup v2 memory.min. This memory
++    is hard-reserved and never reclaimed by the kernel.
+   type: Gauge
+   stabilityLevel: ALPHA
+   componentEndpoints:
+diff --git a/pkg/features/kube_features.go b/pkg/features/kube_features.go
+index eb40a8cfaad8c..6d59ef2917048 100644
+--- a/pkg/features/kube_features.go
++++ b/pkg/features/kube_features.go
+@@ -856,6 +856,12 @@ const (
+ 	// The recommendation is to enable it on a need basis for debugging purposes and disabling otherwise.
+ 	NodeLogQuery featuregate.Feature = "NodeLogQuery"
+ 
++	// owner: @QiWang19 @sohankunkerkar
++	// kep: https://kep.k8s.io/2570
++	//
++	// Enables Soft and Hard node memory reservation policies.
++	NodeMemoryReservationPolicy featuregate.Feature = "NodeMemoryReservationPolicy"
++
+ 	// owner: @sanposhiho, @wojtek-t
+ 	// kep: https://kep.k8s.io/5278
+ 	//
+@@ -1907,6 +1913,10 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 		{Version: version.MustParse("1.36"), Default: true, PreRelease: featuregate.GA, LockToDefault: true}, // remove in 1.39, locked to default in 1.36
+ 	},
+ 
++	NodeMemoryReservationPolicy: {
++		{Version: version.MustParse("1.38"), Default: false, PreRelease: featuregate.Alpha},
++	},
++
+ 	NominatedNodeNameForExpectation: {
+ 		{Version: version.MustParse("1.34"), Default: false, PreRelease: featuregate.Alpha},
+ 		{Version: version.MustParse("1.35"), Default: true, PreRelease: featuregate.Beta},
+@@ -2727,6 +2737,8 @@ var defaultKubernetesFeatureGateDependencies = map[featuregate.Feature][]feature
+ 
+ 	NodeLogQuery: {},
+ 
++	NodeMemoryReservationPolicy: {MemoryQoS},
++
+ 	NominatedNodeNameForExpectation: {},
+ 
+ 	OpportunisticBatching: {},
+diff --git a/pkg/generated/openapi/zz_generated.openapi.go b/pkg/generated/openapi/zz_generated.openapi.go
+index 54a6fdf16341b..ad447d651be9a 100644
+--- a/pkg/generated/openapi/zz_generated.openapi.go
++++ b/pkg/generated/openapi/zz_generated.openapi.go
+@@ -78806,7 +78806,7 @@ func schema_k8sio_kubelet_config_v1beta1_KubeletConfiguration(ref common.Referen
+ 					},
+ 					"memoryReservationPolicy": {
+ 						SchemaProps: spec.SchemaProps{
+-							Description: "MemoryReservationPolicy controls how the kubelet applies cgroup v2 memory protection. \"None\" (default): The kubelet does not set memory.min for containers and pods, ensuring no hard memory is locked by the kernel. \"TieredReservation\": The kubelet sets cgroup v2 memory.min for Guaranteed pods and memory.low for Burstable pods based on memory requests. Guaranteed memory is never reclaimed by the kernel; Burstable memory is preferentially retained but may be reclaimed under extreme pressure. See https://kep.k8s.io/2570 for more details. Default: None",
++							Description: "MemoryReservationPolicy controls how the kubelet applies cgroup v2 memory protection. \"None\" (default): The kubelet does not set memory.min for containers and pods, ensuring no hard memory is locked by the kernel. \"TieredReservation\": The kubelet sets cgroup v2 memory.min for Guaranteed pods and memory.low for Burstable pods based on memory requests. Guaranteed memory is never reclaimed by the kernel, and Burstable memory is preferentially retained but may be reclaimed under extreme pressure. \"Soft\": The kubelet sets memory.low for Guaranteed and Burstable pods and containers based on memory requests. Requested memory is preferentially retained but may be reclaimed under extreme pressure. \"Hard\": The kubelet sets memory.min for Guaranteed and Burstable pods and containers based on memory requests. Requested memory is never reclaimed by the kernel. Soft and Hard require the NodeMemoryReservationPolicy feature gate. When reservation is enabled, unused QoS-root protection can also reduce reclaim of BestEffort page cache because cgroup v2 memory protection is hierarchical. See https://kep.k8s.io/2570 for more details. Default: None Recreate affected pods when enabling protection or switching between TieredReservation, Soft, and Hard. When switching from Soft to TieredReservation, existing Guaranteed pods retain memory.low until recreated. They share the kubepods root's soft protection with the Burstable QoS cgroup, which can reduce effective protection for Burstable pods. Disabling protection clears QoS cgroup protection at kubelet startup, but existing pod and container values may remain.\n\nBefore downgrading to a kubelet version that does not support Soft or Hard, set memoryReservationPolicy to TieredReservation or None and remove NodeMemoryReservationPolicy from the kubelet configuration and --feature-gates flags, even if set to false. For Hard, restart the current kubelet and verify that the Burstable QoS cgroup's memory.min is zero before downgrading.",
+ 							Type:        []string{"string"},
+ 							Format:      "",
+ 						},
+diff --git a/pkg/kubelet/apis/config/helpers.go b/pkg/kubelet/apis/config/helpers.go
+index 3b496bf231051..b8cb234b5b273 100644
+--- a/pkg/kubelet/apis/config/helpers.go
++++ b/pkg/kubelet/apis/config/helpers.go
+@@ -16,6 +16,11 @@ limitations under the License.
+ 
+ package config
+ 
++// EnforcesMemoryProtection reports whether the policy enables cgroup v2 memory protection.
++func (p MemoryReservationPolicy) EnforcesMemoryProtection() bool {
++	return p != NoneMemoryReservationPolicy
++}
++
+ // KubeletConfigurationPathRefs returns pointers to all of the KubeletConfiguration fields that contain filepaths.
+ // You might use this, for example, to resolve all relative paths against some common root before
+ // passing the configuration to the application. This method must be kept up to date as new fields are added.
+diff --git a/pkg/kubelet/apis/config/helpers_test.go b/pkg/kubelet/apis/config/helpers_test.go
+index 815a6c4b9bf33..06e82668b3c8b 100644
+--- a/pkg/kubelet/apis/config/helpers_test.go
++++ b/pkg/kubelet/apis/config/helpers_test.go
+@@ -25,6 +25,27 @@ import (
+ 	"k8s.io/apimachinery/pkg/util/validation/field"
+ )
+ 
++func TestMemoryReservationPolicyEnforcesMemoryProtection(t *testing.T) {
++	tests := []struct {
++		name   string
++		policy MemoryReservationPolicy
++		want   bool
++	}{
++		{name: "none", policy: NoneMemoryReservationPolicy, want: false},
++		{name: "tiered reservation", policy: TieredReservationMemoryReservationPolicy, want: true},
++		{name: "soft", policy: SoftMemoryReservationPolicy, want: true},
++		{name: "hard", policy: HardMemoryReservationPolicy, want: true},
++	}
++
++	for _, test := range tests {
++		t.Run(test.name, func(t *testing.T) {
++			if got := test.policy.EnforcesMemoryProtection(); got != test.want {
++				t.Errorf("EnforcesMemoryProtection() = %t, want %t", got, test.want)
++			}
++		})
++	}
++}
++
+ func TestKubeletConfigurationPathFields(t *testing.T) {
+ 	// ensure the intersection of kubeletConfigurationPathFieldPaths and KubeletConfigurationNonPathFields is empty
+ 	if i := kubeletConfigurationPathFieldPaths.Intersection(kubeletConfigurationNonPathFieldPaths); len(i) > 0 {
+diff --git a/pkg/kubelet/apis/config/types.go b/pkg/kubelet/apis/config/types.go
+index 5489891d06e4e..c3330da15acfd 100644
+--- a/pkg/kubelet/apis/config/types.go
++++ b/pkg/kubelet/apis/config/types.go
+@@ -565,9 +565,29 @@ type KubeletConfiguration struct {
+ 	// "None" (default): The kubelet does not set memory.min for containers and pods,
+ 	// ensuring no hard memory is locked by the kernel.
+ 	// "TieredReservation": The kubelet sets cgroup v2 memory.min for Guaranteed pods and memory.low for Burstable pods based on memory requests.
+-	// Guaranteed memory is never reclaimed by the kernel; Burstable memory is preferentially retained but may be reclaimed under extreme pressure.
++	// Guaranteed memory is never reclaimed by the kernel, and Burstable memory is
++	// preferentially retained but may be reclaimed under extreme pressure.
++	// "Soft": The kubelet sets memory.low for Guaranteed and Burstable pods and containers based on memory requests. Requested memory is preferentially retained but may be reclaimed under extreme pressure.
++	// "Hard": The kubelet sets memory.min for Guaranteed and Burstable pods and containers based on memory requests. Requested memory is never reclaimed by the kernel.
++	// Soft and Hard require the NodeMemoryReservationPolicy feature gate.
++	// When reservation is enabled, unused QoS-root protection can also reduce reclaim of
++	// BestEffort page cache because cgroup v2 memory protection is hierarchical.
+ 	// See https://kep.k8s.io/2570 for more details.
+ 	// Default: None
++	// Recreate affected pods when enabling protection or switching between
++	// TieredReservation, Soft, and Hard.
++	// When switching from Soft to TieredReservation, existing Guaranteed pods retain
++	// memory.low until recreated. They share the kubepods root's soft protection
++	// with the Burstable QoS cgroup, which can reduce effective protection for Burstable pods.
++	// Disabling protection clears QoS cgroup protection at kubelet startup,
++	// but existing pod and container values may remain.
++	//
++	// Before downgrading to a kubelet version that does not support Soft or Hard,
++	// set memoryReservationPolicy to TieredReservation or None and remove
++	// NodeMemoryReservationPolicy from the kubelet configuration and --feature-gates
++	// flags, even if set to false.
++	// For Hard, restart the current kubelet and verify that the Burstable QoS
++	// cgroup's memory.min is zero before downgrading.
+ 	// +featureGate=MemoryQoS
+ 	// +optional
+ 	MemoryReservationPolicy MemoryReservationPolicy
+@@ -942,6 +962,10 @@ const (
+ 	// TieredReservationMemoryReservationPolicy enables tiered memory protection:
+ 	// memory.min for Guaranteed pods, memory.low for Burstable pods.
+ 	TieredReservationMemoryReservationPolicy MemoryReservationPolicy = "TieredReservation"
++	// SoftMemoryReservationPolicy protects memory requests of Guaranteed and Burstable pods with memory.low.
++	SoftMemoryReservationPolicy MemoryReservationPolicy = "Soft"
++	// HardMemoryReservationPolicy protects memory requests of Guaranteed and Burstable pods with memory.min.
++	HardMemoryReservationPolicy MemoryReservationPolicy = "Hard"
+ )
+ 
+ // ImagePullIntent is a record of the kubelet attempting to pull an image.
+diff --git a/pkg/kubelet/apis/config/validation/validation.go b/pkg/kubelet/apis/config/validation/validation.go
+index 76d21be7ccf3c..a70cf563ba13d 100644
+--- a/pkg/kubelet/apis/config/validation/validation.go
++++ b/pkg/kubelet/apis/config/validation/validation.go
+@@ -398,8 +398,16 @@ func ValidateKubeletConfiguration(kc *kubeletconfig.KubeletConfiguration, featur
+ 	}
+ 	switch kc.MemoryReservationPolicy {
+ 	case kubeletconfig.NoneMemoryReservationPolicy, kubeletconfig.TieredReservationMemoryReservationPolicy:
++	case kubeletconfig.SoftMemoryReservationPolicy, kubeletconfig.HardMemoryReservationPolicy:
++		if !localFeatureGate.Enabled(features.NodeMemoryReservationPolicy) {
++			allErrors = append(allErrors, fmt.Errorf("invalid configuration: memoryReservationPolicy %q requires NodeMemoryReservationPolicy feature gate to be enabled", kc.MemoryReservationPolicy))
++		}
+ 	default:
+-		allErrors = append(allErrors, fmt.Errorf("invalid configuration: option %q specified for memoryReservationPolicy. Valid options are %q or %q", kc.MemoryReservationPolicy, kubeletconfig.NoneMemoryReservationPolicy, kubeletconfig.TieredReservationMemoryReservationPolicy))
++		if localFeatureGate.Enabled(features.NodeMemoryReservationPolicy) {
++			allErrors = append(allErrors, fmt.Errorf("invalid configuration: %q specified for memoryReservationPolicy. Valid options are %q, %q, %q or %q", kc.MemoryReservationPolicy, kubeletconfig.NoneMemoryReservationPolicy, kubeletconfig.TieredReservationMemoryReservationPolicy, kubeletconfig.SoftMemoryReservationPolicy, kubeletconfig.HardMemoryReservationPolicy))
++		} else {
++			allErrors = append(allErrors, fmt.Errorf("invalid configuration: %q specified for memoryReservationPolicy. Valid options are %q or %q", kc.MemoryReservationPolicy, kubeletconfig.NoneMemoryReservationPolicy, kubeletconfig.TieredReservationMemoryReservationPolicy))
++		}
+ 	}
+ 
+ 	if kc.ContainerRuntimeEndpoint == "" {
+diff --git a/pkg/kubelet/apis/config/validation/validation_test.go b/pkg/kubelet/apis/config/validation/validation_test.go
+index 7541bba755211..312282a2f9678 100644
+--- a/pkg/kubelet/apis/config/validation/validation_test.go
++++ b/pkg/kubelet/apis/config/validation/validation_test.go
+@@ -579,13 +579,42 @@ func TestValidateKubeletConfiguration(t *testing.T) {
+ 				return conf
+ 			},
+ 			errMsg: "invalid configuration: memoryReservationPolicy \"TieredReservation\" requires MemoryQoS feature gate to be enabled",
++		}, {
++			name: "Soft requires NodeMemoryReservationPolicy",
++			configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
++				conf.MemoryReservationPolicy = "Soft"
++				return conf
++			},
++			errMsg: "invalid configuration: memoryReservationPolicy \"Soft\" requires NodeMemoryReservationPolicy feature gate to be enabled",
++		}, {
++			name: "valid Soft reservation",
++			configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
++				conf.FeatureGates = map[string]bool{"NodeMemoryReservationPolicy": true}
++				conf.MemoryReservationPolicy = "Soft"
++				return conf
++			},
++		}, {
++			name: "valid Hard reservation",
++			configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
++				conf.FeatureGates = map[string]bool{"NodeMemoryReservationPolicy": true}
++				conf.MemoryReservationPolicy = "Hard"
++				return conf
++			},
+ 		}, {
+ 			name: "invalid MemoryReservationPolicy",
+ 			configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
+ 				conf.MemoryReservationPolicy = "invalid"
+ 				return conf
+ 			},
+-			errMsg: "invalid configuration: option \"invalid\" specified for memoryReservationPolicy. Valid options are \"None\" or \"TieredReservation\"",
++			errMsg: "invalid configuration: \"invalid\" specified for memoryReservationPolicy. Valid options are \"None\" or \"TieredReservation\"",
++		}, {
++			name: "invalid MemoryReservationPolicy with NodeMemoryReservationPolicy enabled",
++			configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
++				conf.FeatureGates = map[string]bool{"NodeMemoryReservationPolicy": true}
++				conf.MemoryReservationPolicy = "invalid"
++				return conf
++			},
++			errMsg: "invalid configuration: \"invalid\" specified for memoryReservationPolicy. Valid options are \"None\", \"TieredReservation\", \"Soft\" or \"Hard\"",
+ 		}, {
+ 			name: "invalid Taint.TimeAdded",
+ 			configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
+diff --git a/pkg/kubelet/cm/helpers_linux.go b/pkg/kubelet/cm/helpers_linux.go
+index 17915010fcfd3..d3d738712ab3d 100644
+--- a/pkg/kubelet/cm/helpers_linux.go
++++ b/pkg/kubelet/cm/helpers_linux.go
+@@ -312,17 +312,24 @@ func ResourceConfigForPod(allocatedPod *v1.Pod, enforceCPULimits bool, cpuPeriod
+ 	}
+ 	result.HugePageLimit = hugePageLimits
+ 
+-	if enforceMemoryQoS && memoryReservationPolicy == kubeletconfig.TieredReservationMemoryReservationPolicy {
++	if enforceMemoryQoS && memoryReservationPolicy.EnforcesMemoryProtection() {
+ 		memoryRequest := int64(0)
+ 		if request, found := reqs[v1.ResourceMemory]; found {
+ 			memoryRequest = request.Value()
+ 		}
+-		if memoryRequest > 0 {
+-			// Guaranteed pods get memory.min (hard protection, kernel never reclaims).
+-			// Burstable pods get memory.low (soft protection, kernel prefers not to reclaim).
++		// RuntimeClass overhead or DRA allocations can make requests positive even for BestEffort pods.
++		// Preserve the existing TieredReservation behavior for compatibility.
++		if memoryRequest > 0 && (qosClass != v1.PodQOSBestEffort ||
++			memoryReservationPolicy == kubeletconfig.TieredReservationMemoryReservationPolicy) {
++			// TieredReservation uses memory.min for Guaranteed pods and memory.low for Burstable pods.
+ 			cgroupKey := Cgroup2MemoryLow
+-			if qosClass == v1.PodQOSGuaranteed {
++			switch memoryReservationPolicy {
++			case kubeletconfig.HardMemoryReservationPolicy:
+ 				cgroupKey = Cgroup2MemoryMin
++			case kubeletconfig.TieredReservationMemoryReservationPolicy:
++				if qosClass == v1.PodQOSGuaranteed {
++					cgroupKey = Cgroup2MemoryMin
++				}
+ 			}
+ 			result.Unified = map[string]string{
+ 				cgroupKey: strconv.FormatInt(memoryRequest, 10),
+diff --git a/pkg/kubelet/cm/helpers_linux_test.go b/pkg/kubelet/cm/helpers_linux_test.go
+index 322acc6caea43..6fe4a3d93e2a7 100644
+--- a/pkg/kubelet/cm/helpers_linux_test.go
++++ b/pkg/kubelet/cm/helpers_linux_test.go
+@@ -1167,8 +1167,10 @@ func TestResourceConfigForPodWithEnforceMemoryQoS(t *testing.T) {
+ 		expected         *ResourceConfig
+ 		enforceCPULimits bool
+ 		quotaPeriod      uint64 // in microseconds
++		policy           kubeletconfig.MemoryReservationPolicy
+ 	}{
+ 		"besteffort": {
++			policy: kubeletconfig.TieredReservationMemoryReservationPolicy,
+ 			pod: &v1.Pod{
+ 				Spec: v1.PodSpec{
+ 					Containers: []v1.Container{
+@@ -1183,6 +1185,7 @@ func TestResourceConfigForPodWithEnforceMemoryQoS(t *testing.T) {
+ 			expected:         &ResourceConfig{CPUShares: &minShares},
+ 		},
+ 		"burstable-no-limits": {
++			policy: kubeletconfig.TieredReservationMemoryReservationPolicy,
+ 			pod: &v1.Pod{
+ 				Spec: v1.PodSpec{
+ 					Containers: []v1.Container{
+@@ -1197,6 +1200,7 @@ func TestResourceConfigForPodWithEnforceMemoryQoS(t *testing.T) {
+ 			expected:         &ResourceConfig{CPUShares: &burstableShares, Unified: map[string]string{"memory.low": "104857600"}},
+ 		},
+ 		"burstable-with-limits": {
++			policy: kubeletconfig.TieredReservationMemoryReservationPolicy,
+ 			pod: &v1.Pod{
+ 				Spec: v1.PodSpec{
+ 					Containers: []v1.Container{
+@@ -1211,6 +1215,7 @@ func TestResourceConfigForPodWithEnforceMemoryQoS(t *testing.T) {
+ 			expected:         &ResourceConfig{CPUShares: &burstableShares, CPUQuota: &burstableQuota, CPUPeriod: &defaultQuotaPeriod, Memory: &burstableMemory, Unified: map[string]string{"memory.low": "104857600"}},
+ 		},
+ 		"burstable-with-limits-no-cpu-enforcement": {
++			policy: kubeletconfig.TieredReservationMemoryReservationPolicy,
+ 			pod: &v1.Pod{
+ 				Spec: v1.PodSpec{
+ 					Containers: []v1.Container{
+@@ -1225,6 +1230,7 @@ func TestResourceConfigForPodWithEnforceMemoryQoS(t *testing.T) {
+ 			expected:         &ResourceConfig{CPUShares: &burstableShares, CPUQuota: &cpuNoLimit, CPUPeriod: &defaultQuotaPeriod, Memory: &burstableMemory, Unified: map[string]string{"memory.low": "104857600"}},
+ 		},
+ 		"burstable-partial-limits": {
++			policy: kubeletconfig.TieredReservationMemoryReservationPolicy,
+ 			pod: &v1.Pod{
+ 				Spec: v1.PodSpec{
+ 					Containers: []v1.Container{
+@@ -1242,6 +1248,7 @@ func TestResourceConfigForPodWithEnforceMemoryQoS(t *testing.T) {
+ 			expected:         &ResourceConfig{CPUShares: &burstablePartialShares, Unified: map[string]string{"memory.low": "209715200"}},
+ 		},
+ 		"burstable-with-limits-with-tuned-quota": {
++			policy: kubeletconfig.TieredReservationMemoryReservationPolicy,
+ 			pod: &v1.Pod{
+ 				Spec: v1.PodSpec{
+ 					Containers: []v1.Container{
+@@ -1256,6 +1263,7 @@ func TestResourceConfigForPodWithEnforceMemoryQoS(t *testing.T) {
+ 			expected:         &ResourceConfig{CPUShares: &burstableShares, CPUQuota: &burstableQuota, CPUPeriod: &tunedQuotaPeriod, Memory: &burstableMemory, Unified: map[string]string{"memory.low": "104857600"}},
+ 		},
+ 		"burstable-with-limits-no-cpu-enforcement-with-tuned-quota": {
++			policy: kubeletconfig.TieredReservationMemoryReservationPolicy,
+ 			pod: &v1.Pod{
+ 				Spec: v1.PodSpec{
+ 					Containers: []v1.Container{
+@@ -1270,6 +1278,7 @@ func TestResourceConfigForPodWithEnforceMemoryQoS(t *testing.T) {
+ 			expected:         &ResourceConfig{CPUShares: &burstableShares, CPUQuota: &cpuNoLimit, CPUPeriod: &tunedQuotaPeriod, Memory: &burstableMemory, Unified: map[string]string{"memory.low": "104857600"}},
+ 		},
+ 		"burstable-partial-limits-with-tuned-quota": {
++			policy: kubeletconfig.TieredReservationMemoryReservationPolicy,
+ 			pod: &v1.Pod{
+ 				Spec: v1.PodSpec{
+ 					Containers: []v1.Container{
+@@ -1287,6 +1296,7 @@ func TestResourceConfigForPodWithEnforceMemoryQoS(t *testing.T) {
+ 			expected:         &ResourceConfig{CPUShares: &burstablePartialShares, Unified: map[string]string{"memory.low": "209715200"}},
+ 		},
+ 		"guaranteed": {
++			policy: kubeletconfig.TieredReservationMemoryReservationPolicy,
+ 			pod: &v1.Pod{
+ 				Spec: v1.PodSpec{
+ 					Containers: []v1.Container{
+@@ -1301,6 +1311,7 @@ func TestResourceConfigForPodWithEnforceMemoryQoS(t *testing.T) {
+ 			expected:         &ResourceConfig{CPUShares: &guaranteedShares, CPUQuota: &guaranteedQuota, CPUPeriod: &defaultQuotaPeriod, Memory: &guaranteedMemory, Unified: map[string]string{"memory.min": "104857600"}},
+ 		},
+ 		"guaranteed-no-cpu-enforcement": {
++			policy: kubeletconfig.TieredReservationMemoryReservationPolicy,
+ 			pod: &v1.Pod{
+ 				Spec: v1.PodSpec{
+ 					Containers: []v1.Container{
+@@ -1315,6 +1326,7 @@ func TestResourceConfigForPodWithEnforceMemoryQoS(t *testing.T) {
+ 			expected:         &ResourceConfig{CPUShares: &guaranteedShares, CPUQuota: &cpuNoLimit, CPUPeriod: &defaultQuotaPeriod, Memory: &guaranteedMemory, Unified: map[string]string{"memory.min": "104857600"}},
+ 		},
+ 		"guaranteed-with-tuned-quota": {
++			policy: kubeletconfig.TieredReservationMemoryReservationPolicy,
+ 			pod: &v1.Pod{
+ 				Spec: v1.PodSpec{
+ 					Containers: []v1.Container{
+@@ -1329,6 +1341,7 @@ func TestResourceConfigForPodWithEnforceMemoryQoS(t *testing.T) {
+ 			expected:         &ResourceConfig{CPUShares: &guaranteedShares, CPUQuota: &guaranteedTunedQuota, CPUPeriod: &tunedQuotaPeriod, Memory: &guaranteedMemory, Unified: map[string]string{"memory.min": "104857600"}},
+ 		},
+ 		"guaranteed-no-cpu-enforcement-with-tuned-quota": {
++			policy: kubeletconfig.TieredReservationMemoryReservationPolicy,
+ 			pod: &v1.Pod{
+ 				Spec: v1.PodSpec{
+ 					Containers: []v1.Container{
+@@ -1342,14 +1355,66 @@ func TestResourceConfigForPodWithEnforceMemoryQoS(t *testing.T) {
+ 			quotaPeriod:      tunedQuotaPeriod,
+ 			expected:         &ResourceConfig{CPUShares: &guaranteedShares, CPUQuota: &cpuNoLimit, CPUPeriod: &tunedQuotaPeriod, Memory: &guaranteedMemory, Unified: map[string]string{"memory.min": "104857600"}},
+ 		},
++		"soft-besteffort": {
++			pod:      &v1.Pod{Spec: v1.PodSpec{Containers: []v1.Container{{}}}},
++			expected: &ResourceConfig{},
++			policy:   kubeletconfig.SoftMemoryReservationPolicy,
++		},
++		"hard-besteffort": {
++			pod:      &v1.Pod{Spec: v1.PodSpec{Containers: []v1.Container{{}}}},
++			expected: &ResourceConfig{},
++			policy:   kubeletconfig.HardMemoryReservationPolicy,
++		},
++		"soft-besteffort-with-overhead": {
++			pod: &v1.Pod{Spec: v1.PodSpec{
++				Containers: []v1.Container{{}},
++				Overhead:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("32Mi")},
++			}},
++			expected: &ResourceConfig{},
++			policy:   kubeletconfig.SoftMemoryReservationPolicy,
++		},
++		"hard-besteffort-with-overhead": {
++			pod: &v1.Pod{Spec: v1.PodSpec{
++				Containers: []v1.Container{{}},
++				Overhead:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("32Mi")},
++			}},
++			expected: &ResourceConfig{},
++			policy:   kubeletconfig.HardMemoryReservationPolicy,
++		},
++		"tiered-besteffort-with-overhead": {
++			pod: &v1.Pod{Spec: v1.PodSpec{
++				Containers: []v1.Container{{}},
++				Overhead:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("32Mi")},
++			}},
++			expected: &ResourceConfig{Unified: map[string]string{Cgroup2MemoryLow: "33554432"}},
++			policy:   kubeletconfig.TieredReservationMemoryReservationPolicy,
++		},
++		"soft-burstable": {
++			pod:      &v1.Pod{Spec: v1.PodSpec{Containers: []v1.Container{{Resources: getResourceRequirements(getResourceList("100m", "100Mi"), getResourceList("200m", "200Mi"))}}}},
++			expected: &ResourceConfig{Unified: map[string]string{Cgroup2MemoryLow: "104857600"}},
++			policy:   kubeletconfig.SoftMemoryReservationPolicy,
++		},
++		"hard-burstable": {
++			pod:      &v1.Pod{Spec: v1.PodSpec{Containers: []v1.Container{{Resources: getResourceRequirements(getResourceList("100m", "100Mi"), getResourceList("200m", "200Mi"))}}}},
++			expected: &ResourceConfig{Unified: map[string]string{Cgroup2MemoryMin: "104857600"}},
++			policy:   kubeletconfig.HardMemoryReservationPolicy,
++		},
++		"soft-guaranteed": {
++			pod:      &v1.Pod{Spec: v1.PodSpec{Containers: []v1.Container{{Resources: getResourceRequirements(getResourceList("100m", "100Mi"), getResourceList("100m", "100Mi"))}}}},
++			expected: &ResourceConfig{Unified: map[string]string{Cgroup2MemoryLow: "104857600"}},
++			policy:   kubeletconfig.SoftMemoryReservationPolicy,
++		},
++		"hard-guaranteed": {
++			pod:      &v1.Pod{Spec: v1.PodSpec{Containers: []v1.Container{{Resources: getResourceRequirements(getResourceList("100m", "100Mi"), getResourceList("100m", "100Mi"))}}}},
++			expected: &ResourceConfig{Unified: map[string]string{Cgroup2MemoryMin: "104857600"}},
++			policy:   kubeletconfig.HardMemoryReservationPolicy,
++		},
+ 	}
+ 
+ 	for testName, testCase := range testCases {
+-
+-		actual := ResourceConfigForPod(testCase.pod, testCase.enforceCPULimits, testCase.quotaPeriod, true, kubeletconfig.TieredReservationMemoryReservationPolicy)
+-
++		actual := ResourceConfigForPod(testCase.pod, testCase.enforceCPULimits, testCase.quotaPeriod, true, testCase.policy)
+ 		if !reflect.DeepEqual(actual.Unified, testCase.expected.Unified) {
+-			t.Errorf("unexpected result, test: %v, unified not as expected", testName)
++			t.Errorf("unexpected result, test: %v, expected unified %v, got %v", testName, testCase.expected.Unified, actual.Unified)
+ 		}
+ 	}
+ }
+diff --git a/pkg/kubelet/cm/qos_container_manager_linux.go b/pkg/kubelet/cm/qos_container_manager_linux.go
+index cd279c3abc936..bc91e32603917 100644
+--- a/pkg/kubelet/cm/qos_container_manager_linux.go
++++ b/pkg/kubelet/cm/qos_container_manager_linux.go
+@@ -101,6 +101,25 @@ func (m *qosContainerManagerImpl) GetQOSContainersInfo() QOSContainersInfo {
+ 
+ func (m *qosContainerManagerImpl) Start(ctx context.Context, getNodeAllocatable func() v1.ResourceList, activePods ActivePodsFunc) error {
+ 	logger := klog.FromContext(ctx)
++	if err := m.initQOSCgroups(logger); err != nil {
++		return err
++	}
++	m.getNodeAllocatable = getNodeAllocatable
++	m.activePods = activePods
++
++	// update qos cgroup tiers on startup and in periodic intervals
++	// to ensure desired state is in sync with actual state.
++	go wait.Until(func() {
++		err := m.UpdateCgroups(logger)
++		if err != nil {
++			logger.Info("Failed to reserve QoS requests", "err", err)
++		}
++	}, periodicQOSCgroupUpdateInterval, wait.NeverStop)
++
++	return nil
++}
++
++func (m *qosContainerManagerImpl) initQOSCgroups(logger klog.Logger) error {
+ 	cm := m.cgroupManager
+ 	rootContainer := m.cgroupRoot
+ 
+@@ -124,17 +143,18 @@ func (m *qosContainerManagerImpl) Start(ctx context.Context, getNodeAllocatable
+ 			resourceParameters.CPUShares = &minShares
+ 		}
+ 
+-		// Reset stale memory protection on startup when MemoryQoS is off or
+-		// policy is None. The periodic loop only runs for TieredReservation
+-		// (where values change with pod churn); all other transitions are
+-		// config changes that require a kubelet restart, so startup is
+-		// sufficient.
++		// Reset stale protection when MemoryQoS is disabled or the policy is None.
++		// With MemoryQoS enabled, TieredReservation remains valid even when
++		// NodeMemoryReservationPolicy is disabled.
++		// Clear any stale Burstable memory.min here because periodic memory updates
++		// reconcile memory.min/memory.low on the kubepods parent cgroup and
++		// memory.low on the Burstable QoS cgroup.
+ 		if libcontainercgroups.IsCgroup2UnifiedMode() {
+ 			if !utilfeature.DefaultFeatureGate.Enabled(kubefeatures.MemoryQoS) ||
+-				m.memoryReservationPolicy != kubeletconfig.TieredReservationMemoryReservationPolicy {
+-				if qosClass == v1.PodQOSBurstable {
+-					resourceParameters.Unified = map[string]string{Cgroup2MemoryLow: "0"}
+-				}
++				!m.memoryReservationPolicy.EnforcesMemoryProtection() {
++				resourceParameters.Unified = map[string]string{Cgroup2MemoryMin: "0", Cgroup2MemoryLow: "0"}
++			} else if m.memoryReservationPolicy == kubeletconfig.TieredReservationMemoryReservationPolicy && qosClass == v1.PodQOSBurstable {
++				resourceParameters.Unified = map[string]string{Cgroup2MemoryMin: "0"}
+ 			}
+ 		}
+ 
+@@ -164,7 +184,7 @@ func (m *qosContainerManagerImpl) Start(ctx context.Context, getNodeAllocatable
+ 	// does not cover.
+ 	if libcontainercgroups.IsCgroup2UnifiedMode() {
+ 		if !utilfeature.DefaultFeatureGate.Enabled(kubefeatures.MemoryQoS) ||
+-			m.memoryReservationPolicy != kubeletconfig.TieredReservationMemoryReservationPolicy {
++			!m.memoryReservationPolicy.EnforcesMemoryProtection() {
+ 			rootConfig := &CgroupConfig{
+ 				Name: rootContainer,
+ 				ResourceParameters: &ResourceConfig{
+@@ -186,18 +206,6 @@ func (m *qosContainerManagerImpl) Start(ctx context.Context, getNodeAllocatable
+ 		Burstable:  qosClasses[v1.PodQOSBurstable],
+ 		BestEffort: qosClasses[v1.PodQOSBestEffort],
+ 	}
+-	m.getNodeAllocatable = getNodeAllocatable
+-	m.activePods = activePods
+-
+-	// update qos cgroup tiers on startup and in periodic intervals
+-	// to ensure desired state is in sync with actual state.
+-	go wait.Until(func() {
+-		err := m.UpdateCgroups(logger)
+-		if err != nil {
+-			logger.Info("Failed to reserve QoS requests", "err", err)
+-		}
+-	}, periodicQOSCgroupUpdateInterval, wait.NeverStop)
+-
+ 	return nil
+ }
+ 
+@@ -400,7 +408,7 @@ func (m *qosContainerManagerImpl) retrySetMemoryReserve(logger klog.Logger, conf
+ }
+ 
+ // setMemoryQoS sets cgroup v2 memory protection for QoS-class cgroups.
+-// Guaranteed pods get memory.min (hard protection), Burstable pods get memory.low (soft protection).
++// The policy determines which request totals protect each QoS class.
+ func (m *qosContainerManagerImpl) setMemoryQoS(logger klog.Logger, configs map[v1.PodQOSClass]*CgroupConfig) {
+ 	setUnified := func(qos v1.PodQOSClass, key string, value int64) {
+ 		if configs[qos].ResourceParameters.Unified == nil {
+@@ -410,32 +418,43 @@ func (m *qosContainerManagerImpl) setMemoryQoS(logger klog.Logger, configs map[v
+ 		logger.V(4).Info("MemoryQoS config for qos", "qos", qos, "key", key, "value", value)
+ 	}
+ 
+-	// In production the only caller already gates on
+-	// memoryReservationPolicy == TieredReservation, so this branch is
+-	// unreachable. Keep this for unit-test coverage.
+-	if m.memoryReservationPolicy != kubeletconfig.TieredReservationMemoryReservationPolicy {
+-		setUnified(v1.PodQOSGuaranteed, Cgroup2MemoryMin, 0)
+-		setUnified(v1.PodQOSGuaranteed, Cgroup2MemoryLow, 0)
+-		setUnified(v1.PodQOSBurstable, Cgroup2MemoryLow, 0)
+-		kubeletmetrics.MemoryQoSNodeMemoryMinBytes.Set(0)
+-		kubeletmetrics.MemoryQoSNodeMemoryLowBytes.Set(0)
+-		return
+-	}
+-
+ 	qosMemoryRequests := m.getQoSMemoryRequests()
+ 
+ 	burstableRequests := qosMemoryRequests[v1.PodQOSBurstable]
+ 	guaranteedRequests := qosMemoryRequests[v1.PodQOSGuaranteed]
++	allRequests := guaranteedRequests + burstableRequests
++	var minRequests, lowRequests int64
++	switch m.memoryReservationPolicy {
++	case kubeletconfig.HardMemoryReservationPolicy:
++		minRequests = allRequests
++	case kubeletconfig.SoftMemoryReservationPolicy:
++		lowRequests = allRequests
++	case kubeletconfig.TieredReservationMemoryReservationPolicy:
++		minRequests = guaranteedRequests
++		lowRequests = burstableRequests
++	}
+ 
+-	kubeletmetrics.MemoryQoSNodeMemoryMinBytes.Set(float64(guaranteedRequests))
+-	kubeletmetrics.MemoryQoSNodeMemoryLowBytes.Set(float64(burstableRequests))
++	kubeletmetrics.MemoryQoSNodeMemoryMinBytes.Set(float64(minRequests))
++	kubeletmetrics.MemoryQoSNodeMemoryLowBytes.Set(float64(lowRequests))
+ 
+ 	// Root (kubepods.slice): ancestor coverage for both protection chains.
+ 	// v1.PodQOSGuaranteed is the map key for the root cgroup, not per-pod config.
+-	setUnified(v1.PodQOSGuaranteed, Cgroup2MemoryMin, guaranteedRequests+burstableRequests)
+-	setUnified(v1.PodQOSGuaranteed, Cgroup2MemoryLow, burstableRequests)
+-
+-	setUnified(v1.PodQOSBurstable, Cgroup2MemoryLow, burstableRequests)
++	rootMin := minRequests
++	if m.memoryReservationPolicy == kubeletconfig.TieredReservationMemoryReservationPolicy {
++		rootMin += burstableRequests
++	}
++	setUnified(v1.PodQOSGuaranteed, Cgroup2MemoryMin, rootMin)
++	setUnified(v1.PodQOSGuaranteed, Cgroup2MemoryLow, lowRequests)
++	switch m.memoryReservationPolicy {
++	case kubeletconfig.HardMemoryReservationPolicy:
++		setUnified(v1.PodQOSBurstable, Cgroup2MemoryMin, burstableRequests)
++		setUnified(v1.PodQOSBurstable, Cgroup2MemoryLow, 0)
++	case kubeletconfig.SoftMemoryReservationPolicy:
++		setUnified(v1.PodQOSBurstable, Cgroup2MemoryMin, 0)
++		setUnified(v1.PodQOSBurstable, Cgroup2MemoryLow, burstableRequests)
++	case kubeletconfig.TieredReservationMemoryReservationPolicy:
++		setUnified(v1.PodQOSBurstable, Cgroup2MemoryLow, burstableRequests)
++	}
+ }
+ 
+ func (m *qosContainerManagerImpl) UpdateCgroups(logger klog.Logger) error {
+@@ -467,13 +486,13 @@ func (m *qosContainerManagerImpl) UpdateCgroups(logger klog.Logger) error {
+ 		return err
+ 	}
+ 
+-	// Update cgroup v2 memory.min/memory.low periodically only when
+-	// TieredReservation policy is active, since the values change as pods
++	// With MemoryQoS enabled on cgroup v2 and MemoryReservationPolicy set to
++	// Soft, Hard, or TieredReservation, update memory.min/memory.low as pods
+ 	// come and go. The None policy and feature-gate-disabled rollback cases
+ 	// are handled at startup to avoid unnecessary systemd SetUnitProperties
+ 	// calls that reset unrelated cgroup properties as a side effect.
+ 	if utilfeature.DefaultFeatureGate.Enabled(kubefeatures.MemoryQoS) && libcontainercgroups.IsCgroup2UnifiedMode() &&
+-		m.memoryReservationPolicy == kubeletconfig.TieredReservationMemoryReservationPolicy {
++		m.memoryReservationPolicy.EnforcesMemoryProtection() {
+ 		m.setMemoryQoS(logger, qosConfigs)
+ 	}
+ 
+diff --git a/pkg/kubelet/cm/qos_container_manager_linux_test.go b/pkg/kubelet/cm/qos_container_manager_linux_test.go
+index fe2d021f55d5f..96f8e1d76cac1 100644
+--- a/pkg/kubelet/cm/qos_container_manager_linux_test.go
++++ b/pkg/kubelet/cm/qos_container_manager_linux_test.go
+@@ -39,10 +39,12 @@ import (
+ 	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
++	"k8s.io/component-base/metrics/testutil"
+ 	"k8s.io/klog/v2"
+ 	"k8s.io/klog/v2/ktesting"
+ 	pkgfeatures "k8s.io/kubernetes/pkg/features"
+ 	kubeletconfig "k8s.io/kubernetes/pkg/kubelet/apis/config"
++	kubeletmetrics "k8s.io/kubernetes/pkg/kubelet/metrics"
+ )
+ 
+ func activeTestPods() []*v1.Pod {
+@@ -442,48 +444,236 @@ func TestQoSContainerCgroup(t *testing.T) {
+ 			m.setMemoryQoS(logger, qosConfigs)
+ 
+ 			assert.Equal(t, tc.expectedGuaranteed, qosConfigs[v1.PodQOSGuaranteed].ResourceParameters.Unified[Cgroup2MemoryMin])
++			assert.Equal(t, tc.expectedBurstable, qosConfigs[v1.PodQOSGuaranteed].ResourceParameters.Unified[Cgroup2MemoryLow])
+ 			assert.Equal(t, tc.expectedBurstable, qosConfigs[v1.PodQOSBurstable].ResourceParameters.Unified[Cgroup2MemoryLow])
++			assert.NotContains(t, qosConfigs[v1.PodQOSBurstable].ResourceParameters.Unified, Cgroup2MemoryMin)
++			assert.Empty(t, qosConfigs[v1.PodQOSBestEffort].ResourceParameters.Unified)
+ 		})
+ 	}
+ }
+ 
+-func TestQoSContainerCgroupWithMemoryReservationPolicyNone(t *testing.T) {
+-	logger, _ := ktesting.NewTestContext(t)
+-	fakeCM := &fakeCgroupManager{}
+-	cgroupRoot := ParseCgroupfsToCgroupName("/")
+-	cgroupRoot = NewCgroupName(cgroupRoot, defaultNodeAllocatableCgroupName)
+-	m := &qosContainerManagerImpl{
+-		cgroupManager:           fakeCM,
+-		cgroupRoot:              cgroupRoot,
+-		activePods:              activeTestPods,
+-		memoryReservationPolicy: kubeletconfig.NoneMemoryReservationPolicy,
+-		qosContainersInfo: QOSContainersInfo{
+-			Guaranteed: cgroupRoot,
+-			Burstable:  NewCgroupName(cgroupRoot, "burstable"),
+-			BestEffort: NewCgroupName(cgroupRoot, "besteffort"),
+-		},
++func TestQoSContainerManagerInitQOSCgroupsResetsMemoryProtection(t *testing.T) {
++	if !libcontainercgroups.IsCgroup2UnifiedMode() {
++		t.Skip("memory protection configuration requires cgroup v2")
+ 	}
+ 
+-	// memoryReservationPolicy defaults to NoneMemoryReservationPolicy, so memory.min should be explicitly reset.
+-	qosConfigs := map[v1.PodQOSClass]*CgroupConfig{
+-		v1.PodQOSGuaranteed: {
+-			Name:               m.qosContainersInfo.Guaranteed,
+-			ResourceParameters: &ResourceConfig{},
++	for _, tc := range []struct {
++		name                        string
++		policy                      kubeletconfig.MemoryReservationPolicy
++		memoryQoS                   bool
++		nodeMemoryReservationPolicy bool
++		wantBurstableMin            string
++		wantBurstableLow            string
++		wantRootReset               bool
++	}{
++		{
++			name:             "none policy",
++			policy:           kubeletconfig.NoneMemoryReservationPolicy,
++			memoryQoS:        true,
++			wantBurstableMin: "0",
++			wantBurstableLow: "0",
++			wantRootReset:    true,
++		},
++		{
++			name:             "MemoryQoS disabled",
++			policy:           kubeletconfig.TieredReservationMemoryReservationPolicy,
++			wantBurstableMin: "0",
++			wantBurstableLow: "0",
++			wantRootReset:    true,
++		},
++		{
++			name:             "TieredReservation clears Burstable memory.min",
++			policy:           kubeletconfig.TieredReservationMemoryReservationPolicy,
++			memoryQoS:        true,
++			wantBurstableMin: "0",
+ 		},
+-		v1.PodQOSBurstable: {
+-			Name:               m.qosContainersInfo.Burstable,
+-			ResourceParameters: &ResourceConfig{},
++		{
++			name:                        "Soft does not reset startup cgroups",
++			policy:                      kubeletconfig.SoftMemoryReservationPolicy,
++			memoryQoS:                   true,
++			nodeMemoryReservationPolicy: true,
+ 		},
+-		v1.PodQOSBestEffort: {
+-			Name:               m.qosContainersInfo.BestEffort,
+-			ResourceParameters: &ResourceConfig{},
++		{
++			name:                        "Hard does not reset startup cgroups",
++			policy:                      kubeletconfig.HardMemoryReservationPolicy,
++			memoryQoS:                   true,
++			nodeMemoryReservationPolicy: true,
+ 		},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			logger, _ := ktesting.NewTestContext(t)
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.MemoryQoS, tc.memoryQoS)
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.NodeMemoryReservationPolicy, tc.nodeMemoryReservationPolicy)
++			fakeCM := &fakeCgroupManager{}
++			cgroupRoot := NewCgroupName(ParseCgroupfsToCgroupName("/"), defaultNodeAllocatableCgroupName)
++			m := &qosContainerManagerImpl{
++				cgroupManager:           fakeCM,
++				cgroupRoot:              cgroupRoot,
++				memoryReservationPolicy: tc.policy,
++			}
++
++			require.NoError(t, m.initQOSCgroups(logger))
++
++			burstableConfig := findCgroupConfig(fakeCM.snapshotCreated(), m.qosContainersInfo.Burstable)
++			require.NotNil(t, burstableConfig, "missing Burstable cgroup config")
++			assert.Equal(t, tc.wantBurstableMin, burstableConfig.ResourceParameters.Unified[Cgroup2MemoryMin])
++			assert.Equal(t, tc.wantBurstableLow, burstableConfig.ResourceParameters.Unified[Cgroup2MemoryLow])
++
++			// Guaranteed QoS uses the kubepods root cgroup.
++			rootConfig := findCgroupConfig(fakeCM.snapshotUpdates(), m.qosContainersInfo.Guaranteed)
++			if tc.wantRootReset {
++				require.NotNil(t, rootConfig, "missing root cgroup reset")
++				assert.Equal(t, "0", rootConfig.ResourceParameters.Unified[Cgroup2MemoryMin])
++				assert.Equal(t, "0", rootConfig.ResourceParameters.Unified[Cgroup2MemoryLow])
++			} else {
++				assert.Nil(t, rootConfig, "root cgroup should not be reset during startup")
++			}
++		})
+ 	}
++}
+ 
+-	m.setMemoryQoS(logger, qosConfigs)
++func TestQoSContainerManagerUpdateCgroupsMemoryReservationPolicy(t *testing.T) {
++	if !libcontainercgroups.IsCgroup2UnifiedMode() {
++		t.Skip("memory protection configuration requires cgroup v2")
++	}
+ 
+-	assert.Equal(t, "0", qosConfigs[v1.PodQOSGuaranteed].ResourceParameters.Unified[Cgroup2MemoryMin])
+-	assert.Equal(t, "0", qosConfigs[v1.PodQOSBurstable].ResourceParameters.Unified[Cgroup2MemoryLow])
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.MemoryQoS, true)
++	kubeletmetrics.Register()
++
++	const (
++		guaranteedRequests = int64(128 * 1024 * 1024)
++		burstableRequests  = int64(384 * 1024 * 1024)
++		allRequests        = guaranteedRequests + burstableRequests
++	)
++	for _, tc := range []struct {
++		name                      string
++		policy                    kubeletconfig.MemoryReservationPolicy
++		draNodeAllocatableEnabled bool
++		podOverhead               v1.ResourceList
++		rootMin                   string
++		rootLow                   string
++		burstMin                  string
++		burstLow                  string
++		metricMin                 float64
++		metricLow                 float64
++	}{
++		{name: "none", policy: kubeletconfig.NoneMemoryReservationPolicy},
++		{name: "soft", policy: kubeletconfig.SoftMemoryReservationPolicy, rootMin: "0", rootLow: strconv.FormatInt(allRequests, 10), burstMin: "0", burstLow: strconv.FormatInt(burstableRequests, 10), metricLow: float64(allRequests)},
++		{name: "hard", policy: kubeletconfig.HardMemoryReservationPolicy, rootMin: strconv.FormatInt(allRequests, 10), rootLow: "0", burstMin: strconv.FormatInt(burstableRequests, 10), burstLow: "0", metricMin: float64(allRequests)},
++		{
++			name:                      "soft-with-dra",
++			policy:                    kubeletconfig.SoftMemoryReservationPolicy,
++			draNodeAllocatableEnabled: true,
++			rootMin:                   "0",
++			rootLow:                   strconv.FormatInt(608*1024*1024, 10),
++			burstMin:                  "0",
++			burstLow:                  strconv.FormatInt(448*1024*1024, 10),
++			metricLow:                 608 * 1024 * 1024,
++		},
++		{
++			name:                      "hard-with-dra",
++			policy:                    kubeletconfig.HardMemoryReservationPolicy,
++			draNodeAllocatableEnabled: true,
++			rootMin:                   strconv.FormatInt(608*1024*1024, 10),
++			rootLow:                   "0",
++			burstMin:                  strconv.FormatInt(448*1024*1024, 10),
++			burstLow:                  "0",
++			metricMin:                 608 * 1024 * 1024,
++		},
++		{
++			name:        "soft-with-runtimeclass-overhead",
++			policy:      kubeletconfig.SoftMemoryReservationPolicy,
++			podOverhead: v1.ResourceList{v1.ResourceMemory: resource.MustParse("16Mi")},
++			rootMin:     "0",
++			rootLow:     strconv.FormatInt(560*1024*1024, 10),
++			burstMin:    "0",
++			burstLow:    strconv.FormatInt(416*1024*1024, 10),
++			metricLow:   560 * 1024 * 1024,
++		},
++		{
++			name:        "hard-with-runtimeclass-overhead",
++			policy:      kubeletconfig.HardMemoryReservationPolicy,
++			podOverhead: v1.ResourceList{v1.ResourceMemory: resource.MustParse("16Mi")},
++			rootMin:     strconv.FormatInt(560*1024*1024, 10),
++			rootLow:     "0",
++			burstMin:    strconv.FormatInt(416*1024*1024, 10),
++			burstLow:    "0",
++			metricMin:   560 * 1024 * 1024,
++		},
++		{
++			name:      "tiered",
++			policy:    kubeletconfig.TieredReservationMemoryReservationPolicy,
++			rootLow:   strconv.FormatInt(burstableRequests, 10),
++			burstLow:  strconv.FormatInt(burstableRequests, 10),
++			metricMin: float64(guaranteedRequests),
++			metricLow: float64(burstableRequests),
++		},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.DRANodeAllocatableResources, tc.draNodeAllocatableEnabled)
++			// Keep DRA allocations in the fixtures to also verify they are ignored when the gate is disabled.
++			pods := activeTestPods()
++			pods[0].Status.ExtraNodeAllocatableResources = []v1.ExtraNodeAllocatableResource{{
++				Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("32Mi")},
++			}}
++			pods[1].Status.ExtraNodeAllocatableResources = []v1.ExtraNodeAllocatableResource{{
++				Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("64Mi")},
++			}}
++			for _, pod := range pods {
++				pod.Spec.Overhead = tc.podOverhead
++			}
++			logger, _ := ktesting.NewTestContext(t)
++			fakeCM := &fakeCgroupManager{}
++			cgroupRoot := NewCgroupName(ParseCgroupfsToCgroupName("/"), defaultNodeAllocatableCgroupName)
++			m := &qosContainerManagerImpl{
++				cgroupManager:           fakeCM,
++				cgroupRoot:              cgroupRoot,
++				activePods:              func() []*v1.Pod { return pods },
++				memoryReservationPolicy: tc.policy,
++				qosContainersInfo: QOSContainersInfo{
++					Guaranteed: cgroupRoot,
++					Burstable:  NewCgroupName(cgroupRoot, "burstable"),
++					BestEffort: NewCgroupName(cgroupRoot, "besteffort"),
++				},
++			}
++
++			kubeletmetrics.MemoryQoSNodeMemoryMinBytes.Set(0)
++			kubeletmetrics.MemoryQoSNodeMemoryLowBytes.Set(0)
++
++			require.NoError(t, m.UpdateCgroups(logger))
++
++			updates := fakeCM.snapshotUpdates()
++			// Guaranteed QoS uses the kubepods root cgroup, which also receives the aggregate metrics.
++			rootConfig := findCgroupConfig(updates, cgroupRoot)
++			require.NotNil(t, rootConfig, "missing root cgroup update")
++			burstConfig := findCgroupConfig(updates, m.qosContainersInfo.Burstable)
++			require.NotNil(t, burstConfig, "missing burstable cgroup update")
++			root := rootConfig.ResourceParameters.Unified
++			burst := burstConfig.ResourceParameters.Unified
++			if tc.policy != kubeletconfig.TieredReservationMemoryReservationPolicy {
++				assert.Equal(t, tc.rootMin, root[Cgroup2MemoryMin])
++			}
++			assert.Equal(t, tc.rootLow, root[Cgroup2MemoryLow])
++			assert.Equal(t, tc.burstMin, burst[Cgroup2MemoryMin])
++			assert.Equal(t, tc.burstLow, burst[Cgroup2MemoryLow])
++
++			metricMin, err := testutil.GetGaugeMetricValue(kubeletmetrics.MemoryQoSNodeMemoryMinBytes)
++			require.NoError(t, err)
++			metricLow, err := testutil.GetGaugeMetricValue(kubeletmetrics.MemoryQoSNodeMemoryLowBytes)
++			require.NoError(t, err)
++			assert.InDelta(t, tc.metricMin, metricMin, 0)
++			assert.InDelta(t, tc.metricLow, metricLow, 0)
++		})
++	}
++}
++
++func findCgroupConfig(configs []*CgroupConfig, name CgroupName) *CgroupConfig {
++	for _, config := range configs {
++		if config.Name.ToCgroupfs() == name.ToCgroupfs() {
++			return config
++		}
++	}
++	return nil
+ }
+ 
+ // fakeCgroupManager is used because Start() requires a functional
+@@ -518,6 +708,18 @@ func (f *fakeCgroupManager) Create(_ klog.Logger, config *CgroupConfig) error {
+ 	return nil
+ }
+ 
++func (f *fakeCgroupManager) snapshotCreated() []*CgroupConfig {
++	f.mutex.Lock()
++	defer f.mutex.Unlock()
++	return append([]*CgroupConfig(nil), f.created...)
++}
++
++func (f *fakeCgroupManager) snapshotUpdates() []*CgroupConfig {
++	f.mutex.Lock()
++	defer f.mutex.Unlock()
++	return append([]*CgroupConfig(nil), f.updates...)
++}
++
+ func (f *fakeCgroupManager) Destroy(_ klog.Logger, _ *CgroupConfig) error { return nil }
+ func (f *fakeCgroupManager) Validate(_ CgroupName) error                  { return nil }
+ func (f *fakeCgroupManager) Exists(_ CgroupName) bool                     { return f.exists }
+diff --git a/pkg/kubelet/kuberuntime/fake_kuberuntime_manager.go b/pkg/kubelet/kuberuntime/fake_kuberuntime_manager.go
+index 2cd28e9e8a934..081bbd7393b85 100644
+--- a/pkg/kubelet/kuberuntime/fake_kuberuntime_manager.go
++++ b/pkg/kubelet/kuberuntime/fake_kuberuntime_manager.go
+@@ -34,6 +34,7 @@ import (
+ 	"k8s.io/klog/v2"
+ 	"k8s.io/kubernetes/pkg/credentialprovider"
+ 	"k8s.io/kubernetes/pkg/kubelet/allocation/state"
++	kubeletconfiginternal "k8s.io/kubernetes/pkg/kubelet/apis/config"
+ 	"k8s.io/kubernetes/pkg/kubelet/cm"
+ 	kubecontainer "k8s.io/kubernetes/pkg/kubelet/container"
+ 	"k8s.io/kubernetes/pkg/kubelet/images"
+@@ -99,24 +100,25 @@ func (f *fakePodPullingTimeRecorder) RecordImageFinishedPulling(podUID types.UID
+ func newFakeKubeRuntimeManager(ctx context.Context, runtimeService internalapi.RuntimeService, imageService internalapi.ImageManagerService, machineInfo *cadvisorapi.MachineInfo, osInterface kubecontainer.OSInterface, runtimeHelper kubecontainer.RuntimeHelper, tracer trace.Tracer, recorder *record.FakeRecorder) (*kubeGenericRuntimeManager, error) {
+ 	logger := klog.FromContext(ctx)
+ 	kubeRuntimeManager := &kubeGenericRuntimeManager{
+-		recorder:           recorder,
+-		cpuCFSQuota:        false,
+-		cpuCFSQuotaPeriod:  metav1.Duration{Duration: time.Millisecond * 100},
+-		livenessManager:    proberesults.NewManager(),
+-		startupManager:     proberesults.NewManager(),
+-		probeLifecycle:     kubecontainer.NoopContainerProbeLifecycle{},
+-		machineInfo:        machineInfo,
+-		osInterface:        osInterface,
+-		containerManager:   cm.NewFakeContainerManager(logger),
+-		runtimeHelper:      runtimeHelper,
+-		runtimeService:     runtimeService,
+-		imageService:       imageService,
+-		seccompProfileRoot: fakeSeccompProfileRoot,
+-		internalLifecycle:  cm.NewFakeInternalContainerLifecycle(),
+-		logReduction:       logreduction.NewLogReduction(identicalErrorDelay),
+-		logManager:         logs.NewStubContainerLogManager(),
+-		podLogsDirectory:   fakePodLogsDirectory,
+-		actuatedState:      state.NewStateMemory(logger, nil, KeepOnlyResourceValues),
++		recorder:                recorder,
++		cpuCFSQuota:             false,
++		cpuCFSQuotaPeriod:       metav1.Duration{Duration: time.Millisecond * 100},
++		livenessManager:         proberesults.NewManager(),
++		startupManager:          proberesults.NewManager(),
++		probeLifecycle:          kubecontainer.NoopContainerProbeLifecycle{},
++		machineInfo:             machineInfo,
++		osInterface:             osInterface,
++		containerManager:        cm.NewFakeContainerManager(logger),
++		runtimeHelper:           runtimeHelper,
++		runtimeService:          runtimeService,
++		imageService:            imageService,
++		seccompProfileRoot:      fakeSeccompProfileRoot,
++		internalLifecycle:       cm.NewFakeInternalContainerLifecycle(),
++		logReduction:            logreduction.NewLogReduction(identicalErrorDelay),
++		logManager:              logs.NewStubContainerLogManager(),
++		podLogsDirectory:        fakePodLogsDirectory,
++		actuatedState:           state.NewStateMemory(logger, nil, KeepOnlyResourceValues),
++		memoryReservationPolicy: kubeletconfiginternal.NoneMemoryReservationPolicy,
+ 	}
+ 
+ 	// Initialize swap controller availability check (always false for tests)
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_container_linux.go b/pkg/kubelet/kuberuntime/kuberuntime_container_linux.go
+index 19c300e533ff8..117660a70936a 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_container_linux.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_container_linux.go
+@@ -195,13 +195,22 @@ func (m *kubeGenericRuntimeManager) generateLinuxContainerResources(ctx context.
+ 		memoryRequestSpec := container.Resources.Requests.Memory().Value()
+ 		memoryRequest := memoryRequestSpec + extraNodeAllocatableRequests.Memory().Value()
+ 		memoryLimitSpec := container.Resources.Limits.Memory().Value()
+-		if memoryRequest != 0 && m.memoryReservationPolicy == kubeletconfiginternal.TieredReservationMemoryReservationPolicy {
+-			// Guaranteed pods get memory.min (hard protection).
+-			// Burstable pods get memory.low (soft protection).
+-			if kubeapiqos.GetPodQOS(pod) == v1.PodQOSGuaranteed {
++		qosClass := kubeapiqos.GetPodQOS(pod)
++		// DRA overhead can make requests positive even for containers in BestEffort pods.
++		// Preserve the existing TieredReservation behavior for compatibility.
++		if memoryRequest != 0 && m.memoryReservationPolicy.EnforcesMemoryProtection() &&
++			(qosClass != v1.PodQOSBestEffort || m.memoryReservationPolicy == kubeletconfiginternal.TieredReservationMemoryReservationPolicy) {
++			switch m.memoryReservationPolicy {
++			case kubeletconfiginternal.HardMemoryReservationPolicy:
+ 				unified[cm.Cgroup2MemoryMin] = strconv.FormatInt(memoryRequest, 10)
+-			} else {
++			case kubeletconfiginternal.SoftMemoryReservationPolicy:
+ 				unified[cm.Cgroup2MemoryLow] = strconv.FormatInt(memoryRequest, 10)
++			case kubeletconfiginternal.TieredReservationMemoryReservationPolicy:
++				if qosClass == v1.PodQOSGuaranteed {
++					unified[cm.Cgroup2MemoryMin] = strconv.FormatInt(memoryRequest, 10)
++				} else {
++					unified[cm.Cgroup2MemoryLow] = strconv.FormatInt(memoryRequest, 10)
++				}
+ 			}
+ 		} else {
+ 			unified[cm.Cgroup2MemoryMin] = "0"
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_container_linux_test.go b/pkg/kubelet/kuberuntime/kuberuntime_container_linux_test.go
+index 98904b68564ea..1e505c5d6a68c 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_container_linux_test.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_container_linux_test.go
+@@ -554,7 +554,6 @@ func TestGenerateContainerConfigWithMemoryQoSEnforced(t *testing.T) {
+ 	tCtx := ktesting.Init(t)
+ 	_, _, m, err := createTestRuntimeManager(tCtx)
+ 	assert.NoError(t, err)
+-	m.memoryReservationPolicy = kubeletconfiginternal.TieredReservationMemoryReservationPolicy
+ 	m.memoryThrottlingFactor = new(float64(0.9))
+ 
+ 	pageSize := int64(os.Getpagesize())
+@@ -749,7 +748,12 @@ func TestGenerateContainerConfigWithMemoryQoSEnforced(t *testing.T) {
+ 		},
+ 	}
+ 
++	// BestEffort with 64Mi per-container DRA overhead.
++	pod10 := pod9.DeepCopy()
++	pod10.Spec.Containers[0].Resources = v1.ResourceRequirements{}
++
+ 	type expectedResult struct {
++		memoryMin  int64 // set to -1 if skipped for the pod
+ 		memoryLow  int64 // set to -1 if skipped for the pod
+ 		memoryHigh int64 // set to -1 if skipped for the pod
+ 	}
+@@ -757,14 +761,17 @@ func TestGenerateContainerConfigWithMemoryQoSEnforced(t *testing.T) {
+ 	tests := []struct {
+ 		name               string
+ 		pod                *v1.Pod
++		policy             kubeletconfiginternal.MemoryReservationPolicy
+ 		draNodeAllocatable bool
+ 		expected           *expectedResult
+ 	}{
+ 		{
+ 			name:               "Burstable pod (128Mi requests, 256Mi limits) - set memory.high based on limits",
+ 			pod:                pod1,
++			policy:             kubeletconfiginternal.TieredReservationMemoryReservationPolicy,
+ 			draNodeAllocatable: false,
+ 			expected: &expectedResult{
++				memoryMin:  -1,
+ 				memoryLow:  128 * 1024 * 1024,
+ 				memoryHigh: calculateMemoryHigh(128*1024*1024, 256*1024*1024),
+ 			},
+@@ -772,8 +779,10 @@ func TestGenerateContainerConfigWithMemoryQoSEnforced(t *testing.T) {
+ 		{
+ 			name:               "Burstable pod (128Mi requests, no limits) - set memory.high based on node capacity",
+ 			pod:                pod2,
++			policy:             kubeletconfiginternal.TieredReservationMemoryReservationPolicy,
+ 			draNodeAllocatable: false,
+ 			expected: &expectedResult{
++				memoryMin:  -1,
+ 				memoryLow:  128 * 1024 * 1024,
+ 				memoryHigh: calculateMemoryHigh(128*1024*1024, memoryNodeAllocatable.Value()),
+ 			},
+@@ -781,8 +790,10 @@ func TestGenerateContainerConfigWithMemoryQoSEnforced(t *testing.T) {
+ 		{
+ 			name:               "BestEffort pod - set memory.high based on node capacity",
+ 			pod:                pod3,
++			policy:             kubeletconfiginternal.TieredReservationMemoryReservationPolicy,
+ 			draNodeAllocatable: false,
+ 			expected: &expectedResult{
++				memoryMin:  0,
+ 				memoryLow:  0,
+ 				memoryHigh: calculateMemoryHigh(0, memoryNodeAllocatable.Value()),
+ 			},
+@@ -790,8 +801,10 @@ func TestGenerateContainerConfigWithMemoryQoSEnforced(t *testing.T) {
+ 		{
+ 			name:               "Guaranteed pod (256Mi requests, 256Mi limits) - skip setting memory.high",
+ 			pod:                pod4,
++			policy:             kubeletconfiginternal.TieredReservationMemoryReservationPolicy,
+ 			draNodeAllocatable: false,
+ 			expected: &expectedResult{
++				memoryMin:  256 * 1024 * 1024,
+ 				memoryLow:  -1, // -1 is used to indicate that the setting is omitted
+ 				memoryHigh: -1, // -1 is used to indicate that the setting is omitted
+ 			},
+@@ -799,8 +812,10 @@ func TestGenerateContainerConfigWithMemoryQoSEnforced(t *testing.T) {
+ 		{
+ 			name:               "Burstable pod with DRA (128Mi requests, 256Mi limits + 256Mi DRA) - set memory.high based on DRA-inflated limits",
+ 			pod:                pod5,
++			policy:             kubeletconfiginternal.TieredReservationMemoryReservationPolicy,
+ 			draNodeAllocatable: true,
+ 			expected: &expectedResult{
++				memoryMin:  -1,
+ 				memoryLow:  128 * 1024 * 1024,
+ 				memoryHigh: calculateMemoryHigh(128*1024*1024, 512*1024*1024),
+ 			},
+@@ -808,8 +823,10 @@ func TestGenerateContainerConfigWithMemoryQoSEnforced(t *testing.T) {
+ 		{
+ 			name:               "BestEffort pod with DRA (no requests, no limits + 256Mi DRA) - set memory.high based on node capacity",
+ 			pod:                pod6,
++			policy:             kubeletconfiginternal.TieredReservationMemoryReservationPolicy,
+ 			draNodeAllocatable: true,
+ 			expected: &expectedResult{
++				memoryMin:  0,
+ 				memoryLow:  0,
+ 				memoryHigh: calculateMemoryHigh(0, memoryNodeAllocatable.Value()),
+ 			},
+@@ -817,8 +834,10 @@ func TestGenerateContainerConfigWithMemoryQoSEnforced(t *testing.T) {
+ 		{
+ 			name:               "Guaranteed pod with DRA (256Mi requests, 256Mi limits + 256Mi DRA) - skip setting memory.high",
+ 			pod:                pod7,
++			policy:             kubeletconfiginternal.TieredReservationMemoryReservationPolicy,
+ 			draNodeAllocatable: true,
+ 			expected: &expectedResult{
++				memoryMin:  256 * 1024 * 1024,
+ 				memoryLow:  -1, // -1 is used to indicate that the setting is omitted
+ 				memoryHigh: -1, // -1 is used to indicate that the setting is omitted
+ 			},
+@@ -826,8 +845,10 @@ func TestGenerateContainerConfigWithMemoryQoSEnforced(t *testing.T) {
+ 		{
+ 			name:               "Burstable pod with DRA (128Mi requests, no limits + 256Mi DRA) - set memory.high based on node capacity",
+ 			pod:                pod8,
++			policy:             kubeletconfiginternal.TieredReservationMemoryReservationPolicy,
+ 			draNodeAllocatable: true,
+ 			expected: &expectedResult{
++				memoryMin:  -1,
+ 				memoryLow:  128 * 1024 * 1024,
+ 				memoryHigh: calculateMemoryHigh(128*1024*1024, memoryNodeAllocatable.Value()),
+ 			},
+@@ -835,21 +856,104 @@ func TestGenerateContainerConfigWithMemoryQoSEnforced(t *testing.T) {
+ 		{
+ 			name:               "Burstable pod with DRA (128Mi requests + 64Mi DRA, 256Mi limits + 256Mi DRA) - set memory.low and memory.high based on DRA-inflated requests and limits",
+ 			pod:                pod9,
++			policy:             kubeletconfiginternal.TieredReservationMemoryReservationPolicy,
+ 			draNodeAllocatable: true,
+ 			expected: &expectedResult{
++				memoryMin:  -1,
+ 				memoryLow:  192 * 1024 * 1024,
+ 				memoryHigh: calculateMemoryHigh(192*1024*1024, 512*1024*1024),
+ 			},
+ 		},
++		{
++			name:   "Burstable pod with soft reservation",
++			pod:    pod1,
++			policy: kubeletconfiginternal.SoftMemoryReservationPolicy,
++			expected: &expectedResult{
++				memoryMin:  -1,
++				memoryLow:  128 * 1024 * 1024,
++				memoryHigh: calculateMemoryHigh(128*1024*1024, 256*1024*1024),
++			},
++		},
++		{
++			name:   "Guaranteed pod with soft reservation",
++			pod:    pod4,
++			policy: kubeletconfiginternal.SoftMemoryReservationPolicy,
++			expected: &expectedResult{
++				memoryMin:  -1,
++				memoryLow:  256 * 1024 * 1024,
++				memoryHigh: -1,
++			},
++		},
++		{
++			name:   "Burstable pod with hard reservation",
++			pod:    pod1,
++			policy: kubeletconfiginternal.HardMemoryReservationPolicy,
++			expected: &expectedResult{
++				memoryMin:  128 * 1024 * 1024,
++				memoryLow:  -1,
++				memoryHigh: calculateMemoryHigh(128*1024*1024, 256*1024*1024),
++			},
++		},
++		{
++			name:   "Guaranteed pod with hard reservation",
++			pod:    pod4,
++			policy: kubeletconfiginternal.HardMemoryReservationPolicy,
++			expected: &expectedResult{
++				memoryMin:  256 * 1024 * 1024,
++				memoryLow:  -1,
++				memoryHigh: -1,
++			},
++		},
++		{
++			name:               "BestEffort pod with DRA requests and soft reservation",
++			pod:                pod10,
++			policy:             kubeletconfiginternal.SoftMemoryReservationPolicy,
++			draNodeAllocatable: true,
++			expected: &expectedResult{
++				memoryMin:  0,
++				memoryLow:  0,
++				memoryHigh: calculateMemoryHigh(64*1024*1024, memoryNodeAllocatable.Value()),
++			},
++		},
++		{
++			name:               "BestEffort pod with DRA requests and hard reservation",
++			pod:                pod10,
++			policy:             kubeletconfiginternal.HardMemoryReservationPolicy,
++			draNodeAllocatable: true,
++			expected: &expectedResult{
++				memoryMin:  0,
++				memoryLow:  0,
++				memoryHigh: calculateMemoryHigh(64*1024*1024, memoryNodeAllocatable.Value()),
++			},
++		},
++		{
++			name:               "BestEffort pod with DRA requests preserves tiered reservation behavior",
++			pod:                pod10,
++			policy:             kubeletconfiginternal.TieredReservationMemoryReservationPolicy,
++			draNodeAllocatable: true,
++			expected: &expectedResult{
++				memoryMin:  -1,
++				memoryLow:  64 * 1024 * 1024,
++				memoryHigh: calculateMemoryHigh(64*1024*1024, memoryNodeAllocatable.Value()),
++			},
++		},
+ 	}
+ 
+ 	for _, test := range tests {
+ 		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.DRANodeAllocatableResources, test.draNodeAllocatable)
++		m.memoryReservationPolicy = test.policy
+ 		linuxConfig, err := m.generateLinuxContainerConfig(tCtx, &test.pod.Spec.Containers[0], test.pod, new(int64), "", nil, true)
+ 		assert.NoError(t, err)
+ 
+ 		unified := linuxConfig.GetResources().GetUnified()
+ 
++		if test.expected.memoryMin == -1 {
++			_, exists := unified["memory.min"]
++			assert.False(t, exists, test.name)
++		} else {
++			assert.Equal(t, strconv.FormatInt(test.expected.memoryMin, 10), unified["memory.min"], test.name)
++		}
++
+ 		if test.expected.memoryLow == -1 {
+ 			_, exists := unified["memory.low"]
+ 			assert.False(t, exists, test.name)
+diff --git a/pkg/kubelet/metrics/metrics.go b/pkg/kubelet/metrics/metrics.go
+index d71314d338b86..834c4a0e45b0e 100644
+--- a/pkg/kubelet/metrics/metrics.go
++++ b/pkg/kubelet/metrics/metrics.go
+@@ -1051,22 +1051,22 @@ var (
+ 		},
+ 	)
+ 
+-	// MemoryQoSNodeMemoryMinBytes tracks total cgroup v2 memory.min (hard protection) for Guaranteed pods.
++	// MemoryQoSNodeMemoryMinBytes tracks requested memory protected by cgroup v2 memory.min.
+ 	MemoryQoSNodeMemoryMinBytes = metrics.NewGauge(
+ 		&metrics.GaugeOpts{
+ 			Subsystem:      KubeletSubsystem,
+ 			Name:           MemoryQoSNodeMemoryMinBytesKey,
+-			Help:           "Total cgroup v2 memory.min in bytes for Guaranteed pods. This memory is hard-reserved and never reclaimed by the kernel.",
++			Help:           "Total requested memory in bytes protected by cgroup v2 memory.min. This memory is hard-reserved and never reclaimed by the kernel.",
+ 			StabilityLevel: metrics.ALPHA,
+ 		},
+ 	)
+ 
+-	// MemoryQoSNodeMemoryLowBytes tracks total cgroup v2 memory.low (soft protection) for Burstable pods.
++	// MemoryQoSNodeMemoryLowBytes tracks requested memory protected by cgroup v2 memory.low.
+ 	MemoryQoSNodeMemoryLowBytes = metrics.NewGauge(
+ 		&metrics.GaugeOpts{
+ 			Subsystem:      KubeletSubsystem,
+ 			Name:           MemoryQoSNodeMemoryLowBytesKey,
+-			Help:           "Total cgroup v2 memory.low in bytes for Burstable pods. This memory is soft-reserved and may be reclaimed under extreme pressure.",
++			Help:           "Total requested memory in bytes protected by cgroup v2 memory.low. This memory is soft-reserved and may be reclaimed under extreme pressure.",
+ 			StabilityLevel: metrics.ALPHA,
+ 		},
+ 	)
+diff --git a/staging/src/k8s.io/kubelet/config/v1beta1/types.go b/staging/src/k8s.io/kubelet/config/v1beta1/types.go
+index 09f533d5c3346..1d6c787e29e31 100644
+--- a/staging/src/k8s.io/kubelet/config/v1beta1/types.go
++++ b/staging/src/k8s.io/kubelet/config/v1beta1/types.go
+@@ -112,6 +112,10 @@ const (
+ 	// TieredReservationMemoryReservationPolicy enables tiered memory protection:
+ 	// memory.min for Guaranteed pods, memory.low for Burstable pods.
+ 	TieredReservationMemoryReservationPolicy MemoryReservationPolicy = "TieredReservation"
++	// SoftMemoryReservationPolicy protects memory requests of Guaranteed and Burstable pods with memory.low.
++	SoftMemoryReservationPolicy MemoryReservationPolicy = "Soft"
++	// HardMemoryReservationPolicy protects memory requests of Guaranteed and Burstable pods with memory.min.
++	HardMemoryReservationPolicy MemoryReservationPolicy = "Hard"
+ )
+ 
+ // CertificateKeyAlgorithmType defines the type of key algorithm used for certificate signing requests.
+@@ -965,9 +969,29 @@ type KubeletConfiguration struct {
+ 	// "None" (default): The kubelet does not set memory.min for containers and pods,
+ 	// ensuring no hard memory is locked by the kernel.
+ 	// "TieredReservation": The kubelet sets cgroup v2 memory.min for Guaranteed pods and memory.low for Burstable pods based on memory requests.
+-	// Guaranteed memory is never reclaimed by the kernel; Burstable memory is preferentially retained but may be reclaimed under extreme pressure.
++	// Guaranteed memory is never reclaimed by the kernel, and Burstable memory is
++	// preferentially retained but may be reclaimed under extreme pressure.
++	// "Soft": The kubelet sets memory.low for Guaranteed and Burstable pods and containers based on memory requests. Requested memory is preferentially retained but may be reclaimed under extreme pressure.
++	// "Hard": The kubelet sets memory.min for Guaranteed and Burstable pods and containers based on memory requests. Requested memory is never reclaimed by the kernel.
++	// Soft and Hard require the NodeMemoryReservationPolicy feature gate.
++	// When reservation is enabled, unused QoS-root protection can also reduce reclaim of
++	// BestEffort page cache because cgroup v2 memory protection is hierarchical.
+ 	// See https://kep.k8s.io/2570 for more details.
+ 	// Default: None
++	// Recreate affected pods when enabling protection or switching between
++	// TieredReservation, Soft, and Hard.
++	// When switching from Soft to TieredReservation, existing Guaranteed pods retain
++	// memory.low until recreated. They share the kubepods root's soft protection
++	// with the Burstable QoS cgroup, which can reduce effective protection for Burstable pods.
++	// Disabling protection clears QoS cgroup protection at kubelet startup,
++	// but existing pod and container values may remain.
++	//
++	// Before downgrading to a kubelet version that does not support Soft or Hard,
++	// set memoryReservationPolicy to TieredReservation or None and remove
++	// NodeMemoryReservationPolicy from the kubelet configuration and --feature-gates
++	// flags, even if set to false.
++	// For Hard, restart the current kubelet and verify that the Burstable QoS
++	// cgroup's memory.min is zero before downgrading.
+ 	// +featureGate=MemoryQoS
+ 	// +optional
+ 	MemoryReservationPolicy MemoryReservationPolicy `json:"memoryReservationPolicy,omitempty"`
+diff --git a/test/compatibility_lifecycle/reference/feature_list.md b/test/compatibility_lifecycle/reference/feature_list.md
+index 27bc5dd023ceb..ad45eeb8cd46e 100644
+--- a/test/compatibility_lifecycle/reference/feature_list.md
++++ b/test/compatibility_lifecycle/reference/feature_list.md
+@@ -164,6 +164,7 @@
+ | NodeInclusionPolicyInPodTopologySpread | :ballot_box_with_check:&nbsp;1.26+ | :closed_lock_with_key:&nbsp;1.33+ | 1.25 | 1.26–1.32 | 1.33– |  |  | [code](https://cs.k8s.io/?q=%5CbNodeInclusionPolicyInPodTopologySpread%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbNodeInclusionPolicyInPodTopologySpread%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | NodeLifecycleConditions |  |  | 1.37– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbNodeLifecycleConditions%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbNodeLifecycleConditions%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | NodeLogQuery | :ballot_box_with_check:&nbsp;1.36+ | :closed_lock_with_key:&nbsp;1.36+ | 1.27–1.29 | 1.30–1.35 | 1.36– |  |  | [code](https://cs.k8s.io/?q=%5CbNodeLogQuery%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbNodeLogQuery%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
++| NodeMemoryReservationPolicy |  |  | 1.38– |  |  |  | MemoryQoS | [code](https://cs.k8s.io/?q=%5CbNodeMemoryReservationPolicy%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbNodeMemoryReservationPolicy%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | NominatedNodeNameForExpectation | :ballot_box_with_check:&nbsp;1.35+ |  | 1.34 | 1.35– |  |  |  | [code](https://cs.k8s.io/?q=%5CbNominatedNodeNameForExpectation%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbNominatedNodeNameForExpectation%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | OpenAPIEnums | :ballot_box_with_check:&nbsp;1.24+ |  | 1.23 | 1.24– |  |  |  | [code](https://cs.k8s.io/?q=%5CbOpenAPIEnums%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbOpenAPIEnums%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | OpenAPIV2LazyBuild | :ballot_box_with_check:&nbsp;1.38+ |  |  | 1.38– |  |  |  | [code](https://cs.k8s.io/?q=%5CbOpenAPIV2LazyBuild%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbOpenAPIV2LazyBuild%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+diff --git a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+index 9e9b71dd7ebce..ffd367fa4a79a 100644
+--- a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
++++ b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+@@ -1480,6 +1480,12 @@
+     lockToDefault: true
+     preRelease: GA
+     version: "1.36"
++- name: NodeMemoryReservationPolicy
++  versionedSpecs:
++  - default: false
++    lockToDefault: false
++    preRelease: Alpha
++    version: "1.38"
+ - name: NominatedNodeNameForExpectation
+   versionedSpecs:
+   - default: false
+diff --git a/test/e2e_node/memory_qos_test.go b/test/e2e_node/memory_qos_test.go
+index d7479b0d3a31f..9084d500f0954 100644
+--- a/test/e2e_node/memory_qos_test.go
++++ b/test/e2e_node/memory_qos_test.go
+@@ -196,39 +196,35 @@ var _ = SIGDescribe("MemoryQoS", framework.WithSerial(), func() {
+ 		cgroupDriver = oldCfg.CgroupDriver
+ 	})
+ 
+-	// configureMemoryQoS restarts kubelet with MemoryQoS enabled and specified settings.
+-	configureMemoryQoS := func(ctx context.Context, throttlingFactor float64) {
++	newMemoryQoSConfig := func(policy kubeletconfig.MemoryReservationPolicy) *kubeletconfig.KubeletConfiguration {
+ 		newCfg := oldCfg.DeepCopy()
+ 		if newCfg.FeatureGates == nil {
+ 			newCfg.FeatureGates = make(map[string]bool)
+ 		}
+ 		newCfg.FeatureGates["MemoryQoS"] = true
+-		newCfg.MemoryThrottlingFactor = &throttlingFactor
++		if policy == kubeletconfig.SoftMemoryReservationPolicy || policy == kubeletconfig.HardMemoryReservationPolicy {
++			newCfg.FeatureGates["NodeMemoryReservationPolicy"] = true
++		}
++		newCfg.MemoryReservationPolicy = policy
+ 		newCfg.CgroupsPerQOS = true
+ 		newCfg.EnforceNodeAllocatable = []string{"pods"}
+-
+-		framework.ExpectNoError(e2enodekubelet.WriteKubeletConfigFile(newCfg))
+-		restartKubelet(ctx, true)
+-		waitForKubeletToStart(ctx, f)
++		return newCfg
+ 	}
+ 
+ 	// configureMemoryQoSWithPolicy restarts kubelet with MemoryQoS and a specific memoryReservationPolicy.
+ 	configureMemoryQoSWithPolicy := func(ctx context.Context, throttlingFactor float64, policy kubeletconfig.MemoryReservationPolicy) {
+-		newCfg := oldCfg.DeepCopy()
+-		if newCfg.FeatureGates == nil {
+-			newCfg.FeatureGates = make(map[string]bool)
+-		}
+-		newCfg.FeatureGates["MemoryQoS"] = true
++		newCfg := newMemoryQoSConfig(policy)
+ 		newCfg.MemoryThrottlingFactor = &throttlingFactor
+-		newCfg.MemoryReservationPolicy = policy
+-		newCfg.CgroupsPerQOS = true
+-		newCfg.EnforceNodeAllocatable = []string{"pods"}
+-
+ 		framework.ExpectNoError(e2enodekubelet.WriteKubeletConfigFile(newCfg))
+ 		restartKubelet(ctx, true)
+ 		waitForKubeletToStart(ctx, f)
+ 	}
+ 
++	// configureMemoryQoS restarts kubelet with MemoryQoS enabled and specified settings.
++	configureMemoryQoS := func(ctx context.Context, throttlingFactor float64) {
++		configureMemoryQoSWithPolicy(ctx, throttlingFactor, oldCfg.MemoryReservationPolicy)
++	}
++
+ 	restoreConfig := func(ctx context.Context) {
+ 		if oldCfg != nil {
+ 			framework.ExpectNoError(e2enodekubelet.WriteKubeletConfigFile(oldCfg))
+@@ -710,6 +706,7 @@ var _ = SIGDescribe("MemoryQoS", framework.WithSerial(), func() {
+ 				newCfg.FeatureGates = make(map[string]bool)
+ 			}
+ 			newCfg.FeatureGates["MemoryQoS"] = false
++			newCfg.FeatureGates["NodeMemoryReservationPolicy"] = false
+ 			newCfg.MemoryReservationPolicy = kubeletconfig.NoneMemoryReservationPolicy
+ 			updateKubeletConfig(ctx, f, newCfg, true)
+ 
+@@ -730,6 +727,121 @@ var _ = SIGDescribe("MemoryQoS", framework.WithSerial(), func() {
+ 			// since cgroup v2 memory protection is hierarchical (parent=0 wins).
+ 		})
+ 
++		ginkgo.It("should clear stale Burstable memory.min when switching from Hard to TieredReservation", func(ctx context.Context) {
++			hardCfg := newMemoryQoSConfig(kubeletconfig.HardMemoryReservationPolicy)
++			updateKubeletConfig(ctx, f, hardCfg, true)
++
++			requestsMem := resource.MustParse("128Mi")
++			pod := memqosMakePod("memqos-hard-to-tiered", f.Namespace.Name,
++				v1.ResourceList{v1.ResourceMemory: requestsMem},
++				v1.ResourceList{v1.ResourceMemory: resource.MustParse("256Mi")},
++			)
++			pod = e2epod.NewPodClient(f).CreateSync(ctx, pod)
++			podCgroupPath := memqosGetPodCgroupPath(pod, cgroupDriver)
++			containerCgroupPath := memqosGetContainerCgroupPath(podCgroupPath, pod.Status.ContainerStatuses[0].ContainerID, cgroupDriver)
++
++			var burstableCgroupPath string
++			if cgroupDriver == "systemd" {
++				burstableCgroupPath = filepath.Join(cgroupRoot, "kubepods.slice", "kubepods-burstable.slice")
++			} else {
++				burstableCgroupPath = filepath.Join(cgroupRoot, "kubepods", "burstable")
++			}
++			gomega.Eventually(ctx, func() (int64, error) {
++				return memqosReadCgroupInt64(burstableCgroupPath, cgroupMemoryMin)
++			}).WithTimeout(2*time.Minute).WithPolling(5*time.Second).Should(gomega.BeNumerically(">", 0),
++				"Hard should set Burstable QoS memory.min")
++			podMemoryMinBeforeRestart, err := memqosReadCgroupInt64(podCgroupPath, cgroupMemoryMin)
++			framework.ExpectNoError(err)
++			gomega.Expect(podMemoryMinBeforeRestart).To(gomega.Equal(requestsMem.Value()))
++			containerMemoryMinBeforeRestart, err := memqosReadCgroupInt64(containerCgroupPath, cgroupMemoryMin)
++			framework.ExpectNoError(err)
++			gomega.Expect(containerMemoryMinBeforeRestart).To(gomega.Equal(requestsMem.Value()))
++
++			ginkgo.By("Disabling NodeMemoryReservationPolicy and switching to TieredReservation")
++			tieredCfg := hardCfg.DeepCopy()
++			tieredCfg.FeatureGates["NodeMemoryReservationPolicy"] = false
++			tieredCfg.MemoryReservationPolicy = kubeletconfig.TieredReservationMemoryReservationPolicy
++			updateKubeletConfig(ctx, f, tieredCfg, true)
++
++			gomega.Eventually(ctx, func() (int64, error) {
++				return memqosReadCgroupInt64(burstableCgroupPath, cgroupMemoryMin)
++			}).WithTimeout(2*time.Minute).WithPolling(5*time.Second).Should(gomega.Equal(int64(0)),
++				"TieredReservation should clear stale Burstable QoS memory.min")
++			gomega.Eventually(ctx, func() (int64, error) {
++				return memqosReadCgroupInt64(burstableCgroupPath, cgroupMemoryLow)
++			}).WithTimeout(2*time.Minute).WithPolling(5*time.Second).Should(gomega.BeNumerically(">", 0),
++				"TieredReservation should set Burstable QoS memory.low")
++
++			// Existing pod and container cgroups are not reconciled after a policy change.
++			// Their Hard policy memory.min values remain until the pods are recreated.
++			gomega.Eventually(ctx, func() (int64, error) {
++				return memqosReadCgroupInt64(podCgroupPath, cgroupMemoryMin)
++			}).WithTimeout(2*time.Minute).WithPolling(5*time.Second).Should(gomega.Equal(podMemoryMinBeforeRestart),
++				"pod memory.min should remain unchanged after switching to TieredReservation")
++			gomega.Eventually(ctx, func() (int64, error) {
++				return memqosReadCgroupInt64(containerCgroupPath, cgroupMemoryMin)
++			}).WithTimeout(2*time.Minute).WithPolling(5*time.Second).Should(gomega.Equal(containerMemoryMinBeforeRestart),
++				"container memory.min should remain unchanged after switching to TieredReservation")
++		})
++
++		ginkgo.It("should reset Hard memory protection at QoS level when switching to None", func(ctx context.Context) {
++			hardCfg := newMemoryQoSConfig(kubeletconfig.HardMemoryReservationPolicy)
++			updateKubeletConfig(ctx, f, hardCfg, true)
++
++			requestsMem := resource.MustParse("128Mi")
++			pod := memqosMakePod("memqos-hard-to-none", f.Namespace.Name,
++				v1.ResourceList{v1.ResourceMemory: requestsMem},
++				v1.ResourceList{v1.ResourceMemory: resource.MustParse("256Mi")},
++			)
++			pod = e2epod.NewPodClient(f).CreateSync(ctx, pod)
++			podCgroupPath := memqosGetPodCgroupPath(pod, cgroupDriver)
++			containerCgroupPath := memqosGetContainerCgroupPath(podCgroupPath, pod.Status.ContainerStatuses[0].ContainerID, cgroupDriver)
++
++			kubepodsCgroupPath := filepath.Join(cgroupRoot, "kubepods")
++			burstableCgroupPath := filepath.Join(cgroupRoot, "kubepods", "burstable")
++			if cgroupDriver == "systemd" {
++				kubepodsCgroupPath = filepath.Join(cgroupRoot, "kubepods.slice")
++				burstableCgroupPath = filepath.Join(cgroupRoot, "kubepods.slice", "kubepods-burstable.slice")
++			}
++
++			gomega.Eventually(ctx, func() (int64, error) {
++				return memqosReadCgroupInt64(kubepodsCgroupPath, cgroupMemoryMin)
++			}).WithTimeout(2*time.Minute).WithPolling(5*time.Second).Should(gomega.BeNumerically(">", 0),
++				"Hard should set kubepods memory.min")
++			gomega.Eventually(ctx, func() (int64, error) {
++				return memqosReadCgroupInt64(burstableCgroupPath, cgroupMemoryMin)
++			}).WithTimeout(2*time.Minute).WithPolling(5*time.Second).Should(gomega.BeNumerically(">", 0),
++				"Hard should set Burstable QoS memory.min")
++
++			ginkgo.By("Switching to None")
++			noneCfg := hardCfg.DeepCopy()
++			noneCfg.FeatureGates["NodeMemoryReservationPolicy"] = false
++			noneCfg.MemoryReservationPolicy = kubeletconfig.NoneMemoryReservationPolicy
++			updateKubeletConfig(ctx, f, noneCfg, true)
++
++			gomega.Eventually(ctx, func() (int64, error) {
++				return memqosReadCgroupInt64(kubepodsCgroupPath, cgroupMemoryMin)
++			}).WithTimeout(2*time.Minute).WithPolling(5*time.Second).Should(gomega.Equal(int64(0)),
++				"None should reset kubepods memory.min")
++			gomega.Eventually(ctx, func() (int64, error) {
++				return memqosReadCgroupInt64(burstableCgroupPath, cgroupMemoryMin)
++			}).WithTimeout(2*time.Minute).WithPolling(5*time.Second).Should(gomega.Equal(int64(0)),
++				"None should reset Burstable QoS memory.min")
++			gomega.Eventually(ctx, func() (int64, error) {
++				return memqosReadCgroupInt64(burstableCgroupPath, cgroupMemoryLow)
++			}).WithTimeout(2*time.Minute).WithPolling(5*time.Second).Should(gomega.Equal(int64(0)),
++				"None should reset Burstable QoS memory.low")
++
++			// Existing pod and container cgroups are not reconciled, but their stale
++			// memory.min values are neutralized by the zeroed QoS parent cgroups.
++			podMemoryMin, err := memqosReadCgroupInt64(podCgroupPath, cgroupMemoryMin)
++			framework.ExpectNoError(err)
++			gomega.Expect(podMemoryMin).To(gomega.Equal(requestsMem.Value()))
++			containerMemoryMin, err := memqosReadCgroupInt64(containerCgroupPath, cgroupMemoryMin)
++			framework.ExpectNoError(err)
++			gomega.Expect(containerMemoryMin).To(gomega.Equal(requestsMem.Value()))
++		})
++
+ 		ginkgo.It("should clear stale memory.high when MemoryQoS is disabled and container is resized", func(ctx context.Context) {
+ 			configureMemoryQoSWithPolicy(ctx, 0.9, kubeletconfig.TieredReservationMemoryReservationPolicy)
+ 
+@@ -764,6 +876,7 @@ var _ = SIGDescribe("MemoryQoS", framework.WithSerial(), func() {
+ 				newCfg.FeatureGates = make(map[string]bool)
+ 			}
+ 			newCfg.FeatureGates["MemoryQoS"] = false
++			newCfg.FeatureGates["NodeMemoryReservationPolicy"] = false
+ 			newCfg.MemoryReservationPolicy = kubeletconfig.NoneMemoryReservationPolicy
+ 			updateKubeletConfig(ctx, f, newCfg, true)
+ 
+@@ -904,6 +1017,7 @@ var _ = SIGDescribe("MemoryQoS", framework.WithSerial(), func() {
+ 				newCfg.FeatureGates = make(map[string]bool)
+ 			}
+ 			newCfg.FeatureGates["MemoryQoS"] = false
++			newCfg.FeatureGates["NodeMemoryReservationPolicy"] = false
+ 			newCfg.MemoryReservationPolicy = kubeletconfig.NoneMemoryReservationPolicy
+ 			updateKubeletConfig(ctx, f, newCfg, true)
+ 
+@@ -1064,6 +1178,95 @@ var _ = SIGDescribe("MemoryQoS", framework.WithSerial(), func() {
+ 			gomega.Expect(podMemMin).To(gomega.Equal(requestsMem.Value()))
+ 		})
+ 
++		ginkgo.DescribeTable("should reconcile QoS memory protection when switching", func(ctx context.Context, policy kubeletconfig.MemoryReservationPolicy, wantPodMemoryLow int64) {
++			cfg := newMemoryQoSConfig(policy)
++			cfg.FeatureGates["NodeMemoryReservationPolicy"] = true
++			updateKubeletConfig(ctx, f, cfg, true)
++
++			requestsMem := resource.MustParse("128Mi")
++			resources := v1.ResourceList{
++				v1.ResourceMemory: requestsMem,
++				v1.ResourceCPU:    resource.MustParse("100m"),
++			}
++			pod := memqosMakePod("memqos-"+strings.ToLower(string(policy))+"-to-tiered", f.Namespace.Name, resources, resources)
++			pod = e2epod.NewPodClient(f).CreateSync(ctx, pod)
++			gomega.Expect(pod.Status.QOSClass).To(gomega.Equal(v1.PodQOSGuaranteed))
++
++			burstableRequestsMem := resource.MustParse("64Mi")
++			burstablePod := memqosMakePod(pod.Name+"-burstable", f.Namespace.Name,
++				v1.ResourceList{v1.ResourceMemory: burstableRequestsMem},
++				v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++			)
++			burstablePod = e2epod.NewPodClient(f).CreateSync(ctx, burstablePod)
++			gomega.Expect(burstablePod.Status.QOSClass).To(gomega.Equal(v1.PodQOSBurstable))
++
++			podCgroupPath := memqosGetPodCgroupPath(pod, cgroupDriver)
++			containerCgroupPath := memqosGetContainerCgroupPath(podCgroupPath, pod.Status.ContainerStatuses[0].ContainerID, cgroupDriver)
++			kubepodsCgroupPath := filepath.Join(cgroupRoot, "kubepods")
++			burstableCgroupPath := filepath.Join(kubepodsCgroupPath, "burstable")
++			if cgroupDriver == "systemd" {
++				kubepodsCgroupPath = filepath.Join(cgroupRoot, "kubepods.slice")
++				burstableCgroupPath = filepath.Join(kubepodsCgroupPath, "kubepods-burstable.slice")
++			}
++
++			ginkgo.By("Verifying memory protection under the initial policy")
++			gomega.Eventually(ctx, func(g gomega.Gomega) {
++				memoryLow, err := memqosReadCgroupInt64(kubepodsCgroupPath, cgroupMemoryLow)
++				g.Expect(err).To(gomega.Succeed())
++				if policy == kubeletconfig.SoftMemoryReservationPolicy {
++					g.Expect(memoryLow).To(gomega.BeNumerically(">=", requestsMem.Value()+burstableRequestsMem.Value()),
++						"Soft should cover both test pods in kubepods memory.low")
++				} else {
++					g.Expect(memoryLow).To(gomega.Equal(int64(0)), "None should clear kubepods memory.low")
++				}
++				for _, path := range []string{kubepodsCgroupPath, podCgroupPath, containerCgroupPath} {
++					memoryMin, err := memqosReadCgroupInt64(path, cgroupMemoryMin)
++					g.Expect(err).To(gomega.Succeed())
++					g.Expect(memoryMin).To(gomega.Equal(int64(0)), "memory.min at %s under %s", path, policy)
++				}
++				for _, path := range []string{podCgroupPath, containerCgroupPath} {
++					memoryLow, err := memqosReadCgroupInt64(path, cgroupMemoryLow)
++					g.Expect(err).To(gomega.Succeed())
++					g.Expect(memoryLow).To(gomega.Equal(wantPodMemoryLow), "memory.low at %s under %s", path, policy)
++				}
++			}).WithTimeout(2 * time.Minute).WithPolling(5 * time.Second).Should(gomega.Succeed())
++
++			ginkgo.By("Switching to TieredReservation")
++			cfg.MemoryReservationPolicy = kubeletconfig.TieredReservationMemoryReservationPolicy
++			updateKubeletConfig(ctx, f, cfg, true)
++
++			ginkgo.By("Verifying QoS-level memory protection follows TieredReservation")
++			gomega.Eventually(ctx, func(g gomega.Gomega) {
++				memoryMin, err := memqosReadCgroupInt64(kubepodsCgroupPath, cgroupMemoryMin)
++				g.Expect(err).To(gomega.Succeed())
++
++				g.Expect(memoryMin).To(gomega.BeNumerically(">=", requestsMem.Value()),
++					"TieredReservation should cover the test Guaranteed request in kubepods memory.min")
++				memoryLow, err := memqosReadCgroupInt64(kubepodsCgroupPath, cgroupMemoryLow)
++				g.Expect(err).To(gomega.Succeed())
++				burstableMemoryLow, err := memqosReadCgroupInt64(burstableCgroupPath, cgroupMemoryLow)
++				g.Expect(err).To(gomega.Succeed())
++				g.Expect(burstableMemoryLow).To(gomega.BeNumerically(">=", burstableRequestsMem.Value()),
++					"TieredReservation should cover the test Burstable request in Burstable QoS memory.low")
++				g.Expect(memoryLow).To(gomega.Equal(burstableMemoryLow),
++					"TieredReservation should set the same memory.low on kubepods and Burstable QoS cgroups")
++			}).WithTimeout(2 * time.Minute).WithPolling(5 * time.Second).Should(gomega.Succeed())
++
++			ginkgo.By("Verifying existing Guaranteed pod cgroups are not reconciled")
++			// Pod and container cgroups retain their creation-time protection until the pod is recreated.
++			for _, path := range []string{podCgroupPath, containerCgroupPath} {
++				memoryMin, err := memqosReadCgroupInt64(path, cgroupMemoryMin)
++				framework.ExpectNoError(err)
++				memoryLow, err := memqosReadCgroupInt64(path, cgroupMemoryLow)
++				framework.ExpectNoError(err)
++				gomega.Expect(memoryMin).To(gomega.Equal(int64(0)), "memory.min at %s after switching from %s", path, policy)
++				gomega.Expect(memoryLow).To(gomega.Equal(wantPodMemoryLow), "memory.low at %s after switching from %s", path, policy)
++			}
++		},
++			ginkgo.Entry("from Soft to TieredReservation", kubeletconfig.SoftMemoryReservationPolicy, int64(128*1024*1024)),
++			ginkgo.Entry("from None to TieredReservation", kubeletconfig.NoneMemoryReservationPolicy, int64(0)),
++		)
++
+ 		ginkgo.It("should clear memory protection at QoS level when switching from TieredReservation to None", func(ctx context.Context) {
+ 			configureMemoryQoSWithPolicy(ctx, 0.9, kubeletconfig.TieredReservationMemoryReservationPolicy)
+ 
+@@ -1348,6 +1551,7 @@ var _ = SIGDescribe("MemoryQoS", framework.WithSerial(), func() {
+ 				newCfg.FeatureGates = make(map[string]bool)
+ 			}
+ 			newCfg.FeatureGates["MemoryQoS"] = false
++			newCfg.FeatureGates["NodeMemoryReservationPolicy"] = false
+ 			newCfg.MemoryReservationPolicy = kubeletconfig.NoneMemoryReservationPolicy
+ 			framework.ExpectNoError(e2enodekubelet.WriteKubeletConfigFile(newCfg))
+ 			restartKubelet(ctx, true)

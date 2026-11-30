@@ -1,0 +1,68 @@
+diff --git a/pkg/features/kube_features.go b/pkg/features/kube_features.go
+index 6081d1f28cd58..7767f0d3feeb3 100644
+--- a/pkg/features/kube_features.go
++++ b/pkg/features/kube_features.go
+@@ -2323,7 +2323,7 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 	},
+ 
+ 	genericfeatures.WatchCacheStallResume: {
+-		{Version: version.MustParse("1.38"), Default: false, PreRelease: featuregate.Alpha},
++		{Version: version.MustParse("1.38"), Default: true, PreRelease: featuregate.Beta},
+ 	},
+ 
+ 	genericfeatures.WatchFromStorageWithoutPrevKV: {
+diff --git a/staging/src/k8s.io/apiserver/pkg/features/kube_features.go b/staging/src/k8s.io/apiserver/pkg/features/kube_features.go
+index 801646c8a3904..149fa2bcc397f 100644
+--- a/staging/src/k8s.io/apiserver/pkg/features/kube_features.go
++++ b/staging/src/k8s.io/apiserver/pkg/features/kube_features.go
+@@ -559,7 +559,7 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 	},
+ 
+ 	WatchCacheStallResume: {
+-		{Version: version.MustParse("1.38"), Default: false, PreRelease: featuregate.Alpha},
++		{Version: version.MustParse("1.38"), Default: true, PreRelease: featuregate.Beta},
+ 	},
+ 
+ 	WatchFromStorageWithoutPrevKV: {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+index 6635ef43e4efd..c9c5c3479516b 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+@@ -3133,6 +3133,8 @@ func (b *stopDuringDispatchBudget) returnUnused(_ time.Duration) {
+ // Stop, a draining close would leave the watcher goroutine waiting forever to
+ // send to a client that is gone.
+ func TestWatchListStopDuringDispatch(t *testing.T) {
++	// Exercises dispatchTimeoutBudget, which is unused when WatchCacheStallResume is enabled.
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.WatchCacheStallResume, false)
+ 	cachertesting.ForceRequestWatchProgressSupport(t)
+ 	// Only this goroutine counts. Etcd clients of earlier tests can start
+ 	// goroutines at any time, so goleak may report those as well.
+diff --git a/test/compatibility_lifecycle/reference/feature_list.md b/test/compatibility_lifecycle/reference/feature_list.md
+index 458585bd15225..587045f2f0d68 100644
+--- a/test/compatibility_lifecycle/reference/feature_list.md
++++ b/test/compatibility_lifecycle/reference/feature_list.md
+@@ -236,7 +236,7 @@
+ | VolumeBindMountOptions |  |  | 1.37– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbVolumeBindMountOptions%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbVolumeBindMountOptions%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | VolumeLimitScaling | :ballot_box_with_check:&nbsp;1.37+ |  | 1.35–1.36 | 1.37– |  |  |  | [code](https://cs.k8s.io/?q=%5CbVolumeLimitScaling%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbVolumeLimitScaling%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | WatchCacheInitializationPostStartHook | :ballot_box_with_check:&nbsp;1.36+ | :closed_lock_with_key:&nbsp;1.37+ |  | 1.31–1.36 | 1.37– |  |  | [code](https://cs.k8s.io/?q=%5CbWatchCacheInitializationPostStartHook%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWatchCacheInitializationPostStartHook%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+-| WatchCacheStallResume |  |  | 1.38– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbWatchCacheStallResume%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWatchCacheStallResume%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
++| WatchCacheStallResume | :ballot_box_with_check:&nbsp;1.38+ |  |  | 1.38– |  |  |  | [code](https://cs.k8s.io/?q=%5CbWatchCacheStallResume%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWatchCacheStallResume%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | WatchFromStorageWithoutPrevKV | :ballot_box_with_check:&nbsp;1.38+ |  |  | 1.38– |  |  |  | [code](https://cs.k8s.io/?q=%5CbWatchFromStorageWithoutPrevKV%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWatchFromStorageWithoutPrevKV%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | WatchList | :ballot_box_with_check:&nbsp;1.32+ |  | 1.27–1.31 | 1.32– |  |  |  | [code](https://cs.k8s.io/?q=%5CbWatchList%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWatchList%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | WatchListClient | :ballot_box_with_check:&nbsp;1.35+ |  |  | 1.30– |  |  |  | [code](https://cs.k8s.io/?q=%5CbWatchListClient%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWatchListClient%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+diff --git a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+index ab22d45ae4155..6306a71bf6cc9 100644
+--- a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
++++ b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+@@ -2157,9 +2157,9 @@
+     version: "1.37"
+ - name: WatchCacheStallResume
+   versionedSpecs:
+-  - default: false
++  - default: true
+     lockToDefault: false
+-    preRelease: Alpha
++    preRelease: Beta
+     version: "1.38"
+ - name: WatchFromStorageWithoutPrevKV
+   versionedSpecs:

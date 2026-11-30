@@ -1,0 +1,496 @@
+diff --git a/cmd/kube-controller-manager/app/core.go b/cmd/kube-controller-manager/app/core.go
+index e3b5b97e0b944..0d998134ae656 100644
+--- a/cmd/kube-controller-manager/app/core.go
++++ b/cmd/kube-controller-manager/app/core.go
+@@ -172,22 +172,21 @@ func newNodeLifecycleController(ctx context.Context, controllerContext Controlle
+ 		return nil, err
+ 	}
+ 
+-	nlc, err := lifecyclecontroller.NewNodeLifecycleController(
+-		ctx,
+-		controllerContext.InformerFactory.Coordination().V1().Leases(),
+-		controllerContext.InformerFactory.Core().V1().Pods(),
+-		controllerContext.InformerFactory.Core().V1().Nodes(),
+-		controllerContext.InformerFactory.Apps().V1().DaemonSets(),
++	nlc, err := lifecyclecontroller.NewNodeLifecycleController(ctx, lifecyclecontroller.ControllerOptions{
++		LeaseInformer:     controllerContext.InformerFactory.Coordination().V1().Leases(),
++		PodInformer:       controllerContext.InformerFactory.Core().V1().Pods(),
++		NodeInformer:      controllerContext.InformerFactory.Core().V1().Nodes(),
++		DaemonSetInformer: controllerContext.InformerFactory.Apps().V1().DaemonSets(),
+ 		// node lifecycle controller uses existing cluster role from node-controller
+-		client,
+-		controllerContext.ComponentConfig.NodeLifecycleController.NodeMonitorPeriod.Duration,
+-		controllerContext.ComponentConfig.NodeLifecycleController.NodeStartupGracePeriod.Duration,
+-		controllerContext.ComponentConfig.NodeLifecycleController.NodeMonitorGracePeriod.Duration,
+-		controllerContext.ComponentConfig.NodeLifecycleController.NodeEvictionRate,
+-		controllerContext.ComponentConfig.NodeLifecycleController.SecondaryNodeEvictionRate,
+-		controllerContext.ComponentConfig.NodeLifecycleController.LargeClusterSizeThreshold,
+-		controllerContext.ComponentConfig.NodeLifecycleController.UnhealthyZoneThreshold,
+-	)
++		KubeClient:                  client,
++		NodeMonitorPeriod:           controllerContext.ComponentConfig.NodeLifecycleController.NodeMonitorPeriod.Duration,
++		NodeStartupGracePeriod:      controllerContext.ComponentConfig.NodeLifecycleController.NodeStartupGracePeriod.Duration,
++		NodeMonitorGracePeriod:      controllerContext.ComponentConfig.NodeLifecycleController.NodeMonitorGracePeriod.Duration,
++		EvictionLimiterQPS:          controllerContext.ComponentConfig.NodeLifecycleController.NodeEvictionRate,
++		SecondaryEvictionLimiterQPS: controllerContext.ComponentConfig.NodeLifecycleController.SecondaryNodeEvictionRate,
++		LargeClusterThreshold:       controllerContext.ComponentConfig.NodeLifecycleController.LargeClusterSizeThreshold,
++		UnhealthyZoneThreshold:      controllerContext.ComponentConfig.NodeLifecycleController.UnhealthyZoneThreshold,
++	})
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/pkg/controller/nodelifecycle/node_lifecycle_controller.go b/pkg/controller/nodelifecycle/node_lifecycle_controller.go
+index 252be989e4105..0eb395b49be00 100644
+--- a/pkg/controller/nodelifecycle/node_lifecycle_controller.go
++++ b/pkg/controller/nodelifecycle/node_lifecycle_controller.go
+@@ -308,49 +308,71 @@ type Controller struct {
+ 	podUpdateQueue  workqueue.TypedRateLimitingInterface[podUpdateItem]
+ }
+ 
++// ControllerOptions holds options for creating a node lifecycle controller.
++type ControllerOptions struct {
++	LeaseInformer               coordinformers.LeaseInformer
++	PodInformer                 coreinformers.PodInformer
++	NodeInformer                coreinformers.NodeInformer
++	DaemonSetInformer           appsv1informers.DaemonSetInformer
++	KubeClient                  clientset.Interface
++	NodeMonitorPeriod           time.Duration
++	NodeStartupGracePeriod      time.Duration
++	NodeMonitorGracePeriod      time.Duration
++	EvictionLimiterQPS          float32
++	SecondaryEvictionLimiterQPS float32
++	LargeClusterThreshold       int32
++	UnhealthyZoneThreshold      float32
++}
++
++func (o *ControllerOptions) validate() error {
++	var errs []error
++	if o.LeaseInformer == nil {
++		errs = append(errs, errors.New("LeaseInformer cannot be nil"))
++	}
++	if o.PodInformer == nil {
++		errs = append(errs, errors.New("PodInformer cannot be nil"))
++	}
++	if o.NodeInformer == nil {
++		errs = append(errs, errors.New("NodeInformer cannot be nil"))
++	}
++	if o.DaemonSetInformer == nil {
++		errs = append(errs, errors.New("DaemonSetInformer cannot be nil"))
++	}
++	return errors.Join(errs...)
++}
++
+ // NewNodeLifecycleController returns a new taint controller.
+-func NewNodeLifecycleController(
+-	ctx context.Context,
+-	leaseInformer coordinformers.LeaseInformer,
+-	podInformer coreinformers.PodInformer,
+-	nodeInformer coreinformers.NodeInformer,
+-	daemonSetInformer appsv1informers.DaemonSetInformer,
+-	kubeClient clientset.Interface,
+-	nodeMonitorPeriod time.Duration,
+-	nodeStartupGracePeriod time.Duration,
+-	nodeMonitorGracePeriod time.Duration,
+-	evictionLimiterQPS float32,
+-	secondaryEvictionLimiterQPS float32,
+-	largeClusterThreshold int32,
+-	unhealthyZoneThreshold float32,
+-) (*Controller, error) {
++func NewNodeLifecycleController(ctx context.Context, opts ControllerOptions) (*Controller, error) {
+ 	logger := klog.FromContext(ctx)
+-	if kubeClient == nil {
++	if opts.KubeClient == nil {
+ 		logger.Error(nil, "kubeClient is nil when starting nodelifecycle Controller")
+ 		klog.FlushAndExit(klog.ExitFlushTimeout, 1)
+ 	}
++	if err := opts.validate(); err != nil {
++		return nil, err
++	}
+ 
+ 	eventBroadcaster := record.NewBroadcaster(record.WithContext(ctx))
+ 	recorder := eventBroadcaster.NewRecorder(scheme.Scheme, v1.EventSource{Component: "node-controller"})
+ 
+ 	nc := &Controller{
+-		kubeClient:                  kubeClient,
++		kubeClient:                  opts.KubeClient,
+ 		now:                         metav1.Now,
+ 		knownNodeSet:                make(map[string]*v1.Node),
+ 		nodeHealthMap:               newNodeHealthMap(),
+ 		broadcaster:                 eventBroadcaster,
+ 		recorder:                    recorder,
+-		nodeMonitorPeriod:           nodeMonitorPeriod,
+-		nodeStartupGracePeriod:      nodeStartupGracePeriod,
+-		nodeMonitorGracePeriod:      nodeMonitorGracePeriod,
++		nodeMonitorPeriod:           opts.NodeMonitorPeriod,
++		nodeStartupGracePeriod:      opts.NodeStartupGracePeriod,
++		nodeMonitorGracePeriod:      opts.NodeMonitorGracePeriod,
+ 		nodeUpdateWorkerSize:        nodeUpdateWorkerSize,
+ 		zoneNoExecuteTainter:        make(map[string]*scheduler.RateLimitedTimedQueue),
+ 		nodesToRetry:                sync.Map{},
+ 		zoneStates:                  make(map[string]ZoneState),
+-		evictionLimiterQPS:          evictionLimiterQPS,
+-		secondaryEvictionLimiterQPS: secondaryEvictionLimiterQPS,
+-		largeClusterThreshold:       largeClusterThreshold,
+-		unhealthyZoneThreshold:      unhealthyZoneThreshold,
++		evictionLimiterQPS:          opts.EvictionLimiterQPS,
++		secondaryEvictionLimiterQPS: opts.SecondaryEvictionLimiterQPS,
++		largeClusterThreshold:       opts.LargeClusterThreshold,
++		unhealthyZoneThreshold:      opts.UnhealthyZoneThreshold,
+ 		nodeUpdateQueue:             workqueue.NewTypedWithConfig(workqueue.TypedQueueConfig[string]{Name: "node_lifecycle_controller"}),
+ 		podUpdateQueue: workqueue.NewTypedRateLimitingQueueWithConfig(
+ 			workqueue.DefaultTypedControllerRateLimiter[podUpdateItem](),
+@@ -365,7 +387,7 @@ func NewNodeLifecycleController(
+ 	nc.enterFullDisruptionFunc = nc.HealthyQPSFunc
+ 	nc.computeZoneStateFunc = nc.ComputeZoneState
+ 
+-	_, _ = podInformer.Informer().AddEventHandlerWithOptions(cache.ResourceEventHandlerFuncs{
++	_, _ = opts.PodInformer.Informer().AddEventHandlerWithOptions(cache.ResourceEventHandlerFuncs{
+ 		AddFunc: func(obj interface{}) {
+ 			pod := obj.(*v1.Pod)
+ 			nc.podUpdated(nil, pod)
+@@ -376,9 +398,11 @@ func NewNodeLifecycleController(
+ 			nc.podUpdated(prevPod, newPod)
+ 		},
+ 	}, cache.HandlerOptions{Logger: &logger})
+-	nc.podInformerSynced = podInformer.Informer().HasSynced
+-	controller.AddPodNodeNameIndexer(podInformer.Informer())
+-	podIndexer := podInformer.Informer().GetIndexer()
++	nc.podInformerSynced = opts.PodInformer.Informer().HasSynced
++	if err := controller.AddPodNodeNameIndexer(opts.PodInformer.Informer()); err != nil {
++		return nil, fmt.Errorf("failed to add pod nodeName indexer: %w", err)
++	}
++	podIndexer := opts.PodInformer.Informer().GetIndexer()
+ 	nc.getPodsAssignedToNode = func(nodeName string) ([]*v1.Pod, error) {
+ 		objs, err := podIndexer.ByIndex(controller.PodNodeNameKeyIndex, nodeName)
+ 		if err != nil {
+@@ -394,11 +418,11 @@ func NewNodeLifecycleController(
+ 		}
+ 		return pods, nil
+ 	}
+-	nc.podLister = podInformer.Lister()
+-	nc.nodeLister = nodeInformer.Lister()
++	nc.podLister = opts.PodInformer.Lister()
++	nc.nodeLister = opts.NodeInformer.Lister()
+ 
+ 	logger.Info("Controller will reconcile labels")
+-	_, _ = nodeInformer.Informer().AddEventHandlerWithOptions(cache.ResourceEventHandlerFuncs{
++	_, _ = opts.NodeInformer.Informer().AddEventHandlerWithOptions(cache.ResourceEventHandlerFuncs{
+ 		AddFunc: controllerutil.CreateAddNodeHandler(func(node *v1.Node) error {
+ 			nc.nodeUpdateQueue.Add(node.Name)
+ 			return nil
+@@ -413,17 +437,17 @@ func NewNodeLifecycleController(
+ 		}),
+ 	}, cache.HandlerOptions{Logger: &logger})
+ 
+-	nc.leaseLister = leaseInformer.Lister()
+-	nc.leaseInformerSynced = leaseInformer.Informer().HasSynced
++	nc.leaseLister = opts.LeaseInformer.Lister()
++	nc.leaseInformerSynced = opts.LeaseInformer.Informer().HasSynced
+ 
+-	nc.nodeInformerSynced = nodeInformer.Informer().HasSynced
++	nc.nodeInformerSynced = opts.NodeInformer.Informer().HasSynced
+ 
+-	nc.daemonSetStore = daemonSetInformer.Lister()
+-	nc.daemonSetInformerSynced = daemonSetInformer.Informer().HasSynced
++	nc.daemonSetStore = opts.DaemonSetInformer.Lister()
++	nc.daemonSetInformerSynced = opts.DaemonSetInformer.Informer().HasSynced
+ 
+ 	if utilfeature.DefaultFeatureGate.Enabled(features.NodeControllerLeaseCircuitBreaker) {
+ 		nc.consistencyStore = consistencyutil.NewConsistencyStore(map[schema.GroupResource]consistencyutil.LastSyncRVGetter{
+-			leaseResource: leaseInformer.Informer().GetStore(),
++			leaseResource: opts.LeaseInformer.Informer().GetStore(),
+ 		})
+ 	} else {
+ 		nc.consistencyStore = consistencyutil.NewNoopConsistencyStore()
+diff --git a/pkg/controller/nodelifecycle/node_lifecycle_controller_test.go b/pkg/controller/nodelifecycle/node_lifecycle_controller_test.go
+index 8200b53ef8589..cce9556f02450 100644
+--- a/pkg/controller/nodelifecycle/node_lifecycle_controller_test.go
++++ b/pkg/controller/nodelifecycle/node_lifecycle_controller_test.go
+@@ -153,21 +153,20 @@ func newNodeLifecycleControllerFromClient(
+ 	daemonSetInformer := factory.Apps().V1().DaemonSets()
+ 	podInformer := factory.Core().V1().Pods()
+ 
+-	nc, err := NewNodeLifecycleController(
+-		ctx,
+-		leaseInformer,
+-		podInformer,
+-		nodeInformer,
+-		daemonSetInformer,
+-		kubeClient,
+-		nodeMonitorPeriod,
+-		nodeStartupGracePeriod,
+-		nodeMonitorGracePeriod,
+-		evictionLimiterQPS,
+-		secondaryEvictionLimiterQPS,
+-		largeClusterThreshold,
+-		unhealthyZoneThreshold,
+-	)
++	nc, err := NewNodeLifecycleController(ctx, ControllerOptions{
++		LeaseInformer:               leaseInformer,
++		PodInformer:                 podInformer,
++		NodeInformer:                nodeInformer,
++		DaemonSetInformer:           daemonSetInformer,
++		KubeClient:                  kubeClient,
++		NodeMonitorPeriod:           nodeMonitorPeriod,
++		NodeStartupGracePeriod:      nodeStartupGracePeriod,
++		NodeMonitorGracePeriod:      nodeMonitorGracePeriod,
++		EvictionLimiterQPS:          evictionLimiterQPS,
++		SecondaryEvictionLimiterQPS: secondaryEvictionLimiterQPS,
++		LargeClusterThreshold:       largeClusterThreshold,
++		UnhealthyZoneThreshold:      unhealthyZoneThreshold,
++	})
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -4156,3 +4155,88 @@ func TestProcessPodMarkPodNotReady(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestNewNodeLifecycleControllerValidation(t *testing.T) {
++	validOpts := func(kubeClient clientset.Interface) (ControllerOptions, informers.SharedInformerFactory) {
++		factory := informers.NewSharedInformerFactory(kubeClient, controller.NoResyncPeriodFunc())
++		return ControllerOptions{
++			LeaseInformer:               factory.Coordination().V1().Leases(),
++			PodInformer:                 factory.Core().V1().Pods(),
++			NodeInformer:                factory.Core().V1().Nodes(),
++			DaemonSetInformer:           factory.Apps().V1().DaemonSets(),
++			KubeClient:                  kubeClient,
++			NodeMonitorPeriod:           testNodeMonitorPeriod,
++			NodeStartupGracePeriod:      testNodeStartupGracePeriod,
++			NodeMonitorGracePeriod:      testNodeMonitorGracePeriod,
++			EvictionLimiterQPS:          testRateLimiterQPS,
++			SecondaryEvictionLimiterQPS: testRateLimiterQPS,
++			LargeClusterThreshold:       testLargeClusterThreshold,
++			UnhealthyZoneThreshold:      testUnhealthyThreshold,
++		}, factory
++	}
++
++	cases := []struct {
++		name    string
++		mutate  func(t *testing.T, ctx context.Context, opts *ControllerOptions, factory informers.SharedInformerFactory)
++		wantErr bool
++	}{
++		{
++			name:    "valid options",
++			mutate:  func(_ *testing.T, _ context.Context, _ *ControllerOptions, _ informers.SharedInformerFactory) {},
++			wantErr: false,
++		},
++		{
++			name: "nil LeaseInformer",
++			mutate: func(_ *testing.T, _ context.Context, opts *ControllerOptions, _ informers.SharedInformerFactory) {
++				opts.LeaseInformer = nil
++			},
++			wantErr: true,
++		},
++		{
++			name: "nil PodInformer",
++			mutate: func(_ *testing.T, _ context.Context, opts *ControllerOptions, _ informers.SharedInformerFactory) {
++				opts.PodInformer = nil
++			},
++			wantErr: true,
++		},
++		{
++			name: "nil NodeInformer",
++			mutate: func(_ *testing.T, _ context.Context, opts *ControllerOptions, _ informers.SharedInformerFactory) {
++				opts.NodeInformer = nil
++			},
++			wantErr: true,
++		},
++		{
++			name: "nil DaemonSetInformer",
++			mutate: func(_ *testing.T, _ context.Context, opts *ControllerOptions, _ informers.SharedInformerFactory) {
++				opts.DaemonSetInformer = nil
++			},
++			wantErr: true,
++		},
++		{
++			name: "stopped pod informer without nodeName indexer",
++			mutate: func(_ *testing.T, _ context.Context, opts *ControllerOptions, factory informers.SharedInformerFactory) {
++				_ = opts.PodInformer.Informer()
++				stopCh := make(chan struct{})
++				factory.Start(stopCh)
++				close(stopCh)
++				factory.Shutdown()
++			},
++			wantErr: true,
++		},
++	}
++
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			tCtx := ktesting.Init(t)
++			kubeClient := fake.NewSimpleClientset()
++			opts, factory := validOpts(kubeClient)
++			tc.mutate(t, tCtx, &opts, factory)
++
++			_, err := NewNodeLifecycleController(tCtx, opts)
++			if (err != nil) != tc.wantErr {
++				t.Fatalf("NewNodeLifecycleController() error = %v, wantErr %v", err, tc.wantErr)
++			}
++		})
++	}
++}
+diff --git a/test/integration/node/lifecycle_test.go b/test/integration/node/lifecycle_test.go
+index 719492ed17c2f..c22490e1744d5 100644
+--- a/test/integration/node/lifecycle_test.go
++++ b/test/integration/node/lifecycle_test.go
+@@ -113,21 +113,20 @@ func TestEvictionForNoExecuteTaintAddedByUser(t *testing.T) {
+ 			externalInformers := informers.NewSharedInformerFactory(externalClientset, time.Second)
+ 
+ 			// Start NodeLifecycleController for taint.
+-			nc, err := nodelifecycle.NewNodeLifecycleController(
+-				testCtx.Ctx,
+-				externalInformers.Coordination().V1().Leases(),
+-				externalInformers.Core().V1().Pods(),
+-				externalInformers.Core().V1().Nodes(),
+-				externalInformers.Apps().V1().DaemonSets(),
+-				cs,
+-				1*time.Second,    // Node monitor grace period
+-				time.Minute,      // Node startup grace period
+-				time.Millisecond, // Node monitor period
+-				100,              // Eviction limiter QPS
+-				100,              // Secondary eviction limiter QPS
+-				50,               // Large cluster threshold
+-				0.55,             // Unhealthy zone threshold
+-			)
++			nc, err := nodelifecycle.NewNodeLifecycleController(testCtx.Ctx, nodelifecycle.ControllerOptions{
++				LeaseInformer:               externalInformers.Coordination().V1().Leases(),
++				PodInformer:                 externalInformers.Core().V1().Pods(),
++				NodeInformer:                externalInformers.Core().V1().Nodes(),
++				DaemonSetInformer:           externalInformers.Apps().V1().DaemonSets(),
++				KubeClient:                  cs,
++				NodeMonitorPeriod:           1 * time.Second,
++				NodeStartupGracePeriod:      time.Minute,
++				NodeMonitorGracePeriod:      time.Millisecond,
++				EvictionLimiterQPS:          100,
++				SecondaryEvictionLimiterQPS: 100,
++				LargeClusterThreshold:       50,
++				UnhealthyZoneThreshold:      0.55,
++			})
+ 			if err != nil {
+ 				t.Fatalf("Failed to create node controller: %v", err)
+ 			}
+@@ -282,21 +281,20 @@ func TestTaintBasedEvictions(t *testing.T) {
+ 			cs := testCtx.ClientSet
+ 
+ 			// Start NodeLifecycleController for taint.
+-			nc, err := nodelifecycle.NewNodeLifecycleController(
+-				testCtx.Ctx,
+-				externalInformers.Coordination().V1().Leases(),
+-				externalInformers.Core().V1().Pods(),
+-				externalInformers.Core().V1().Nodes(),
+-				externalInformers.Apps().V1().DaemonSets(),
+-				cs,
+-				1*time.Second,    // Node monitor grace period
+-				time.Minute,      // Node startup grace period
+-				time.Millisecond, // Node monitor period
+-				100,              // Eviction limiter QPS
+-				100,              // Secondary eviction limiter QPS
+-				50,               // Large cluster threshold
+-				0.55,             // Unhealthy zone threshold
+-			)
++			nc, err := nodelifecycle.NewNodeLifecycleController(testCtx.Ctx, nodelifecycle.ControllerOptions{
++				LeaseInformer:               externalInformers.Coordination().V1().Leases(),
++				PodInformer:                 externalInformers.Core().V1().Pods(),
++				NodeInformer:                externalInformers.Core().V1().Nodes(),
++				DaemonSetInformer:           externalInformers.Apps().V1().DaemonSets(),
++				KubeClient:                  cs,
++				NodeMonitorPeriod:           1 * time.Second,
++				NodeStartupGracePeriod:      time.Minute,
++				NodeMonitorGracePeriod:      time.Millisecond,
++				EvictionLimiterQPS:          100,
++				SecondaryEvictionLimiterQPS: 100,
++				LargeClusterThreshold:       50,
++				UnhealthyZoneThreshold:      0.55,
++			})
+ 			if err != nil {
+ 				t.Fatalf("Failed to create node controller: %v", err)
+ 			}
+diff --git a/test/integration/node/robustness_test.go b/test/integration/node/robustness_test.go
+index 47a450d434889..8bfebf11b2a43 100644
+--- a/test/integration/node/robustness_test.go
++++ b/test/integration/node/robustness_test.go
+@@ -86,21 +86,20 @@ func TestLeaseReconcileRobustnessMatrix(t *testing.T) {
+ 		leaseInformer := informerFactory.Coordination().V1().Leases()
+ 		dsInformer := fixture.WrapDaemonSetInformer(informerFactory.Apps().V1().DaemonSets())
+ 
+-		nc, err := nodelifecycle.NewNodeLifecycleController(
+-			fixture.Context(),
+-			leaseInformer,
+-			podInformer,
+-			nodeInformer,
+-			dsInformer,
+-			fixture.ClientSet(),
+-			100*time.Millisecond,   // node monitor period
+-			time.Minute,            // node startup grace period
+-			nodeMonitorGracePeriod, // node monitor grace period
+-			100,                    // Eviction limiter QPS
+-			100,                    // Secondary eviction limiter QPS
+-			50,                     // Large cluster threshold
+-			0.55,                   // Unhealthy zone threshold
+-		)
++		nc, err := nodelifecycle.NewNodeLifecycleController(fixture.Context(), nodelifecycle.ControllerOptions{
++			LeaseInformer:               leaseInformer,
++			PodInformer:                 podInformer,
++			NodeInformer:                nodeInformer,
++			DaemonSetInformer:           dsInformer,
++			KubeClient:                  fixture.ClientSet(),
++			NodeMonitorPeriod:           100 * time.Millisecond,
++			NodeStartupGracePeriod:      time.Minute,
++			NodeMonitorGracePeriod:      nodeMonitorGracePeriod,
++			EvictionLimiterQPS:          100,
++			SecondaryEvictionLimiterQPS: 100,
++			LargeClusterThreshold:       50,
++			UnhealthyZoneThreshold:      0.55,
++		})
+ 		if err != nil {
+ 			tCtx.Fatalf("Failed to create NodeLifecycle controller: %v", err)
+ 		}
+diff --git a/test/integration/scheduler/taint/taint_test.go b/test/integration/scheduler/taint/taint_test.go
+index 848b97b25335e..a39b37997ba2a 100644
+--- a/test/integration/scheduler/taint/taint_test.go
++++ b/test/integration/scheduler/taint/taint_test.go
+@@ -80,21 +80,20 @@ func TestTaintNodeByCondition(t *testing.T) {
+ 	nsName := testCtx.NS.Name
+ 
+ 	// Start NodeLifecycleController for taint.
+-	nc, err := nodelifecycle.NewNodeLifecycleController(
+-		testCtx.Ctx,
+-		externalInformers.Coordination().V1().Leases(),
+-		externalInformers.Core().V1().Pods(),
+-		externalInformers.Core().V1().Nodes(),
+-		externalInformers.Apps().V1().DaemonSets(),
+-		cs,
+-		time.Hour,   // Node monitor grace period
+-		time.Second, // Node startup grace period
+-		time.Second, // Node monitor period
+-		100,         // Eviction limiter QPS
+-		100,         // Secondary eviction limiter QPS
+-		100,         // Large cluster threshold
+-		100,         // Unhealthy zone threshold
+-	)
++	nc, err := nodelifecycle.NewNodeLifecycleController(testCtx.Ctx, nodelifecycle.ControllerOptions{
++		LeaseInformer:               externalInformers.Coordination().V1().Leases(),
++		PodInformer:                 externalInformers.Core().V1().Pods(),
++		NodeInformer:                externalInformers.Core().V1().Nodes(),
++		DaemonSetInformer:           externalInformers.Apps().V1().DaemonSets(),
++		KubeClient:                  cs,
++		NodeMonitorPeriod:           time.Hour,
++		NodeStartupGracePeriod:      time.Second,
++		NodeMonitorGracePeriod:      time.Second,
++		EvictionLimiterQPS:          100,
++		SecondaryEvictionLimiterQPS: 100,
++		LargeClusterThreshold:       100,
++		UnhealthyZoneThreshold:      100,
++	})
+ 	if err != nil {
+ 		t.Errorf("Failed to create node controller: %v", err)
+ 		return
+
+diff --git a/src/ajax.js b/src/ajax.js
+--- a/src/ajax.js
++++ b/src/ajax.js
+@@ -10,3 +10,3 @@
+-	timeout: 0,
++	timeout: 30000,

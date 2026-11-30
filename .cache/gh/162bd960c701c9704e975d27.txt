@@ -1,0 +1,152 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
+index 1b854d71fdb57..00a759f580e17 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
+@@ -589,7 +589,10 @@ func TestWatch(t *testing.T) {
+ 				// TODO(#109831): Enable use of this test and run it.
+ 			})
+ 			t.Run("WatchContextCancel", func(t *testing.T) {
+-				// TODO(#109831): Enable use of this test and run it.
++				t.Parallel()
++				ctx, cacher, terminate := testSetup(t)
++				t.Cleanup(terminate)
++				storagetesting.RunTestWatchContextCancel(ctx, t, cacher)
+ 			})
+ 			t.Run("WatcherTimeout", func(t *testing.T) {
+ 				ctx, cacher, terminate := testSetup(t)
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+index 7ad1d3ebc9af9..10fd64069624d 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+@@ -901,6 +901,7 @@ func TestEmptyWatchEventCache(t *testing.T) {
+ 				Predicate:       storage.Everything,
+ 				Recursive:       true,
+ 			}
++			opts.Predicate.AllowWatchBookmarks = true
+ 			watcher, err := cacher.Watch(context.Background(), "/pods/test-ns", opts)
+ 			if err != nil {
+ 				t.Fatalf("Failed to create watch: %v", err)
+@@ -918,6 +919,19 @@ func TestEmptyWatchEventCache(t *testing.T) {
+ 				if e, a := tt.expectedEvent.Object, event.Object; !apiequality.Semantic.DeepDerivative(e, a) {
+ 					t.Errorf("Expected: %#v, got: %#v", e, a)
+ 				}
++				select {
++				case event, ok := <-watcher.ResultChan():
++					if ok {
++						t.Errorf("Expected ResultChan() to be closed after error event, got: %#v", event)
++					}
++				case <-time.After(wait.ForeverTestTimeout):
++					t.Errorf("Timed out waiting for ResultChan() to close")
++				}
++				cacher.Lock()
++				if len(cacher.watchers.scopeWatchers) != 0 || len(cacher.watchers.indexWatchers) != 0 || len(cacher.bookmarkWatchers.watchersBuckets) != 0 {
++					t.Errorf("Expected no watchers registered in cacher, got: %#v, %#v", cacher.watchers, cacher.bookmarkWatchers)
++				}
++				cacher.Unlock()
+ 			case <-time.After(1 * time.Second):
+ 				// the watch was established otherwise
+ 				// we would be blocking on cache.Watch(...)
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/utils.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/utils.go
+index 815e5e65c4a19..bd4b5cf194c3f 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/utils.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/utils.go
+@@ -261,6 +261,9 @@ func testCheckStop(t *testing.T, w watch.Interface) {
+ func TestCheckResultsInStrictOrder(t *testing.T, w watch.Interface, expectedEvents []watch.Event) {
+ 	for _, expectedEvent := range expectedEvents {
+ 		testCheckResult(t, w, &expectedEvent)
++		if expectedEvent.Type == watch.Error {
++			testCheckStop(t, w)
++		}
+ 	}
+ }
+ 
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go
+index f2fcc35afe3f4..a34f2441ccd2e 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go
+@@ -369,6 +369,7 @@ func RunTestWatchFromZero(ctx context.Context, t *testing.T, store storage.Inter
+ 			t.Errorf("expected: %#v; got %#v", &expiredError, actualEvent.Object)
+ 		}
+ 	})
++	testCheckStop(t, tooOldWatcher)
+ }
+ 
+ func RunTestDeleteTriggerWatch(ctx context.Context, t *testing.T, store storage.Interface) {
+@@ -565,19 +566,13 @@ func RunTestWatchContextCancel(ctx context.Context, t *testing.T, store storage.
+ 	w, err := store.Watch(canceledCtx, "/pods/not-existing", storage.ListOptions{
+ 		ResourceVersion: "0",
+ 		Predicate:       storage.Everything,
++		Recursive:       true,
+ 	})
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+ 
+-	select {
+-	case _, ok := <-w.ResultChan():
+-		if ok {
+-			t.Error("ResultChan() should be closed")
+-		}
+-	case <-time.After(wait.ForeverTestTimeout):
+-		t.Errorf("timeout after %v", wait.ForeverTestTimeout)
+-	}
++	testCheckStop(t, w)
+ }
+ 
+ func RunTestWatcherTimeout(ctx context.Context, t *testing.T, store storage.Interface) {
+@@ -2490,6 +2485,8 @@ func RunTestWatchResync(ctx context.Context, t *testing.T, store storage.Interfa
+ 	initialBookmarkWithPod2RV := watch.Event{Type: watch.Bookmark, Object: &example.Pod{ObjectMeta: metav1.ObjectMeta{ResourceVersion: pod2.ResourceVersion, Annotations: map[string]string{metav1.InitialEventsAnnotationKey: "true"}}}}
+ 	initialBookmarkWithPod3RV := watch.Event{Type: watch.Bookmark, Object: &example.Pod{ObjectMeta: metav1.ObjectMeta{ResourceVersion: pod3.ResourceVersion, Annotations: map[string]string{metav1.InitialEventsAnnotationKey: "true"}}}}
+ 	bookmarkWithPod3RV := watch.Event{Type: watch.Bookmark, Object: &example.Pod{ObjectMeta: metav1.ObjectMeta{ResourceVersion: pod3.ResourceVersion}}}
++	expiredEtcdError := watch.Event{Type: watch.Error, Object: &errors.NewResourceExpired("The resourceVersion for the provided watch is too old.").ErrStatus}
++	expiredCacherError := watch.Event{Type: watch.Error, Object: &metav1.Status{}}
+ 
+ 	tests := []struct {
+ 		name                string
+@@ -2615,8 +2612,8 @@ func RunTestWatchResync(ctx context.Context, t *testing.T, store storage.Interfa
+ 			podsBeforeWatch:     []*example.Pod{pod1},
+ 			podsBeforeResync:    []*example.Pod{pod2},
+ 			podsAfterResync:     []*example.Pod{pod3},
+-			expectEtcd:          []watch.Event{added(pod1), added(pod2), added(pod3)},
+-			expectCacher:        []watch.Event{added(pod1), added(pod2), added(pod3), bookmarkWithPod3RV},
++			expectEtcd:          []watch.Event{expiredEtcdError},
++			expectCacher:        []watch.Event{expiredCacherError},
+ 		},
+ 		{
+ 			name:              "allowWatchBookmarks=false, sendInitialEvents=false, RV=1",
+@@ -2625,7 +2622,8 @@ func RunTestWatchResync(ctx context.Context, t *testing.T, store storage.Interfa
+ 			podsBeforeWatch:   []*example.Pod{pod1},
+ 			podsBeforeResync:  []*example.Pod{pod2},
+ 			podsAfterResync:   []*example.Pod{pod3},
+-			expect:            []watch.Event{added(pod1), added(pod2), added(pod3)},
++			expectEtcd:        []watch.Event{expiredEtcdError},
++			expectCacher:      []watch.Event{expiredCacherError},
+ 		},
+ 		{
+ 			name:              "allowWatchBookmarks=false, sendInitialEvents=true, RV=1",
+@@ -2642,7 +2640,8 @@ func RunTestWatchResync(ctx context.Context, t *testing.T, store storage.Interfa
+ 			podsBeforeWatch:  []*example.Pod{pod1},
+ 			podsBeforeResync: []*example.Pod{pod2},
+ 			podsAfterResync:  []*example.Pod{pod3},
+-			expect:           []watch.Event{added(pod1), added(pod2), added(pod3)},
++			expectEtcd:       []watch.Event{expiredEtcdError},
++			expectCacher:     []watch.Event{expiredCacherError},
+ 		},
+ 		{
+ 			name:                "allowWatchBookmarks=true, sendInitialEvents=true, RV=beforeTest",
+@@ -2894,8 +2893,15 @@ func RunTestWatchResync(ctx context.Context, t *testing.T, store storage.Interfa
+ 		}
+ 	}
+ 
++	pod0 := makePod("0")
++	pod0.Namespace = "other"
++	require.NoError(t, store.Create(ctx, computePodKey(pod0), pod0, pod0, 0))
++	require.NoError(t, store.Delete(ctx, computePodKey(pod0), pod0, nil, storage.ValidateAllObjectFunc, nil, storage.DeleteOptions{}))
++	compact(ctx, t, pod0.ResourceVersion)
++
+ 	beforeTestRV, err := store.GetCurrentResourceVersion(ctx)
+ 	require.NoError(t, err)
++	*expiredCacherError.Object.(*metav1.Status) = errors.NewResourceExpired(fmt.Sprintf("too old resource version: 1 (%d)", beforeTestRV)).ErrStatus
+ 
+ 	createPods([]*example.Pod{pod1})
+ 

@@ -1,0 +1,110 @@
+diff --git a/staging/src/k8s.io/client-go/tools/cache/reflector.go b/staging/src/k8s.io/client-go/tools/cache/reflector.go
+index 1edaa6be864a5..789442e9e7ec3 100644
+--- a/staging/src/k8s.io/client-go/tools/cache/reflector.go
++++ b/staging/src/k8s.io/client-go/tools/cache/reflector.go
+@@ -476,12 +476,6 @@ func (r *Reflector) ListAndWatchWithContext(ctx context.Context) error {
+ 	var w watch.Interface
+ 	fallbackToList := !r.useWatchList
+ 
+-	defer func() {
+-		if w != nil {
+-			w.Stop()
+-		}
+-	}()
+-
+ 	if r.useWatchList {
+ 		w, err = r.watchList(ctx)
+ 		if w == nil && err == nil {
+@@ -538,6 +532,7 @@ func (r *Reflector) startResync(ctx context.Context, resyncerrc chan error) {
+ }
+ 
+ // watchWithResync runs watch with startResync in the background.
++// It takes ownership of w: watch stops it before returning.
+ func (r *Reflector) watchWithResync(ctx context.Context, w watch.Interface) error {
+ 	resyncerrc := make(chan error, 1)
+ 	cancelCtx, cancel := context.WithCancel(ctx)
+@@ -559,7 +554,8 @@ func (r *Reflector) watchWithResync(ctx context.Context, w watch.Interface) erro
+ // restarts the watch until an exit scenario is reached.
+ //
+ // If a watch is provided, it will be used, otherwise another will be started.
+-// If the watcher has started, it will always be stopped before returning.
++// watch takes ownership of the provided watch: once started, a watcher is
++// always stopped before returning.
+ func (r *Reflector) watch(ctx context.Context, w watch.Interface, resyncerrc chan error) error {
+ 	stopCh := ctx.Done()
+ 	logger := klog.FromContext(ctx)
+diff --git a/staging/src/k8s.io/client-go/tools/cache/reflector_watchlist_test.go b/staging/src/k8s.io/client-go/tools/cache/reflector_watchlist_test.go
+index fe16989eff46d..6a7c0a3e233d3 100644
+--- a/staging/src/k8s.io/client-go/tools/cache/reflector_watchlist_test.go
++++ b/staging/src/k8s.io/client-go/tools/cache/reflector_watchlist_test.go
+@@ -20,10 +20,13 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	goruntime "runtime"
+ 	"sort"
+ 	"sync"
+ 	"testing"
++	"testing/synctest"
+ 	"time"
++	"weak"
+ 
+ 	"github.com/google/go-cmp/cmp"
+ 	"github.com/google/go-cmp/cmp/cmpopts"
+@@ -766,3 +769,56 @@ func (lw *fakeListWatcher) ResultChan() <-chan watch.Event {
+ 	defer lw.lock.Unlock()
+ 	return lw.fakeWatcher.ResultChan()
+ }
++
++// TestWatchListDoesNotRetainInitialWatcher checks that the watcher that served the
++// initial watch-list stream can be garbage collected once its watch has ended and the
++// reflector has restarted the watch, while ListAndWatchWithContext is still running.
++// A real watcher holds decode buffers sized for the largest object in the initial stream.
++func TestWatchListDoesNotRetainInitialWatcher(t *testing.T) {
++	synctest.Test(t, func(t *testing.T) {
++		logger, ctx := ktesting.NewTestContext(t)
++		clientfeaturestesting.SetFeatureDuringTest(t, clientfeatures.WatchListClient, true)
++		ctx, cancel := context.WithCancel(ctx)
++		defer cancel()
++
++		var initialRef weak.Pointer[watch.FakeWatcher]
++		replacementStarted := false
++
++		lw := &ListWatch{
++			WatchFunc: func(options metav1.ListOptions) (watch.Interface, error) {
++				if !ptr.Deref(options.SendInitialEvents, false) {
++					replacementStarted = true
++					return watch.NewFakeWithOptions(watch.FakeOptions{Logger: &logger}), nil
++				}
++				initial := watch.NewFakeWithOptions(watch.FakeOptions{Logger: &logger, ChannelSize: 1})
++				initial.Action(watch.Bookmark, &v1.Pod{ObjectMeta: metav1.ObjectMeta{
++					ResourceVersion: "1",
++					Annotations:     map[string]string{metav1.InitialEventsAnnotationKey: "true"},
++				}})
++				initialRef = weak.Make(initial)
++				return initial, nil
++			},
++		}
++		r := NewReflectorWithOptions(lw, &v1.Pod{}, NewStore(MetaNamespaceKeyFunc), ReflectorOptions{Logger: &logger})
++		returned := false
++		go func() {
++			if err := r.ListAndWatchWithContext(ctx); err != nil {
++				t.Errorf("ListAndWatch failed: %v", err)
++			}
++			returned = true
++		}()
++
++		// Wait until the reflector has consumed the initialization bookmark.
++		synctest.Wait()
++		// Advance virtual time so closing the stream does not cause a short-watch error.
++		time.Sleep(time.Second)
++		initialRef.Value().Stop()
++
++		// Wait until the reflector is blocked waiting for events from the replacement watch.
++		synctest.Wait()
++		require.True(t, replacementStarted, "the reflector must open a replacement watch")
++		goruntime.GC()
++		require.Nil(t, initialRef.Value(), "the initial watcher must be collectible")
++		require.False(t, returned, "ListAndWatch must still be running")
++	})
++}

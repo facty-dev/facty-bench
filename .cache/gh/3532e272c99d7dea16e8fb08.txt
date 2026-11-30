@@ -1,0 +1,66 @@
+diff --git a/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/experimental/pools_experimental.go b/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/experimental/pools_experimental.go
+index a8290786cf105..38c0e9f7629e0 100644
+--- a/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/experimental/pools_experimental.go
++++ b/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/experimental/pools_experimental.go
+@@ -133,7 +133,7 @@ func GatherPools(ctx context.Context, slicesForNode []*draapi.ResourceSlice, nod
+ 			if err != nil {
+ 				return nil, err
+ 			}
+-			if poolHasBindingConditions(*pool) {
++			if features.DeviceBindingAndStatus && poolHasBindingConditions(*pool) {
+ 				resultWithBindingConditions = append(resultWithBindingConditions, pool)
+ 				continue
+ 			}
+@@ -182,7 +182,7 @@ func GatherPools(ctx context.Context, slicesForNode []*draapi.ResourceSlice, nod
+ 			return nil, err
+ 		}
+ 		// if pool has binding conditions, add the pool to the end of the result
+-		if poolHasBindingConditions(*pool) {
++		if features.DeviceBindingAndStatus && poolHasBindingConditions(*pool) {
+ 			resultWithBindingConditions = append(resultWithBindingConditions, pool)
+ 			continue
+ 		}
+diff --git a/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/incubating/pools_incubating.go b/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/incubating/pools_incubating.go
+index 279e5c59b96d0..fa8ef5e473733 100644
+--- a/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/incubating/pools_incubating.go
++++ b/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/incubating/pools_incubating.go
+@@ -133,7 +133,7 @@ func GatherPools(ctx context.Context, slicesForNode []*draapi.ResourceSlice, nod
+ 			if err != nil {
+ 				return nil, err
+ 			}
+-			if poolHasBindingConditions(*pool) {
++			if features.DeviceBindingAndStatus && poolHasBindingConditions(*pool) {
+ 				resultWithBindingConditions = append(resultWithBindingConditions, pool)
+ 				continue
+ 			}
+@@ -182,7 +182,7 @@ func GatherPools(ctx context.Context, slicesForNode []*draapi.ResourceSlice, nod
+ 			return nil, err
+ 		}
+ 		// if pool has binding conditions, add the pool to the end of the result
+-		if poolHasBindingConditions(*pool) {
++		if features.DeviceBindingAndStatus && poolHasBindingConditions(*pool) {
+ 			resultWithBindingConditions = append(resultWithBindingConditions, pool)
+ 			continue
+ 		}
+diff --git a/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/stable/pools_stable.go b/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/stable/pools_stable.go
+index d61d8d54799d1..dc7154e3eb529 100644
+--- a/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/stable/pools_stable.go
++++ b/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/stable/pools_stable.go
+@@ -133,7 +133,7 @@ func GatherPools(ctx context.Context, slicesForNode []*draapi.ResourceSlice, nod
+ 			if err != nil {
+ 				return nil, err
+ 			}
+-			if poolHasBindingConditions(*pool) {
++			if features.DeviceBindingAndStatus && poolHasBindingConditions(*pool) {
+ 				resultWithBindingConditions = append(resultWithBindingConditions, pool)
+ 				continue
+ 			}
+@@ -182,7 +182,7 @@ func GatherPools(ctx context.Context, slicesForNode []*draapi.ResourceSlice, nod
+ 			return nil, err
+ 		}
+ 		// if pool has binding conditions, add the pool to the end of the result
+-		if poolHasBindingConditions(*pool) {
++		if features.DeviceBindingAndStatus && poolHasBindingConditions(*pool) {
+ 			resultWithBindingConditions = append(resultWithBindingConditions, pool)
+ 			continue
+ 		}

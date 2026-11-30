@@ -1,0 +1,478 @@
+diff --git a/pkg/kubelet/cm/cgroup_manager_linux.go b/pkg/kubelet/cm/cgroup_manager_linux.go
+index 8b5ead2eb5b33..a12fd53b2c291 100644
+--- a/pkg/kubelet/cm/cgroup_manager_linux.go
++++ b/pkg/kubelet/cm/cgroup_manager_linux.go
+@@ -523,7 +523,7 @@ func (m *cgroupCommon) ReduceCPULimits(logger klog.Logger, cgroupName CgroupName
+ func readCgroupMemoryConfig(cgroupPath string, memLimitFile string) (*ResourceConfig, error) {
+ 	memLimit, err := fscommon.GetCgroupParamUint(cgroupPath, memLimitFile)
+ 	if err != nil {
+-		return nil, fmt.Errorf("failed to read %s for cgroup %v: %v", memLimitFile, cgroupPath, err)
++		return nil, fmt.Errorf("failed to read %s for cgroup %v: %w", memLimitFile, cgroupPath, err)
+ 	}
+ 	mLim := int64(memLimit)
+ 	//TODO(vinaykul,InPlacePodVerticalScaling): Add memory request support
+diff --git a/pkg/kubelet/cm/cgroup_manager_linux_test.go b/pkg/kubelet/cm/cgroup_manager_linux_test.go
+index 22ecc5ec9b071..74be59b4a1c7b 100644
+--- a/pkg/kubelet/cm/cgroup_manager_linux_test.go
++++ b/pkg/kubelet/cm/cgroup_manager_linux_test.go
+@@ -486,9 +486,10 @@ func TestCgroupManagerGetCgroupConfig(t *testing.T) {
+ 		setupFilesV1 func(t *testing.T, podDir string)
+ 		setupFilesV2 func(t *testing.T, podDir string)
+ 
+-		expectErr   bool
+-		mountPoints map[string]string
+-		expectedCfg *ResourceConfig
++		expectErr    bool
++		expectENOENT bool
++		mountPoints  map[string]string
++		expectedCfg  *ResourceConfig
+ 	}{
+ 		{
+ 			name:     "valid CPU quota, period, and shares",
+@@ -539,6 +540,22 @@ func TestCgroupManagerGetCgroupConfig(t *testing.T) {
+ 				Memory: new(int64(209715200)),
+ 			},
+ 		},
++		{
++			// The read error must wrap os.ErrNotExist (readCgroupMemoryConfig
++			// uses %w) so callers can detect a missing cgroup with errors.Is.
++			name:         "missing memory limit file returns wrapped ENOENT",
++			resource:     v1.ResourceMemory,
++			expectErr:    true,
++			expectENOENT: true,
++		},
++		{
++			// Both CPU readers (v1 quota, v2 cpu.max) must wrap os.ErrNotExist
++			// so the kubelet ENOENT handling covers the CPU path as well.
++			name:         "missing CPU files return wrapped ENOENT",
++			resource:     v1.ResourceCPU,
++			expectErr:    true,
++			expectENOENT: true,
++		},
+ 		{
+ 			name:     "memory limit max returns -1 limit",
+ 			resource: v1.ResourceMemory,
+@@ -635,6 +652,9 @@ func TestCgroupManagerGetCgroupConfig(t *testing.T) {
+ 					cfg, err := m.GetCgroupConfig(cgroupName, tc.resource)
+ 					if tc.expectErr {
+ 						require.Errorf(t, err, "expected error for %s in %s", tc.name, runner.version)
++						if tc.expectENOENT {
++							require.ErrorIs(t, err, os.ErrNotExist, "expected wrapped os.ErrNotExist for %s in %s", tc.name, runner.version)
++						}
+ 					} else {
+ 						require.NoErrorf(t, err, "unexpected error for %s in %s", tc.name, runner.version)
+ 						assert.Equalf(t, tc.expectedCfg, cfg, "mismatch for %s in %s", tc.name, runner.version)
+diff --git a/pkg/kubelet/kubelet_pod_level_resources_status_test.go b/pkg/kubelet/kubelet_pod_level_resources_status_test.go
+index d843569848bf8..428bf203e5fa2 100644
+--- a/pkg/kubelet/kubelet_pod_level_resources_status_test.go
++++ b/pkg/kubelet/kubelet_pod_level_resources_status_test.go
+@@ -19,20 +19,60 @@ limitations under the License.
+ package kubelet
+ 
+ import (
++	"fmt"
++	"os"
+ 	"testing"
+ 
+ 	"github.com/stretchr/testify/require"
+ 
+ 	v1 "k8s.io/api/core/v1"
+ 	"k8s.io/apimachinery/pkg/api/resource"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+-	"k8s.io/ktesting"
++	"k8s.io/klog/v2"
++	"k8s.io/klog/v2/ktesting"
+ 	"k8s.io/kubernetes/pkg/features"
+ 	cm "k8s.io/kubernetes/pkg/kubelet/cm"
+ 	cmtesting "k8s.io/kubernetes/pkg/kubelet/cm/testing"
+ )
+ 
++// newBufferedTestLogger returns a logger whose entries are captured in
++// memory so tests can assert on the emitted log levels.
++func newBufferedTestLogger(t *testing.T) klog.Logger {
++	return ktesting.NewLogger(t, ktesting.NewConfig(ktesting.BufferLogs(true)))
++}
++
++// capturedErrorLogs returns the messages of the error-level entries captured
++// by the given ktesting logger.
++func capturedErrorLogs(t *testing.T, logger klog.Logger) []string {
++	t.Helper()
++	underlier, ok := logger.GetSink().(ktesting.Underlier)
++	require.True(t, ok, "expected a ktesting LogSink, got %T", logger.GetSink())
++	var messages []string
++	for _, entry := range underlier.GetBuffer().Data() {
++		if entry.Type == ktesting.LogError {
++			messages = append(messages, entry.Message)
++		}
++	}
++	return messages
++}
++
++// capturedInfoLogs returns the messages of the info-level entries captured
++// by the given ktesting logger.
++func capturedInfoLogs(t *testing.T, logger klog.Logger) []string {
++	t.Helper()
++	underlier, ok := logger.GetSink().(ktesting.Underlier)
++	require.True(t, ok, "expected a ktesting LogSink, got %T", logger.GetSink())
++	var messages []string
++	for _, entry := range underlier.GetBuffer().Data() {
++		if entry.Type == ktesting.LogInfo {
++			messages = append(messages, entry.Message)
++		}
++	}
++	return messages
++}
++
+ func TestConvertToAPIPodLevelResourcesStatus(t *testing.T) {
+ 	featuregatetesting.SetFeatureGatesDuringTest(t, utilfeature.DefaultFeatureGate, featuregatetesting.FeatureOverrides{
+ 		features.PodLevelResources:                       true,
+@@ -75,7 +115,7 @@ func TestConvertToAPIPodLevelResourcesStatus(t *testing.T) {
+ 
+ 	for _, tc := range testCases {
+ 		t.Run(tc.name, func(t *testing.T) {
+-			logger, _ := ktesting.NewTestContext(t)
++			logger := newBufferedTestLogger(t)
+ 
+ 			pod := &v1.Pod{
+ 				Spec: v1.PodSpec{
+@@ -116,9 +156,187 @@ func TestConvertToAPIPodLevelResourcesStatus(t *testing.T) {
+ 			mockCM.EXPECT().NewPodContainerManager().Return(mockPCM)
+ 
+ 			kl := &Kubelet{containerManager: mockCM}
+-			got := kl.convertToAPIPodLevelResourcesStatus(logger, pod, v1.PodStatus{})
++			got := kl.convertToAPIPodLevelResourcesStatus(logger, pod, v1.PodStatus{}, v1.PodRunning)
+ 			require.NotNil(t, got)
+ 			require.Equal(t, tc.expectedMilliCPU, got.Requests.Cpu().MilliValue())
+ 		})
+ 	}
+ }
++
++func TestConvertToAPIPodLevelResourcesStatusMissingCgroup(t *testing.T) {
++	featuregatetesting.SetFeatureGatesDuringTest(t, utilfeature.DefaultFeatureGate, featuregatetesting.FeatureOverrides{
++		features.PodLevelResources:                       true,
++		features.InPlacePodLevelResourcesVerticalScaling: true,
++	})
++
++	// runningPod returns a pod whose (stale) API status is still Running,
++	// like a pod going through teardown after its cgroup was removed.
++	runningPod := func() *v1.Pod {
++		return &v1.Pod{
++			ObjectMeta: metav1.ObjectMeta{
++				Name:      "foo",
++				Namespace: "bar",
++			},
++			Spec: v1.PodSpec{
++				Resources: &v1.ResourceRequirements{
++					Requests: v1.ResourceList{
++						v1.ResourceCPU:    resource.MustParse("50m"),
++						v1.ResourceMemory: resource.MustParse("50Mi"),
++					},
++					Limits: v1.ResourceList{
++						v1.ResourceCPU:    resource.MustParse("100m"),
++						v1.ResourceMemory: resource.MustParse("100Mi"),
++					},
++				},
++				Containers: []v1.Container{{Name: "pause"}},
++			},
++			Status: v1.PodStatus{Phase: v1.PodRunning},
++		}
++	}
++
++	// wrappedENOENT mimics the error returned by GetPodCgroupConfig when the
++	// pod cgroup files are gone: the underlying os.ErrNotExist is wrapped.
++	wrappedENOENT := func() error {
++		return fmt.Errorf("failed to read memory.max for cgroup /kubepods/burstable/poduid: %w", os.ErrNotExist)
++	}
++
++	t.Run("non-running phase skips cgroup reads and reports effective allocated resources", func(t *testing.T) {
++		logger := newBufferedTestLogger(t)
++		pod := runningPod()
++
++		// The old status was reported by a running pod and carries cgroup
++		// readback values that must not be preserved once the pod is no
++		// longer running.
++		oldPodStatus := v1.PodStatus{
++			Phase: v1.PodRunning,
++			Resources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("99m")},
++				Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("999Mi")},
++			},
++		}
++
++		// No cgroup reads are expected: the strict mocks fail the test if
++		// NewPodContainerManager or GetPodCgroupConfig is called.
++		mockCM := cmtesting.NewMockContainerManager(t)
++
++		kl := &Kubelet{containerManager: mockCM}
++		got := kl.convertToAPIPodLevelResourcesStatus(logger, pod, oldPodStatus, v1.PodSucceeded)
++		require.NotNil(t, got)
++		require.True(t, got.Requests.Cpu().Equal(resource.MustParse("50m")))
++		require.True(t, got.Requests.Memory().Equal(resource.MustParse("50Mi")))
++		require.True(t, got.Limits.Cpu().Equal(resource.MustParse("100m")))
++		require.True(t, got.Limits.Memory().Equal(resource.MustParse("100Mi")))
++		require.Empty(t, capturedErrorLogs(t, logger))
++	})
++
++	t.Run("ENOENT from cgroup read falls back to allocated resources without error log", func(t *testing.T) {
++		logger := newBufferedTestLogger(t)
++		pod := runningPod()
++
++		mockPCM := cmtesting.NewMockPodContainerManager(t)
++		mockPCM.EXPECT().GetPodCgroupConfig(pod, v1.ResourceMemory).Return(nil, wrappedENOENT())
++
++		mockCM := cmtesting.NewMockContainerManager(t)
++		mockCM.EXPECT().NewPodContainerManager().Return(mockPCM)
++
++		kl := &Kubelet{containerManager: mockCM}
++		got := kl.convertToAPIPodLevelResourcesStatus(logger, pod, v1.PodStatus{}, v1.PodRunning)
++		require.NotNil(t, got)
++		require.True(t, got.Requests.Cpu().Equal(resource.MustParse("50m")))
++		require.True(t, got.Requests.Memory().Equal(resource.MustParse("50Mi")))
++		require.True(t, got.Limits.Cpu().Equal(resource.MustParse("100m")))
++		require.True(t, got.Limits.Memory().Equal(resource.MustParse("100Mi")))
++
++		// The missing cgroup is expected during teardown: it must not be
++		// logged at error level, only at a lower verbosity.
++		require.Empty(t, capturedErrorLogs(t, logger))
++		require.Contains(t, capturedInfoLogs(t, logger), "failed to read memory cgroup config for the pod")
++	})
++
++	t.Run("ENOENT from CPU cgroup read falls back to allocated resources without error log", func(t *testing.T) {
++		logger := newBufferedTestLogger(t)
++		pod := runningPod()
++
++		memLimit := int64(80 * 1024 * 1024)
++		mockPCM := cmtesting.NewMockPodContainerManager(t)
++		mockPCM.EXPECT().GetPodCgroupConfig(pod, v1.ResourceMemory).Return(&cm.ResourceConfig{Memory: &memLimit}, nil)
++		mockPCM.EXPECT().GetPodCgroupConfig(pod, v1.ResourceCPU).Return(nil, fmt.Errorf("failed to read cpu.max for cgroup /kubepods/burstable/poduid: %w", os.ErrNotExist))
++
++		mockCM := cmtesting.NewMockContainerManager(t)
++		mockCM.EXPECT().NewPodContainerManager().Return(mockPCM)
++
++		kl := &Kubelet{containerManager: mockCM}
++		got := kl.convertToAPIPodLevelResourcesStatus(logger, pod, v1.PodStatus{}, v1.PodRunning)
++		require.NotNil(t, got)
++		require.True(t, got.Requests.Cpu().Equal(resource.MustParse("50m")))
++		require.True(t, got.Requests.Memory().Equal(resource.MustParse("50Mi")))
++		require.True(t, got.Limits.Cpu().Equal(resource.MustParse("100m")))
++		require.True(t, got.Limits.Memory().Equal(resource.MustParse("100Mi")))
++
++		require.Empty(t, capturedErrorLogs(t, logger))
++		require.Contains(t, capturedInfoLogs(t, logger), "failed to read cpu cgroup config for the pod")
++	})
++
++	t.Run("non-ENOENT cgroup read error is logged at error level", func(t *testing.T) {
++		logger := newBufferedTestLogger(t)
++		pod := runningPod()
++
++		readErr := fmt.Errorf("failed to read memory.max for cgroup /kubepods/burstable/poduid: permission denied")
++
++		mockPCM := cmtesting.NewMockPodContainerManager(t)
++		mockPCM.EXPECT().GetPodCgroupConfig(pod, v1.ResourceMemory).Return(nil, readErr)
++		mockPCM.EXPECT().GetPodCgroupConfig(pod, v1.ResourceCPU).Return(nil, readErr)
++
++		mockCM := cmtesting.NewMockContainerManager(t)
++		mockCM.EXPECT().NewPodContainerManager().Return(mockPCM)
++
++		kl := &Kubelet{containerManager: mockCM}
++		got := kl.convertToAPIPodLevelResourcesStatus(logger, pod, v1.PodStatus{}, v1.PodRunning)
++		require.NotNil(t, got)
++		// The read failed, so the allocated values are reported.
++		require.True(t, got.Requests.Cpu().Equal(resource.MustParse("50m")))
++		require.True(t, got.Limits.Memory().Equal(resource.MustParse("100Mi")))
++
++		errorLogs := capturedErrorLogs(t, logger)
++		require.Contains(t, errorLogs, "failed to read memory cgroup config for the pod")
++		require.Contains(t, errorLogs, "failed to read cpu cgroup config for the pod")
++	})
++
++	t.Run("ENOENT fallback reports complete resources for container-only pod", func(t *testing.T) {
++		logger := newBufferedTestLogger(t)
++		// A pod without pod-level resources (Spec.Resources == nil) whose
++		// effective resources are aggregated from its containers.
++		pod := runningPod()
++		pod.Spec.Resources = nil
++		pod.Spec.Containers = []v1.Container{{
++			Name: "pause",
++			Resources: v1.ResourceRequirements{
++				Requests: v1.ResourceList{
++					v1.ResourceCPU:    resource.MustParse("25m"),
++					v1.ResourceMemory: resource.MustParse("25Mi"),
++				},
++				Limits: v1.ResourceList{
++					v1.ResourceCPU:    resource.MustParse("200m"),
++					v1.ResourceMemory: resource.MustParse("200Mi"),
++				},
++			},
++		}}
++
++		mockPCM := cmtesting.NewMockPodContainerManager(t)
++		mockPCM.EXPECT().GetPodCgroupConfig(pod, v1.ResourceMemory).Return(nil, wrappedENOENT())
++
++		mockCM := cmtesting.NewMockContainerManager(t)
++		mockCM.EXPECT().NewPodContainerManager().Return(mockPCM)
++
++		kl := &Kubelet{containerManager: mockCM}
++		got := kl.convertToAPIPodLevelResourcesStatus(logger, pod, v1.PodStatus{}, v1.PodRunning)
++		require.NotNil(t, got)
++		// The fallback reports the full effective allocated resources
++		// instead of a partial list with only requests.memory.
++		require.True(t, got.Requests.Cpu().Equal(resource.MustParse("25m")))
++		require.True(t, got.Requests.Memory().Equal(resource.MustParse("25Mi")))
++		require.True(t, got.Limits.Cpu().Equal(resource.MustParse("200m")))
++		require.True(t, got.Limits.Memory().Equal(resource.MustParse("200Mi")))
++		require.Empty(t, capturedErrorLogs(t, logger))
++	})
++}
+diff --git a/pkg/kubelet/kubelet_pod_level_resources_status_windows_test.go b/pkg/kubelet/kubelet_pod_level_resources_status_windows_test.go
+index cac7b4f6a966a..790282d532054 100644
+--- a/pkg/kubelet/kubelet_pod_level_resources_status_windows_test.go
++++ b/pkg/kubelet/kubelet_pod_level_resources_status_windows_test.go
+@@ -134,7 +134,7 @@ func TestConvertToAPIPodLevelResourcesStatus(t *testing.T) {
+ 			mockCM := cmtesting.NewMockContainerManager(t)
+ 
+ 			kl := &Kubelet{containerManager: mockCM}
+-			got := kl.convertToAPIPodLevelResourcesStatus(logger, tc.pod, oldPodStatus)
++			got := kl.convertToAPIPodLevelResourcesStatus(logger, tc.pod, oldPodStatus, tc.pod.Status.Phase)
+ 			require.NotNil(t, got)
+ 
+ 			// Result must be the allocated (spec) resources, not the stale/synthetic status.
+diff --git a/pkg/kubelet/kubelet_pods.go b/pkg/kubelet/kubelet_pods.go
+index 33317710136bf..1e90776015173 100644
+--- a/pkg/kubelet/kubelet_pods.go
++++ b/pkg/kubelet/kubelet_pods.go
+@@ -2025,6 +2025,20 @@ func (kl *Kubelet) generateAPIPodStatus(ctx context.Context, pod *v1.Pod, podSta
+ 		}
+ 	}
+ 
++	// Compute the pod-level resources status only after the phase is fully
++	// resolved: pods that are no longer running (including pods still shown as
++	// Running in their API status while terminating or already terminated)
++	// report their effective allocated resources instead of reading back a
++	// pod cgroup that may already be gone.
++	if utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodLevelResourcesVerticalScaling) {
++		s.Resources = kl.convertToAPIPodLevelResourcesStatus(logger, pod, oldPodStatus, s.Phase)
++		opts := resourcehelper.PodResourcesOptions{
++			SkipPodLevelResources:            !utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources),
++			UseExtraNodeAllocatableResources: utilfeature.DefaultFeatureGate.Enabled(features.DRANodeAllocatableResources),
++		}
++		s.AllocatedResources = resourcehelper.PodRequests(pod, opts)
++	}
++
+ 	oldProbeStatus := &pod.Status
+ 	if !utilfeature.DefaultFeatureGate.Enabled(features.ChangeContainerStatusOnKubeletRestart) && kubetypes.IsStaticPod(pod) {
+ 		if mirrorPod, ok := kl.podManager.GetMirrorPodByPod(pod); ok && kubepod.IsMirrorPodOf(mirrorPod, pod) {
+@@ -2131,7 +2145,6 @@ func (kl *Kubelet) generateAPIPodStatus(ctx context.Context, pod *v1.Pod, podSta
+ // the given internal pod status and the previous state of the pod from the API.
+ // It is purely transformative and does not alter the kubelet state at all.
+ func (kl *Kubelet) convertStatusToAPIStatus(ctx context.Context, pod *v1.Pod, podStatus *kubecontainer.PodStatus, oldPodStatus v1.PodStatus) *v1.PodStatus {
+-	logger := klog.FromContext(ctx)
+ 	var apiPodStatus v1.PodStatus
+ 
+ 	for _, ip := range podStatus.IPs {
+@@ -2202,15 +2215,6 @@ func (kl *Kubelet) convertStatusToAPIStatus(ctx context.Context, pod *v1.Pod, po
+ 		podRestarting,
+ 	)
+ 
+-	if utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodLevelResourcesVerticalScaling) {
+-		apiPodStatus.Resources = kl.convertToAPIPodLevelResourcesStatus(logger, pod, oldPodStatus)
+-		opts := resourcehelper.PodResourcesOptions{
+-			SkipPodLevelResources:            !utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources),
+-			UseExtraNodeAllocatableResources: utilfeature.DefaultFeatureGate.Enabled(features.DRANodeAllocatableResources),
+-		}
+-		apiPodStatus.AllocatedResources = resourcehelper.PodRequests(pod, opts)
+-	}
+-
+ 	return &apiPodStatus
+ }
+ 
+@@ -2260,11 +2264,17 @@ func getEffectiveAllocatedResources(allocatedPod *v1.Pod) *v1.ResourceRequiremen
+ 	return allocatedResources
+ }
+ 
+-func (kl *Kubelet) convertToAPIPodLevelResourcesStatus(logger klog.Logger, allocatedPod *v1.Pod, oldPodStatus v1.PodStatus) *v1.ResourceRequirements {
+-	// Pod-level cgroup values can only be read for running pods on platforms
+-	// that support in-place pod-level resize (e.g. not on Windows, which uses
+-	// job objects rather than cgroups).
+-	if resizable, _, _ := allocation.IsInPlacePodLevelResourcesVerticalScalingAllowed(allocatedPod); !resizable || allocatedPod.Status.Phase != v1.PodRunning {
++// convertToAPIPodLevelResourcesStatus returns the pod-level resources to
++// report in the pod status. phase is the pod phase computed by the caller
++// (generateAPIPodStatus), which is more current than the possibly stale
++// allocatedPod.Status.Phase: during teardown the API status can still say
++// Running after the pod is no longer running and its cgroup is gone.
++// Non-running pods and pods on platforms that do not support in-place
++// pod-level resize (e.g. Windows, which uses job objects rather than cgroups)
++// report their effective allocated resources, mirroring what
++// convertToAPIContainerStatuses does for non-running containers.
++func (kl *Kubelet) convertToAPIPodLevelResourcesStatus(logger klog.Logger, allocatedPod *v1.Pod, oldPodStatus v1.PodStatus, phase v1.PodPhase) *v1.ResourceRequirements {
++	if resizable, _, _ := allocation.IsInPlacePodLevelResourcesVerticalScalingAllowed(allocatedPod); !resizable || phase != v1.PodRunning {
+ 		return getEffectiveAllocatedResources(allocatedPod)
+ 	}
+ 
+@@ -2275,19 +2285,26 @@ func (kl *Kubelet) convertToAPIPodLevelResourcesStatus(logger klog.Logger, alloc
+ 	pcm := kl.containerManager.NewPodContainerManager()
+ 	memoryConfig, err := pcm.GetPodCgroupConfig(allocatedPod, v1.ResourceMemory)
+ 	if err != nil {
+-		logger.Error(err, "failed to read memory cgroup config for the pod", "podName", allocatedPod.Name)
++		if logPodCgroupReadError(logger, err, "failed to read memory cgroup config for the pod", allocatedPod) {
++			// Teardown removed the pod cgroup while the pod was still
++			// running: report the effective allocated resources instead of
++			// cgroup readback values.
++			return getEffectiveAllocatedResources(allocatedPod)
++		}
+ 	}
+-	memoryLimit := cm.MemoryLimitsFromConfig(memoryConfig)
+ 	cpuConfig, err := pcm.GetPodCgroupConfig(allocatedPod, v1.ResourceCPU)
+ 	if err != nil {
+-		logger.Error(err, "failed to read cpu cgroup config for the pod", "podName", allocatedPod.Name)
++		if logPodCgroupReadError(logger, err, "failed to read cpu cgroup config for the pod", allocatedPod) {
++			return getEffectiveAllocatedResources(allocatedPod)
++		}
+ 	}
+ 
++	memoryLimit := cm.MemoryLimitsFromConfig(memoryConfig)
+ 	cpuRequest := cm.CPURequestsFromConfig(cpuConfig)
+ 	cpuLimit := cm.CPULimitsFromConfig(cpuConfig)
+ 
+ 	preserveOldResourcesValue := func(rName v1.ResourceName, oldStatusResource, resource v1.ResourceList) {
+-		if allocatedPod.Status.Phase == v1.PodRunning && oldPodStatus.Phase == v1.PodRunning && oldPodStatus.Resources != nil {
++		if phase == v1.PodRunning && oldPodStatus.Phase == v1.PodRunning && oldPodStatus.Resources != nil {
+ 			if r, exists := oldStatusResource[rName]; exists {
+ 				resource[rName] = r.DeepCopy()
+ 			}
+@@ -2378,6 +2395,20 @@ func hasContainer(pod *v1.Pod, name string, mask podutil.ContainerType) bool {
+ 	return false
+ }
+ 
++// logPodCgroupReadError logs a failed pod cgroup read and reports whether the
++// pod cgroup is gone. ENOENT is expected when teardown races the status
++// computation for a pod that is still running, so it is logged at V(4)
++// instead of error level. errors.Is is used (rather than os.IsNotExist)
++// because the read errors are wrapped with %w.
++func logPodCgroupReadError(logger klog.Logger, err error, msg string, pod *v1.Pod) (cgroupGone bool) {
++	if goerrors.Is(err, os.ErrNotExist) {
++		logger.V(4).Info(msg, "err", err, "pod", klog.KObj(pod))
++		return true
++	}
++	logger.Error(err, msg, "pod", klog.KObj(pod))
++	return false
++}
++
+ // convertToAPIContainerStatuses converts the given internal container
+ // statuses into API container statuses.
+ func (kl *Kubelet) convertToAPIContainerStatuses(ctx context.Context, pod *v1.Pod, podStatus *kubecontainer.PodStatus, previousStatus []v1.ContainerStatus, containers []v1.Container, imageVolumeNames sets.Set[string], hasInitContainers bool, containerType podutil.ContainerType, podRestarting bool) []v1.ContainerStatus {
+diff --git a/pkg/kubelet/kubelet_pods_test.go b/pkg/kubelet/kubelet_pods_test.go
+index be4cba7024692..91105a525f07b 100644
+--- a/pkg/kubelet/kubelet_pods_test.go
++++ b/pkg/kubelet/kubelet_pods_test.go
+@@ -4989,7 +4989,7 @@ func TestConvertToAPIPodLevelResourcesStatusWithOverhead(t *testing.T) {
+ 
+ 	for _, tc := range cases {
+ 		t.Run(tc.name, func(t *testing.T) {
+-			got := kl.convertToAPIPodLevelResourcesStatus(klog.Background(), tc.pod, tc.oldStatus)
++			got := kl.convertToAPIPodLevelResourcesStatus(klog.Background(), tc.pod, tc.oldStatus, tc.pod.Status.Phase)
+ 			if !apiequality.Semantic.DeepEqual(tc.expectedRes, got) {
+ 				t.Errorf("Unexpected resources (-want,+got):\n%s", cmp.Diff(tc.expectedRes, got))
+ 			}

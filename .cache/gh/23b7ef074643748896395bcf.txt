@@ -1,0 +1,481 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+index 2408a3ec8e937..f42d73d1aa298 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+@@ -56,7 +56,7 @@ type cacheWatcher struct {
+ 	input     chan *watchCacheEvent
+ 	result    chan watch.Event
+ 	done      chan struct{}
+-	filter    filterWithAttrsFunc
++	filter    watchEventFilter
+ 	stopped   bool
+ 	forget    func(bool)
+ 	versioner storage.Versioner
+@@ -93,7 +93,7 @@ type cacheWatcher struct {
+ 
+ func newCacheWatcher(
+ 	chanSize int,
+-	filter filterWithAttrsFunc,
++	filter watchEventFilter,
+ 	forget func(bool),
+ 	versioner storage.Versioner,
+ 	deadline time.Time,
+@@ -382,10 +382,10 @@ func (c *cacheWatcher) convertToWatchEvent(event *watchCacheEvent) *watch.Event
+ 		return e
+ 	}
+ 
+-	curObjPasses := event.Type != watch.Deleted && c.filter(event.Key, event.ObjLabels, event.ObjFields, event.Object)
++	curObjPasses := event.Type != watch.Deleted && c.filter.filterWithAttrsAndPrefix(event.Key, event.ObjLabels, event.ObjFields, event.Object)
+ 	oldObjPasses := false
+ 	if event.PrevObject != nil {
+-		oldObjPasses = c.filter(event.Key, event.PrevObjLabels, event.PrevObjFields, event.PrevObject)
++		oldObjPasses = c.filter.filterWithAttrsAndPrefix(event.Key, event.PrevObjLabels, event.PrevObjFields, event.PrevObject)
+ 	}
+ 	if !curObjPasses && !oldObjPasses {
+ 		// Watcher is not interested in that object.
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
+index 740ded270d3e8..eebe4a198789f 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
+@@ -30,7 +30,6 @@ import (
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/fields"
+ 	"k8s.io/apimachinery/pkg/labels"
+-	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/runtime/schema"
+ 	"k8s.io/apimachinery/pkg/util/wait"
+ 	"k8s.io/apimachinery/pkg/watch"
+@@ -51,7 +50,6 @@ func TestCacheWatcherCleanupNotBlockedByResult(t *testing.T) {
+ 	var lock sync.RWMutex
+ 	var w *cacheWatcher
+ 	count := 0
+-	filter := func(string, labels.Set, fields.Set, runtime.Object) bool { return true }
+ 	forget := func(drainWatcher bool) {
+ 		lock.Lock()
+ 		defer lock.Unlock()
+@@ -68,7 +66,7 @@ func TestCacheWatcherCleanupNotBlockedByResult(t *testing.T) {
+ 	}
+ 	// set the size of the buffer of w.result to 0, so that the writes to
+ 	// w.result is blocked.
+-	w = newCacheWatcher(0, filter, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
++	w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
+ 	go w.process(context.Background(), intervalFromEvents(initEvents), 0)
+ 	w.Stop()
+ 	if err := wait.PollImmediate(1*time.Second, 5*time.Second, func() (bool, error) {
+@@ -81,9 +79,13 @@ func TestCacheWatcherCleanupNotBlockedByResult(t *testing.T) {
+ }
+ 
+ func TestCacheWatcherHandlesFiltering(t *testing.T) {
+-	filter := func(_ string, _ labels.Set, field fields.Set, _ runtime.Object) bool {
+-		return field["spec.nodeName"] == "host"
+-	}
++	filter := newWatchEventFilter("", storage.ListOptions{
++		Predicate: storage.SelectionPredicate{
++			Label: labels.Everything(),
++			Field: fields.SelectorFromSet(fields.Set{"spec.nodeName": "host"}),
++		},
++		Recursive: true,
++	}, schema.GroupResource{Resource: "pods"})
+ 	forget := func(bool) {}
+ 
+ 	testCases := []struct {
+@@ -213,7 +215,6 @@ TestCase:
+ func TestCacheWatcherStoppedInAnotherGoroutine(t *testing.T) {
+ 	var w *cacheWatcher
+ 	done := make(chan struct{})
+-	filter := func(string, labels.Set, fields.Set, runtime.Object) bool { return true }
+ 	forget := func(drainWatcher bool) {
+ 		w.setDrainInputBufferLocked(drainWatcher)
+ 		w.stopLocked()
+@@ -225,7 +226,7 @@ func TestCacheWatcherStoppedInAnotherGoroutine(t *testing.T) {
+ 	// timeout to zero and run the Stop goroutine concurrently.
+ 	// May sure that the watch will not be blocked on Stop.
+ 	for i := 0; i < maxRetriesToProduceTheRaceCondition; i++ {
+-		w = newCacheWatcher(0, filter, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
++		w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
+ 		go w.Stop()
+ 		select {
+ 		case <-done:
+@@ -237,7 +238,7 @@ func TestCacheWatcherStoppedInAnotherGoroutine(t *testing.T) {
+ 	deadline := time.Now().Add(time.Hour)
+ 	// After that, verifies the cacheWatcher.process goroutine works correctly.
+ 	for i := 0; i < maxRetriesToProduceTheRaceCondition; i++ {
+-		w = newCacheWatcher(2, filter, emptyFunc, storage.APIObjectVersioner{}, deadline, false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
++		w = newCacheWatcher(2, filterAny, emptyFunc, storage.APIObjectVersioner{}, deadline, false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
+ 		w.input <- &watchCacheEvent{Object: &v1.Pod{}, ResourceVersion: uint64(i + 1)}
+ 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
+ 		defer cancel()
+@@ -309,10 +310,9 @@ func TestResourceVersionAfterInitEvents(t *testing.T) {
+ 		t.Fatal(err)
+ 	}
+ 
+-	filter := func(_ string, _ labels.Set, _ fields.Set, _ runtime.Object) bool { return true }
+ 	forget := func(_ bool) {}
+ 	deadline := time.Now().Add(time.Minute)
+-	w := newCacheWatcher(numObjects+1, filter, forget, storage.APIObjectVersioner{}, deadline, true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
++	w := newCacheWatcher(numObjects+1, filterAny, forget, storage.APIObjectVersioner{}, deadline, true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
+ 
+ 	// Simulate a situation when the last event will that was already in
+ 	// the state, wasn't yet processed by cacher and will be delivered
+@@ -349,13 +349,10 @@ func TestResourceVersionAfterInitEvents(t *testing.T) {
+ }
+ 
+ func TestTimeBucketWatchersBasic(t *testing.T) {
+-	filter := func(_ string, _ labels.Set, _ fields.Set, _ runtime.Object) bool {
+-		return true
+-	}
+ 	forget := func(bool) {}
+ 
+ 	newWatcher := func(deadline time.Time) *cacheWatcher {
+-		w := newCacheWatcher(0, filter, forget, storage.APIObjectVersioner{}, deadline, true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
++		w := newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, deadline, true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
+ 		w.setBookmarkAfterResourceVersion(0)
+ 		return w
+ 	}
+@@ -410,7 +407,6 @@ func TestCacheWatcherDraining(t *testing.T) {
+ 	var lock sync.RWMutex
+ 	var w *cacheWatcher
+ 	count := 0
+-	filter := func(string, labels.Set, fields.Set, runtime.Object) bool { return true }
+ 	forget := func(drainWatcher bool) {
+ 		lock.Lock()
+ 		defer lock.Unlock()
+@@ -422,7 +418,7 @@ func TestCacheWatcherDraining(t *testing.T) {
+ 		makeWatchCacheEvent(5),
+ 		makeWatchCacheEvent(6),
+ 	}
+-	w = newCacheWatcher(1, filter, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
++	w = newCacheWatcher(1, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
+ 	go w.process(context.Background(), intervalFromEvents(initEvents), 1)
+ 	if !w.add(makeWatchCacheEvent(7), time.NewTimer(1*time.Second)) {
+ 		t.Fatal("failed adding an even to the watcher")
+@@ -451,7 +447,6 @@ func TestCacheWatcherDrainingRequestedButNotDrained(t *testing.T) {
+ 	var lock sync.RWMutex
+ 	var w *cacheWatcher
+ 	count := 0
+-	filter := func(string, labels.Set, fields.Set, runtime.Object) bool { return true }
+ 	forget := func(drainWatcher bool) {
+ 		lock.Lock()
+ 		defer lock.Unlock()
+@@ -463,7 +458,7 @@ func TestCacheWatcherDrainingRequestedButNotDrained(t *testing.T) {
+ 		makeWatchCacheEvent(5),
+ 		makeWatchCacheEvent(6),
+ 	}
+-	w = newCacheWatcher(1, filter, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
++	w = newCacheWatcher(1, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
+ 	go w.process(context.Background(), intervalFromEvents(initEvents), 1)
+ 	if !w.add(makeWatchCacheEvent(7), time.NewTimer(1*time.Second)) {
+ 		t.Fatal("failed adding an even to the watcher")
+@@ -485,7 +480,6 @@ func TestCacheWatcherDrainingNoBookmarkAfterResourceVersionReceived(t *testing.T
+ 	var lock sync.RWMutex
+ 	var w *cacheWatcher
+ 	count := 0
+-	filter := func(string, labels.Set, fields.Set, runtime.Object) bool { return true }
+ 	forget := func(drainWatcher bool) {
+ 		lock.Lock()
+ 		defer lock.Unlock()
+@@ -500,7 +494,7 @@ func TestCacheWatcherDrainingNoBookmarkAfterResourceVersionReceived(t *testing.T
+ 		{Object: &v1.Pod{}},
+ 		{Object: &v1.Pod{}},
+ 	}
+-	w = newCacheWatcher(0, filter, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
++	w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
+ 	w.setBookmarkAfterResourceVersion(10)
+ 	go w.process(context.Background(), intervalFromEvents(initEvents), 0)
+ 
+@@ -549,7 +543,6 @@ func TestCacheWatcherDrainingNoBookmarkAfterResourceVersionSent(t *testing.T) {
+ 	watchInitializationSignal := utilflowcontrol.NewInitializationSignal()
+ 	ctx := utilflowcontrol.WithInitializationSignal(context.Background(), watchInitializationSignal)
+ 	count := 0
+-	filter := func(string, labels.Set, fields.Set, runtime.Object) bool { return true }
+ 	forget := func(drainWatcher bool) {
+ 		lock.Lock()
+ 		defer lock.Unlock()
+@@ -568,7 +561,7 @@ func TestCacheWatcherDrainingNoBookmarkAfterResourceVersionSent(t *testing.T) {
+ 	})
+ 
+ 	fakeClock := testingclock.NewFakeClock(time.Now())
+-	w = newCacheWatcher(2, filter, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewWatcherMetricsObservers(schema.GroupResource{Resource: "pods"}), fakeClock, "")
++	w = newCacheWatcher(2, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewWatcherMetricsObservers(schema.GroupResource{Resource: "pods"}), fakeClock, "")
+ 	w.setBookmarkAfterResourceVersion(10)
+ 	go w.process(ctx, intervalFromEvents(initEvents), 0)
+ 	watchInitializationSignal.Wait()
+@@ -665,7 +658,7 @@ apiserver_watch_events_dispatch_duration_seconds_count{group="",resource="pods",
+ 
+ func TestBookmarkAfterResourceVersionWatchers(t *testing.T) {
+ 	newWatcher := func(id string, deadline time.Time) *cacheWatcher {
+-		w := newCacheWatcher(0, func(_ string, _ labels.Set, _ fields.Set, _ runtime.Object) bool { return true }, func(bool) {}, storage.APIObjectVersioner{}, deadline, true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, id)
++		w := newCacheWatcher(0, filterAny, func(bool) {}, storage.APIObjectVersioner{}, deadline, true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, id)
+ 		w.setBookmarkAfterResourceVersion(10)
+ 		return w
+ 	}
+@@ -734,3 +727,6 @@ func gatherWithoutBuckets(gatherer compbasemetrics.Gatherer) testutil.GathererFu
+ 		return got, err
+ 	}
+ }
++
++// filterAny allways passes the watch events as recursive on "" prefix with no predicate will always pass the filtering. GroupResource is just for logging.
++var filterAny watchEventFilter = newWatchEventFilter("", storage.ListOptions{Recursive: true, Predicate: storage.Everything}, schema.GroupResource{Resource: "pods"})
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+index 20ebae2de0924..ddf431796049f 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+@@ -254,8 +254,6 @@ func (t *watcherBookmarkTimeBuckets) popExpiredWatchersThreadUnsafe() [][]*cache
+ 	return expiredWatchers
+ }
+ 
+-type filterWithAttrsFunc func(key string, l labels.Set, f fields.Set, obj runtime.Object) bool
+-
+ type indexedTriggerFunc struct {
+ 	indexName   string
+ 	indexerFunc storage.IndexerFunc
+@@ -527,7 +525,6 @@ func (c *Cacher) Watch(ctx context.Context, key string, opts storage.ListOptions
+ 	if err != nil {
+ 		return nil, err
+ 	}
+-	pred := opts.Predicate
+ 	requestedWatchRV, err := c.versioner.ParseResourceVersion(opts.ResourceVersion)
+ 	if err != nil {
+ 		return nil, err
+@@ -538,7 +535,8 @@ func (c *Cacher) Watch(ctx context.Context, key string, opts storage.ListOptions
+ 		return nil, errors.NewTooManyRequests(err.Error(), calculateRetryAfterForUnreadyCache(downtime))
+ 	}
+ 
+-	selector := c.watchSelector(ctx, pred)
++	eventFilter := newWatchEventFilter(key, opts, c.groupResource)
++	selector := c.watchSelector(ctx, opts.Predicate)
+ 
+ 	// It boils down to a tradeoff between:
+ 	// - having it as small as possible to reduce memory usage
+@@ -562,7 +560,7 @@ func (c *Cacher) Watch(ctx context.Context, key string, opts storage.ListOptions
+ 	// Determine watch timeout('0' means deadline is not set, ignore checking)
+ 	deadline, _ := ctx.Deadline()
+ 
+-	identifier := fmt.Sprintf("key: %q, labels: %q, fields: %q", key, pred.Label, pred.Field)
++	identifier := fmt.Sprintf("key: %q, labels: %q, fields: %q", key, opts.Predicate.Label, opts.Predicate.Field)
+ 
+ 	// Create a watcher here to reduce memory allocations under lock,
+ 	// given that memory allocation may trigger GC and block the thread.
+@@ -570,11 +568,11 @@ func (c *Cacher) Watch(ctx context.Context, key string, opts storage.ListOptions
+ 	// to compute watcher.forget function (which has to happen under lock).
+ 	watcher := newCacheWatcher(
+ 		chanSize,
+-		filterWithAttrsAndPrefixFunction(key, pred, opts.Recursive, c.groupResource),
++		eventFilter,
+ 		emptyFunc,
+ 		c.versioner,
+ 		deadline,
+-		pred.AllowWatchBookmarks,
++		opts.Predicate.AllowWatchBookmarks,
+ 		c.groupResource,
+ 		c.watcherMetrics,
+ 		c.clock,
+@@ -633,7 +631,7 @@ func (c *Cacher) Watch(ctx context.Context, key string, opts storage.ListOptions
+ 		addedWatcher = true
+ 
+ 		// Add it to the queue only when the client support watch bookmarks.
+-		if watcher.allowWatchBookmarks {
++		if opts.Predicate.AllowWatchBookmarks {
+ 			c.bookmarkWatchers.addWatcherThreadUnsafe(watcher)
+ 		}
+ 		c.watcherIdx++
+@@ -647,7 +645,7 @@ func (c *Cacher) Watch(ctx context.Context, key string, opts storage.ListOptions
+ 		return newImmediateCloseWatcher(), nil
+ 	}
+ 
+-	if pred.ShardingEnabled() {
++	if opts.Predicate.ShardingEnabled() {
+ 		metrics.RecordShardedWatchStarted(c.groupResource)
+ 		originalForget := watcher.forget
+ 		watcher.forget = func(drainWatcher bool) {
+@@ -1276,29 +1274,41 @@ func forgetWatcher(c *Cacher, w *cacheWatcher, index int, selector watchSelector
+ 	}
+ }
+ 
+-func filterWithAttrsAndPrefixFunction(prefix string, p storage.SelectionPredicate, recursive bool, groupResource schema.GroupResource) filterWithAttrsFunc {
+-	return func(objKey string, label labels.Set, field fields.Set, obj runtime.Object) bool {
+-		if recursive {
+-			if !key.HasPathPrefix(objKey, prefix) {
+-				return false
+-			}
+-		} else if objKey != prefix {
+-			return false
+-		}
+-		if !p.MatchesObjectAttributes(label, field) {
+-			return false
+-		}
+-		matches, err := p.MatchesSharding(obj)
+-		if err != nil {
+-			utilruntime.HandleError(fmt.Errorf("shard matching failed for %v: %w", groupResource, err))
+-			return false
+-		}
+-		if !matches {
+-			metrics.RecordWatchFilteredEvent(groupResource)
++type watchEventFilter struct {
++	prefix        string
++	opts          storage.ListOptions
++	groupResource schema.GroupResource
++}
++
++func newWatchEventFilter(prefix string, opts storage.ListOptions, groupResource schema.GroupResource) watchEventFilter {
++	return watchEventFilter{
++		prefix:        prefix,
++		opts:          opts,
++		groupResource: groupResource,
++	}
++}
++
++func (f *watchEventFilter) filterWithAttrsAndPrefix(objKey string, label labels.Set, field fields.Set, obj runtime.Object) bool {
++	if f.opts.Recursive {
++		if !key.HasPathPrefix(objKey, f.prefix) {
+ 			return false
+ 		}
+-		return true
++	} else if objKey != f.prefix {
++		return false
++	}
++	if !f.opts.Predicate.MatchesObjectAttributes(label, field) {
++		return false
+ 	}
++	matches, err := f.opts.Predicate.MatchesSharding(obj)
++	if err != nil {
++		utilruntime.HandleError(fmt.Errorf("shard matching failed for %v: %w", f.groupResource, err))
++		return false
++	}
++	if !matches {
++		metrics.RecordWatchFilteredEvent(f.groupResource)
++		return false
++	}
++	return true
+ }
+ 
+ // LastSyncResourceVersion returns resource version to which the underlying cache is synced.
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+index be70bd6a90122..a8653683aa359 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+@@ -2693,7 +2693,7 @@ func TestForgetWatcher(t *testing.T) {
+ 	}
+ 	w := newCacheWatcher(
+ 		0,
+-		func(_ string, _ labels.Set, _ fields.Set, _ runtime.Object) bool { return true },
++		filterAny,
+ 		nil,
+ 		storage.APIObjectVersioner{},
+ 		testingclock.NewFakeClock(time.Now()).Now().Add(2*time.Minute),
+@@ -3549,9 +3549,9 @@ func TestFilterWithAttrsAndPrefixFunction_ShardMatchAndLabels(t *testing.T) {
+ 		ShardSelector: selectorIncludingUID(uid),
+ 		GetAttrs:      storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
++	filter := newWatchEventFilter("/pods/", storage.ListOptions{Predicate: pred, Recursive: true}, gr)
+ 
+-	if !filter("/pods/default/pod1", labels.Set{"app": "web"}, fields.Set{"metadata.name": "pod1", "metadata.namespace": "default"}, pod) {
++	if !filter.filterWithAttrsAndPrefix("/pods/default/pod1", labels.Set{"app": "web"}, fields.Set{"metadata.name": "pod1", "metadata.namespace": "default"}, pod) {
+ 		t.Error("expected filter to match: shard matches and labels match")
+ 	}
+ }
+@@ -3568,9 +3568,9 @@ func TestFilterWithAttrsAndPrefixFunction_ShardMatchButLabelMismatch(t *testing.
+ 		ShardSelector: selectorIncludingUID(uid),
+ 		GetAttrs:      storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
++	filter := newWatchEventFilter("/pods/", storage.ListOptions{Predicate: pred, Recursive: true}, gr)
+ 
+-	if filter("/pods/default/pod2", labels.Set{"app": "api"}, fields.Set{"metadata.name": "pod2", "metadata.namespace": "default"}, pod) {
++	if filter.filterWithAttrsAndPrefix("/pods/default/pod2", labels.Set{"app": "api"}, fields.Set{"metadata.name": "pod2", "metadata.namespace": "default"}, pod) {
+ 		t.Error("expected filter to reject: shard matches but labels don't")
+ 	}
+ }
+@@ -3591,16 +3591,16 @@ func TestFilterWithAttrsAndPrefixFunction_ShardMismatch(t *testing.T) {
+ 		ShardSelector: selectorExcludingUID(uid),
+ 		GetAttrs:      storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
++	filter := newWatchEventFilter("/pods/", storage.ListOptions{Predicate: pred, Recursive: true}, gr)
+ 
+-	if filter("/pods/default/pod3", labels.Set{"app": "api"}, fields.Set{"metadata.name": "pod3", "metadata.namespace": "default"}, pod) {
++	if filter.filterWithAttrsAndPrefix("/pods/default/pod3", labels.Set{"app": "api"}, fields.Set{"metadata.name": "pod3", "metadata.namespace": "default"}, pod) {
+ 		t.Error("expected filter to reject: neither labels nor shard match")
+ 	}
+ 	if err := testutil.GatherAndCompare(registry, strings.NewReader(""), "apiserver_watch_filtered_events_total"); err != nil {
+ 		t.Errorf("expected no shard-filtered metric when label selector rejects first: %v", err)
+ 	}
+ 
+-	if filter("/pods/default/pod3", labels.Set{"app": "web"}, fields.Set{"metadata.name": "pod3", "metadata.namespace": "default"}, pod) {
++	if filter.filterWithAttrsAndPrefix("/pods/default/pod3", labels.Set{"app": "web"}, fields.Set{"metadata.name": "pod3", "metadata.namespace": "default"}, pod) {
+ 		t.Error("expected filter to reject: shard does not match")
+ 	}
+ 	expectedMetric := `
+@@ -3623,9 +3623,9 @@ func TestFilterWithAttrsAndPrefixFunction_NilShardSelector(t *testing.T) {
+ 		Field:    fields.Everything(),
+ 		GetAttrs: storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
++	filter := newWatchEventFilter("/pods/", storage.ListOptions{Predicate: pred, Recursive: true}, gr)
+ 
+-	if !filter("/pods/default/pod4", labels.Set{"app": "web"}, fields.Set{"metadata.name": "pod4", "metadata.namespace": "default"}, pod) {
++	if !filter.filterWithAttrsAndPrefix("/pods/default/pod4", labels.Set{"app": "web"}, fields.Set{"metadata.name": "pod4", "metadata.namespace": "default"}, pod) {
+ 		t.Error("expected filter to match: nil ShardSelector should pass everything through")
+ 	}
+ }
+@@ -3640,9 +3640,9 @@ func TestFilterWithAttrsAndPrefixFunction_EverythingSelector(t *testing.T) {
+ 		ShardSelector: sharding.Everything(),
+ 		GetAttrs:      storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
++	filter := newWatchEventFilter("/pods/", storage.ListOptions{Predicate: pred, Recursive: true}, gr)
+ 
+-	if !filter("/pods/default/pod5", labels.Set{}, fields.Set{"metadata.name": "pod5", "metadata.namespace": "default"}, pod) {
++	if !filter.filterWithAttrsAndPrefix("/pods/default/pod5", labels.Set{}, fields.Set{"metadata.name": "pod5", "metadata.namespace": "default"}, pod) {
+ 		t.Error("expected filter to match: Everything() selector should pass all objects")
+ 	}
+ }
+@@ -3658,9 +3658,9 @@ func TestFilterWithAttrsAndPrefixFunction_WrongPrefix(t *testing.T) {
+ 		ShardSelector: selectorIncludingUID(uid),
+ 		GetAttrs:      storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
++	filter := newWatchEventFilter("/pods/", storage.ListOptions{Predicate: pred, Recursive: true}, gr)
+ 
+-	if filter("/configmaps/default/cm1", nil, nil, pod) {
++	if filter.filterWithAttrsAndPrefix("/configmaps/default/cm1", nil, nil, pod) {
+ 		t.Error("expected filter to reject: key prefix doesn't match")
+ 	}
+ }
+@@ -3680,9 +3680,9 @@ func TestFilterWithAttrsAndPrefixFunction_ShardErrorDropsEvent(t *testing.T) {
+ 		}),
+ 		GetAttrs: storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
++	filter := newWatchEventFilter("/pods/", storage.ListOptions{Predicate: pred, Recursive: true}, gr)
+ 
+-	if filter("/pods/default/pod-err", nil, nil, obj) {
++	if filter.filterWithAttrsAndPrefix("/pods/default/pod-err", nil, nil, obj) {
+ 		t.Error("expected filter to reject: shard matching should fail on unstructured object")
+ 	}
+ }
+@@ -3706,9 +3706,9 @@ func TestFilterWithAttrsAndPrefixFunction_NamespaceSharding(t *testing.T) {
+ 		ShardSelector: sel,
+ 		GetAttrs:      storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
++	filter := newWatchEventFilter("/pods/", storage.ListOptions{Predicate: pred, Recursive: true}, gr)
+ 
+-	if !filter("/pods/my-namespace/pod-ns", labels.Set{}, fields.Set{"metadata.name": "pod-ns", "metadata.namespace": ns}, pod) {
++	if !filter.filterWithAttrsAndPrefix("/pods/my-namespace/pod-ns", labels.Set{}, fields.Set{"metadata.name": "pod-ns", "metadata.namespace": ns}, pod) {
+ 		t.Error("expected filter to match: namespace-based shard selector should match")
+ 	}
+ }
+@@ -3732,9 +3732,9 @@ func TestFilterWithAttrsAndPrefixFunction_NamespaceShardingMismatch(t *testing.T
+ 		ShardSelector: sel,
+ 		GetAttrs:      storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
++	filter := newWatchEventFilter("/pods/", storage.ListOptions{Predicate: pred, Recursive: true}, gr)
+ 
+-	if filter("/pods/other-namespace/pod-ns2", labels.Set{}, fields.Set{"metadata.name": "pod-ns2", "metadata.namespace": ns}, pod) {
++	if filter.filterWithAttrsAndPrefix("/pods/other-namespace/pod-ns2", labels.Set{}, fields.Set{"metadata.name": "pod-ns2", "metadata.namespace": ns}, pod) {
+ 		t.Error("expected filter to reject: namespace hash doesn't fall in shard range")
+ 	}
+ }

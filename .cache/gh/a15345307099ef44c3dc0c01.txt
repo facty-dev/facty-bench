@@ -1,0 +1,803 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/model.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/model.go
+index 04d3038d25537..722cb10444cb0 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/model.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/model.go
+@@ -81,6 +81,7 @@ type Model struct {
+ 	Versioner              storage.Versioner
+ 	NewFunc                func() runtime.Object
+ 	NewListFunc            func() runtime.Object
++	ReverseKeyFunc         storage.ReverseKeyFunc
+ }
+ 
+ func (s *Model) Clone() *Model {
+@@ -92,6 +93,7 @@ func (s *Model) Clone() *Model {
+ 		NewFunc:                s.NewFunc,
+ 		NewListFunc:            s.NewListFunc,
+ 		Versioner:              s.Versioner,
++		ReverseKeyFunc:         s.ReverseKeyFunc,
+ 	}
+ 	for k, v := range s.Items {
+ 		if v != nil {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/model_test.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/model_test.go
+index cda4529c0f681..1faee9c45d792 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/model_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/model_test.go
+@@ -53,7 +53,7 @@ func TestCorrectness(t *testing.T) {
+ 			require.True(t, ok, "valid response should return ok=true: req=%+v resp=%+v", step.Request, step.CorrectResponse)
+ 			model = next
+ 			if change != nil {
+-				event, err := change.toWatchEvent(storage.APIObjectVersioner{}, storage.Everything)
++				event, err := change.toWatchEvent(newPod, storage.APIObjectVersioner{}, nil, storage.ListOptions{Predicate: storage.Everything})
+ 				require.NoError(t, err)
+ 				gotEvents = append(gotEvents, *event)
+ 			}
+@@ -85,11 +85,12 @@ func TestCorrectness(t *testing.T) {
+ 	validator := NewWatchValidator(versioner, replay, getKey)
+ 	for _, tc := range watchTestCases() {
+ 		t.Run(tc.Name, func(t *testing.T) {
++			events, err := replay.Watch(tc.Request, initialState.ResourceVersion)
+ 			if tc.ExpectError != nil {
+-				require.NoError(t, validator.ValidateWatch(tc.Request, WatchResponse{Err: tc.ExpectError}))
++				require.EqualError(t, err, tc.ExpectError.Error())
++				require.NoError(t, validator.ValidateWatch(tc.Request, WatchResponse{Err: err}))
+ 				return
+ 			}
+-			events, err := replay.Watch(tc.Request)
+ 			require.NoError(t, err)
+ 			require.NoError(t, validator.ValidateWatch(tc.Request, WatchResponse{Events: events}))
+ 		})
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/replay.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/replay.go
+index 02d4f47489e24..78408220a2ee6 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/replay.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/replay.go
+@@ -19,23 +19,19 @@ package correctness
+ import (
+ 	"fmt"
+ 	"reflect"
+-	"strconv"
+ 
+ 	"github.com/google/go-cmp/cmp"
+ 
++	apierrors "k8s.io/apimachinery/pkg/api/errors"
+ 	"k8s.io/apimachinery/pkg/api/meta"
+-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+-	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/watch"
+ 	"k8s.io/apiserver/pkg/storage"
+ )
+ 
+-// Replay stores historical model states keyed by ResourceVersion and the
+-// sequence of changes produced by replaying history.
++// Replay is a single-threaded history of monotonically advancing Model states
++// and changes, supporting reads and watch replay at arbitrary resource versions.
+ type Replay struct {
+-	newFunc   func() runtime.Object
+-	versioner storage.Versioner
+-
++	state   *Model
+ 	states  map[uint64]*Model
+ 	changes []Change
+ }
+@@ -43,27 +39,57 @@ type Replay struct {
+ // NewReplay creates a Replay initialized with initialState and replays history on it.
+ func NewReplay(initialState *Model, history []Operation) (*Replay, error) {
+ 	state := initialState.Clone()
+-	states := map[uint64]*Model{
+-		state.ResourceVersion: state,
++	r := &Replay{
++		state:  state,
++		states: map[uint64]*Model{state.ResourceVersion: state},
+ 	}
+-	var changes []Change
+ 	for i, op := range history {
+-		ok, next, change := state.Step(op.Request, op.Response)
++		ok, next, change := r.state.Step(op.Request, op.Response)
+ 		if !ok {
+ 			return nil, fmt.Errorf("operation %d failed model step: req=%+v resp=%+v", i, op.Request, op.Response)
+ 		}
+-		state = next
+-		states[state.ResourceVersion] = state
+-		if change != nil {
+-			changes = append(changes, *change)
++		r.recordState(next, change)
++	}
++	return r, nil
++}
++
++func (r *Replay) recordState(next *Model, change *Change) {
++	if next.ResourceVersion < r.state.ResourceVersion {
++		panic(fmt.Sprintf("resource version went backwards from %d to %d", r.state.ResourceVersion, next.ResourceVersion))
++	}
++	if next.CompactResourceVersion < r.state.CompactResourceVersion {
++		panic(fmt.Sprintf("compact resource version went backwards from %d to %d", r.state.CompactResourceVersion, next.CompactResourceVersion))
++	}
++	if change != nil {
++		if change.ResourceVersion != next.ResourceVersion || change.ResourceVersion <= r.state.ResourceVersion {
++			panic(fmt.Sprintf("invalid change resource version %d (prev=%d, next=%d)", change.ResourceVersion, r.state.ResourceVersion, next.ResourceVersion))
+ 		}
++		r.changes = append(r.changes, *change)
+ 	}
+-	return &Replay{
+-		newFunc:   initialState.NewFunc,
+-		versioner: initialState.Versioner,
+-		states:    states,
+-		changes:   changes,
+-	}, nil
++	r.state = next
++	r.states[next.ResourceVersion] = next
++}
++
++func (r *Replay) execute(req Request) (Response, *Change) {
++	resp, next, change := r.state.execute(req)
++	if resp.Err == nil {
++		r.recordState(next, change)
++	}
++	if resp.Err == nil && req.Op == OpList {
++		if consistency, rv, _, err := ListReadConsistency("", r.state.Versioner, req.List.Options); err == nil && consistency == ConsistencyExact {
++			if state, ok := r.states[rv]; ok {
++				resp = state.list(req.Key, req.List.Options)
++			}
++		}
++	}
++	return resp, change
++}
++
++func (r *Replay) increaseRV() uint64 {
++	next := r.state.Clone()
++	next.ResourceVersion++
++	r.recordState(next, nil)
++	return r.state.ResourceVersion
+ }
+ 
+ // Validate checks that the response of a non-consistent read matches the
+@@ -85,7 +111,7 @@ func (r *Replay) validateGet(req Request, resp Response) error {
+ 	if consistency == ConsistencyConsistent {
+ 		return nil
+ 	}
+-	reqRV, err := r.versioner.ParseResourceVersion(opts.ResourceVersion)
++	reqRV, err := r.state.Versioner.ParseResourceVersion(opts.ResourceVersion)
+ 	if err != nil || storage.IsTooLargeResourceVersion(resp.Err) {
+ 		return nil
+ 	}
+@@ -107,7 +133,7 @@ func (r *Replay) validateList(req Request, resp Response) error {
+ 	if resp.Err != nil {
+ 		return nil
+ 	}
+-	consistency, _, _, err := ListReadConsistency("", r.versioner, req.List.Options)
++	consistency, _, _, err := ListReadConsistency("", r.state.Versioner, req.List.Options)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -121,7 +147,7 @@ func (r *Replay) validateList(req Request, resp Response) error {
+ 	if err != nil {
+ 		return err
+ 	}
+-	respRV, err := r.versioner.ParseResourceVersion(accessor.GetResourceVersion())
++	respRV, err := r.state.Versioner.ParseResourceVersion(accessor.GetResourceVersion())
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -136,35 +162,78 @@ func (r *Replay) validateList(req Request, resp Response) error {
+ 	return nil
+ }
+ 
+-func (r *Replay) Watch(request WatchRequest) ([]watch.Event, error) {
+-	var events []watch.Event
+-	rv := r.ResourceVersion()
+-	requestedRV, err := r.versioner.ParseResourceVersion(request.Options.ResourceVersion)
++// Watch opens request against the historical state at openRV and replays all
++// subsequent matching events up to r.ResourceVersion().
++func (r *Replay) Watch(request WatchRequest, openRV uint64) ([]watch.Event, error) {
++	events, nextRV, closed, err := r.watch(request, openRV)
++	if err != nil || closed {
++		return events, err
++	}
++	rest, err := r.EventsForRVs(request, &ResourceVersionRange{Min: nextRV, Max: r.ResourceVersion() + 1})
++	events = append(events, rest...)
+ 	if err != nil {
+-		return nil, err
++		events = append(events, errorWatchEvent(err))
+ 	}
+-	if request.Options.SendInitialEvents != nil && *request.Options.SendInitialEvents {
+-		initialEvents, err := r.InitialEvents(request, rv)
+-		if err != nil {
+-			return nil, err
++	return events, nil
++}
++
++// watch evaluates opening request against the historical state at openRV,
++// returning initial or catchup events up to openRV, the next resource version
++// to stream after openRV, and whether the watch terminates after those events.
++func (r *Replay) watch(request WatchRequest, openRV uint64) (events []watch.Event, nextRV uint64, closed bool, err error) {
++	openState, ok := r.states[openRV]
++	if !ok {
++		return nil, 0, false, fmt.Errorf("resource version %d not found in history", openRV)
++	}
++	if err := checkWatchOptions(openState.Versioner, request); err != nil {
++		return nil, 0, false, err
++	}
++	opts := request.Options
++	requestedRV, err := openState.Versioner.ParseResourceVersion(opts.ResourceVersion)
++	if err != nil {
++		return nil, 0, false, err
++	}
++	sendInitial := opts.SendInitialEvents != nil && *opts.SendInitialEvents
++	legacyInitial := opts.SendInitialEvents == nil && requestedRV == 0
++	if sendInitial || legacyInitial {
++		if sendInitial && requestedRV > openRV {
++			return []watch.Event{errorWatchEvent(storage.NewTooLargeResourceVersionError(requestedRV, openRV, 1))}, 0, true, nil
+ 		}
+-		events = append(events, initialEvents...)
+-		bookmark := r.newFunc()
+-		accessor, err := meta.Accessor(bookmark)
++		initial, err := openState.initialEvents(request)
+ 		if err != nil {
+-			return nil, err
++			return []watch.Event{errorWatchEvent(err)}, 0, true, nil
+ 		}
+-		accessor.SetResourceVersion(strconv.FormatUint(rv, 10))
+-		accessor.SetAnnotations(map[string]string{metav1.InitialEventsAnnotationKey: "true"})
+-		events = append(events, watch.Event{Type: watch.Bookmark, Object: bookmark})
+-		requestedRV = rv
++		events = append(events, initial...)
++		if sendInitial && opts.Predicate.AllowWatchBookmarks {
++			bookmark, err := newBookmarkEvent(openState.NewFunc, openState.Versioner, openRV, true)
++			if err != nil {
++				return []watch.Event{errorWatchEvent(err)}, 0, true, nil
++			}
++			events = append(events, bookmark)
++		}
++		return events, openRV + 1, false, nil
++	}
++	if requestedRV == 0 {
++		return nil, openRV + 1, false, nil
+ 	}
+-	streamEvents, err := r.EventsForRVs(request, &ResourceVersionRange{Min: requestedRV + 1, Max: rv + 1})
++	if requestedRV < openState.CompactResourceVersion {
++		return []watch.Event{errorWatchEvent(apierrors.NewResourceExpired("The resourceVersion for the provided watch is too old."))}, 0, true, nil
++	}
++	catchup, err := r.EventsForRVs(request, &ResourceVersionRange{Min: requestedRV + 1, Max: openRV + 1})
++	events = append(events, catchup...)
+ 	if err != nil {
+-		return nil, err
++		events = append(events, errorWatchEvent(err))
++		return events, 0, true, nil
+ 	}
+-	events = append(events, streamEvents...)
+-	return events, nil
++	if opts.ProgressNotify && openRV > requestedRV {
++		bookmark, err := newBookmarkEvent(openState.NewFunc, openState.Versioner, openRV, false)
++		if err != nil {
++			events = append(events, errorWatchEvent(err))
++			return events, 0, true, nil
++		}
++		events = append(events, bookmark)
++	}
++	return events, max(requestedRV, openRV) + 1, false, nil
+ }
+ 
+ func (r *Replay) InitialEvents(request WatchRequest, rv uint64) ([]watch.Event, error) {
+@@ -184,9 +253,9 @@ func (r *Replay) EventsForRVs(request WatchRequest, rvRange *ResourceVersionRang
+ 		if !keyInScope(request.Key, request.Options.Recursive, change.Key) {
+ 			continue
+ 		}
+-		watchEvent, err := change.toWatchEvent(r.versioner, request.Options.Predicate)
++		watchEvent, err := change.toWatchEvent(r.state.NewFunc, r.state.Versioner, r.state.ReverseKeyFunc, request.Options)
+ 		if err != nil {
+-			return nil, err
++			return filtered, err
+ 		}
+ 		if watchEvent != nil {
+ 			filtered = append(filtered, *watchEvent)
+@@ -196,5 +265,5 @@ func (r *Replay) EventsForRVs(request WatchRequest, rvRange *ResourceVersionRang
+ }
+ 
+ func (r *Replay) ResourceVersion() uint64 {
+-	return r.changes[len(r.changes)-1].ResourceVersion
++	return r.state.ResourceVersion
+ }
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/storage.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/storage.go
+index d654fedfaa395..7f663bd7017df 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/storage.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/storage.go
+@@ -24,29 +24,40 @@ import (
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/watch"
+ 	"k8s.io/apiserver/pkg/storage"
++	utilflowcontrol "k8s.io/apiserver/pkg/util/flowcontrol"
+ )
+ 
+-// ModelStorage implements storage.Interface on top of Model, so the storage
++const modelWatchResultBufferSize = 100
++
++// ModelStorage implements storage.Interface by synchronizing access to Replay
++// and streaming its recorded history to live watchers, so the storage
+ // compatibility scenarios (storagetesting.RunTest*) that etcd3 and cacher run
+-// can also be run against the model. It only translates calls into model
+-// requests, so passing scenarios validate the model itself. Like the model,
+-// it panics on options that aren't supported.
++// can also be run against the model. Like the model, it panics on options that
++// aren't supported.
+ type ModelStorage struct {
+-	mu    sync.Mutex
+-	state *Model
++	mu       sync.Mutex
++	replay   *Replay
++	watchers map[*modelWatcher]struct{}
+ }
+ 
+ var _ storage.Interface = (*ModelStorage)(nil)
+ 
+ // NewStorage returns a Storage starting from initialState.
+ func NewStorage(initialState *Model) *ModelStorage {
+-	return &ModelStorage{state: initialState.Clone()}
++	replay, err := NewReplay(initialState, nil)
++	if err != nil {
++		panic(err)
++	}
++	return &ModelStorage{
++		replay:   replay,
++		watchers: make(map[*modelWatcher]struct{}),
++	}
+ }
+ 
+ func (s *ModelStorage) Versioner() storage.Versioner {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+-	return s.state.Versioner
++	return s.replay.state.Versioner
+ }
+ 
+ func (s *ModelStorage) Create(ctx context.Context, key string, obj, out runtime.Object, ttl uint64) error {
+@@ -114,8 +125,15 @@ func (s *ModelStorage) Compact(resourceVersion string) error {
+ func (s *ModelStorage) execute(req Request, out runtime.Object) error {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+-	resp, next, _ := s.state.execute(req)
+-	s.state = next
++	resp, change := s.replay.execute(req)
++	if change != nil {
++		for w := range s.watchers {
++			select {
++			case w.notifyChanges <- struct{}{}:
++			default:
++			}
++		}
++	}
+ 	if resp.Err != nil {
+ 		return resp.Err
+ 	}
+@@ -126,7 +144,113 @@ func (s *ModelStorage) execute(req Request, out runtime.Object) error {
+ }
+ 
+ func (s *ModelStorage) Watch(ctx context.Context, key string, opts storage.ListOptions) (watch.Interface, error) {
+-	panic("not implemented")
++	req := WatchRequest{Key: key, Options: opts}
++	s.mu.Lock()
++	initialEvents, nextRV, closed, err := s.replay.watch(req, s.replay.ResourceVersion())
++	if err != nil {
++		s.mu.Unlock()
++		return nil, err
++	}
++	w := &modelWatcher{
++		resultChan:    make(chan watch.Event, modelWatchResultBufferSize),
++		notifyChanges: make(chan struct{}, 1),
++		stopWatcher:   make(chan struct{}),
++	}
++	if !closed && ctx.Err() == nil {
++		s.watchers[w] = struct{}{}
++	}
++	s.mu.Unlock()
++
++	utilflowcontrol.WatchInitialized(ctx)
++	go w.run(ctx, s, req, initialEvents, nextRV, closed)
++	return w, nil
++}
++
++func (s *ModelStorage) removeWatcher(w *modelWatcher) {
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	delete(s.watchers, w)
++}
++
++type modelWatcher struct {
++	resultChan    chan watch.Event
++	notifyChanges chan struct{}
++	stopWatcher   chan struct{}
++	stopOnce      sync.Once
++}
++
++func (w *modelWatcher) Stop() {
++	w.stopOnce.Do(func() {
++		close(w.stopWatcher)
++	})
++}
++
++func (w *modelWatcher) ResultChan() <-chan watch.Event {
++	return w.resultChan
++}
++
++func (w *modelWatcher) send(ctx context.Context, ev watch.Event) bool {
++	// Check cancellation before sending so an already-stopped or canceled
++	// watcher never delivers an extra event into its buffered result channel.
++	select {
++	case <-ctx.Done():
++		return false
++	case <-w.stopWatcher:
++		return false
++	default:
++	}
++	select {
++	case w.resultChan <- ev:
++		return true
++	case <-ctx.Done():
++		return false
++	case <-w.stopWatcher:
++		return false
++	}
++}
++
++func (w *modelWatcher) run(ctx context.Context, s *ModelStorage, req WatchRequest, initialEvents []watch.Event, nextRV uint64, closed bool) {
++	defer func() {
++		s.removeWatcher(w)
++		close(w.resultChan)
++	}()
++	for _, ev := range initialEvents {
++		if !w.send(ctx, ev) {
++			return
++		}
++	}
++	if closed {
++		return
++	}
++	for {
++		s.mu.Lock()
++		currentRV := s.replay.ResourceVersion()
++		var events []watch.Event
++		var err error
++		if nextRV <= currentRV {
++			events, err = s.replay.EventsForRVs(req, &ResourceVersionRange{Min: nextRV, Max: currentRV + 1})
++			nextRV = currentRV + 1
++		}
++		s.mu.Unlock()
++
++		for _, ev := range events {
++			if !w.send(ctx, ev) {
++				return
++			}
++		}
++		if err != nil {
++			w.send(ctx, errorWatchEvent(err))
++			return
++		}
++
++		select {
++		case <-w.notifyChanges:
++		case <-ctx.Done():
++			return
++		case <-w.stopWatcher:
++			return
++		}
++	}
+ }
+ 
+ func (s *ModelStorage) Stats(ctx context.Context) (storage.Stats, error) {
+@@ -142,7 +266,9 @@ func (s *ModelStorage) RequestWatchProgress(ctx context.Context) error {
+ }
+ 
+ func (s *ModelStorage) GetCurrentResourceVersion(ctx context.Context) (uint64, error) {
+-	panic("not implemented")
++	s.mu.Lock()
++	defer s.mu.Unlock()
++	return s.replay.ResourceVersion(), nil
+ }
+ 
+ func (s *ModelStorage) EnableResourceSizeEstimation(storage.KeysFunc) error {
+@@ -152,7 +278,7 @@ func (s *ModelStorage) EnableResourceSizeEstimation(storage.KeysFunc) error {
+ func (s *ModelStorage) CompactRevision() int64 {
+ 	s.mu.Lock()
+ 	defer s.mu.Unlock()
+-	return int64(s.state.CompactResourceVersion)
++	return int64(s.replay.state.CompactResourceVersion)
+ }
+ 
+ func (s *ModelStorage) DeleteOnce(ctx context.Context, key string, origState *storage.ObjState, out runtime.Object) error {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/storage_test.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/storage_test.go
+index 785f1c122d441..d62c3503c5f9b 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/storage_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/storage_test.go
+@@ -18,6 +18,8 @@ package correctness
+ 
+ import (
+ 	"context"
++	"errors"
++	"fmt"
+ 	"testing"
+ 
+ 	"github.com/stretchr/testify/require"
+@@ -41,8 +43,7 @@ func increaseRVFunc(s *ModelStorage) storagetesting.IncreaseRVFunc {
+ 	return func(ctx context.Context, t *testing.T) int64 {
+ 		s.mu.Lock()
+ 		defer s.mu.Unlock()
+-		s.state.ResourceVersion++
+-		return int64(s.state.ResourceVersion)
++		return int64(s.replay.increaseRV())
+ 	}
+ }
+ 
+@@ -51,6 +52,11 @@ func TestStorageGet(t *testing.T) {
+ 	storagetesting.RunTestGet(t.Context(), t, s, increaseRVFunc(s))
+ }
+ 
++func TestStorageGetListNonRecursive(t *testing.T) {
++	s := newTestStorage()
++	storagetesting.RunTestGetListNonRecursive(t.Context(), t, increaseRVFunc(s), s)
++}
++
+ func TestStorageGetListRecursivePrefix(t *testing.T) {
+ 	storagetesting.RunTestGetListRecursivePrefix(t.Context(), t, newTestStorage())
+ }
+@@ -122,3 +128,117 @@ func TestStorageListContinuationWithFilter(t *testing.T) {
+ func TestStorageListPaginationRareObject(t *testing.T) {
+ 	storagetesting.RunTestListPaginationRareObject(t.Context(), t, newTestStorage(), nil)
+ }
++
++func TestStorageListPaging(t *testing.T) {
++	storagetesting.RunTestListPaging(t.Context(), t, newTestStorage())
++}
++
++func TestStorageConsistentList(t *testing.T) {
++	s := newTestStorage()
++	storagetesting.RunTestConsistentList(t.Context(), t, s, increaseRVFunc(s), false, true, false)
++}
++
++func compactFunc(s *ModelStorage) storagetesting.Compaction {
++	return func(ctx context.Context, t *testing.T, resourceVersion string) {
++		require.NoError(t, s.Compact(resourceVersion))
++	}
++}
++
++func TestStorageWatch(t *testing.T) {
++	storagetesting.RunTestWatch(t.Context(), t, newTestStorage())
++}
++
++func TestStorageWatchWithoutPrevKVReverseError(t *testing.T) {
++	wantErr := errors.New("invalid resource key")
++	model := NewEmptyModel("", func() runtime.Object { return &example.Pod{} }, func() runtime.Object { return &example.PodList{} }, storage.APIObjectVersioner{})
++	model.ReverseKeyFunc = func(string) (string, string, error) {
++		return "", "", wantErr
++	}
++	storagetesting.RunTestWatchWithoutPrevKVReverseError(t.Context(), t, NewStorage(model), wantErr)
++}
++
++func TestStorageWatchFromZero(t *testing.T) {
++	s := newTestStorage()
++	storagetesting.RunTestWatchFromZero(t.Context(), t, s, compactFunc(s))
++}
++
++func TestStorageDeleteTriggerWatch(t *testing.T) {
++	storagetesting.RunTestDeleteTriggerWatch(t.Context(), t, newTestStorage())
++}
++
++func TestStorageWatchFromNonZero(t *testing.T) {
++	storagetesting.RunTestWatchFromNonZero(t.Context(), t, newTestStorage())
++}
++
++func TestStorageDelayedWatchDelivery(t *testing.T) {
++	storagetesting.RunTestDelayedWatchDelivery(t.Context(), t, newTestStorage())
++}
++
++func TestStorageWatchContextCancel(t *testing.T) {
++	storagetesting.RunTestWatchContextCancel(t.Context(), t, newTestStorage())
++}
++
++func TestStorageWatcherTimeout(t *testing.T) {
++	storagetesting.RunTestWatcherTimeout(t.Context(), t, newTestStorage())
++}
++
++func TestStorageWatchDeleteEventObjectHaveLatestRV(t *testing.T) {
++	for _, isNamespaceScoped := range []bool{false, true} {
++		for _, watchWithoutPrevKV := range []bool{false, true} {
++			t.Run(fmt.Sprintf("namespaced=%v/watchWithoutPrevKV=%v", isNamespaceScoped, watchWithoutPrevKV), func(t *testing.T) {
++				model := NewEmptyModel("", func() runtime.Object { return &example.Pod{} }, func() runtime.Object { return &example.PodList{} }, storage.APIObjectVersioner{})
++				if watchWithoutPrevKV {
++					model.ReverseKeyFunc = storagetesting.PodReverseKeyFunc("/pods", isNamespaceScoped)
++				}
++				storagetesting.RunTestWatchDeleteEventObjectHaveLatestRV(t.Context(), t, NewStorage(model), isNamespaceScoped, watchWithoutPrevKV, nil)
++			})
++		}
++	}
++}
++
++func TestStorageWatchInitializationSignal(t *testing.T) {
++	storagetesting.RunTestWatchInitializationSignal(t.Context(), t, newTestStorage())
++}
++
++func TestStorageWatchProgressNotify(t *testing.T) {
++	s := newTestStorage()
++	storagetesting.RunOptionalTestProgressNotify(t.Context(), t, s, increaseRVFunc(s))
++}
++
++func TestStorageClusterScopedWatch(t *testing.T) {
++	storagetesting.RunTestClusterScopedWatch(t.Context(), t, newTestStorage())
++}
++
++func TestStorageNamespaceScopedWatch(t *testing.T) {
++	storagetesting.RunTestNamespaceScopedWatch(t.Context(), t, newTestStorage())
++}
++
++func TestStorageWatchDispatchBookmarkEvents(t *testing.T) {
++	storagetesting.RunTestWatchDispatchBookmarkEvents(t.Context(), t, newTestStorage(), false)
++}
++
++func TestStorageSendInitialEventsBackwardCompatibility(t *testing.T) {
++	storagetesting.RunSendInitialEventsBackwardCompatibility(t.Context(), t, newTestStorage())
++}
++
++func TestStorageWatchSemantics(t *testing.T) {
++	storagetesting.RunWatchSemantics(t.Context(), t, newTestStorage())
++}
++
++func TestStorageWatchSemanticInitialEventsExtended(t *testing.T) {
++	storagetesting.RunWatchSemanticInitialEventsExtended(t.Context(), t, newTestStorage())
++}
++
++func TestStorageWatchListMatchSingle(t *testing.T) {
++	storagetesting.RunWatchListMatchSingle(t.Context(), t, newTestStorage())
++}
++
++func TestStorageWatchResync(t *testing.T) {
++	s := newTestStorage()
++	storagetesting.RunTestWatchResync(t.Context(), t, s, false, compactFunc(s), nil, nil)
++}
++
++func TestStorageCorrectness(t *testing.T) {
++	s := newTestStorage()
++	RunTestCorrectness(t.Context(), t, s, "", getKey, compactFunc(s))
++}
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/watch.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/watch.go
+index e14ad2a887568..55096557a6d83 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/watch.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/watch.go
+@@ -17,6 +17,7 @@ limitations under the License.
+ package correctness
+ 
+ import (
++	"errors"
+ 	"fmt"
+ 	"math"
+ 	"reflect"
+@@ -92,19 +93,36 @@ func (v WatchValidator) ValidateWatch(request WatchRequest, response WatchRespon
+ }
+ 
+ // checkWatch returns the error storage returns for an invalid watch and panics
+-// on watches the model can't reproduce.
++// on watches the validator can't verify without internal state.
+ func (v WatchValidator) checkWatch(request WatchRequest) error {
++	if err := checkWatchOptions(v.versioner, request); err != nil {
++		return err
++	}
++	opts := request.Options
++	if opts.SendInitialEvents == nil && (opts.ResourceVersion == "" || opts.ResourceVersion == "0") {
++		panic("legacy initial events are not supported by correctness testing")
++	}
++	if opts.SendInitialEvents != nil && *opts.SendInitialEvents && !opts.Predicate.AllowWatchBookmarks {
++		panic("initial events without bookmarks are not supported, set allowWatchBookmarks=true")
++	}
++	return nil
++}
++
++func checkWatchOptions(versioner storage.Versioner, request WatchRequest) error {
+ 	opts := request.Options
+ 	if err := checkKey(request.Key, opts.Recursive); err != nil {
+ 		return err
+ 	}
+-	if _, err := v.versioner.ParseResourceVersion(opts.ResourceVersion); err != nil {
++	if _, err := versioner.ParseResourceVersion(opts.ResourceVersion); err != nil {
+ 		return err
+ 	}
+ 	if opts.Predicate.Label == nil || opts.Predicate.Field == nil {
+ 		// etcd3 and the cacher call methods on both selectors.
+ 		panic("nil label or field selector is not supported, use storage.Everything to match everything")
+ 	}
++	if opts.WatchWithoutPrevKV && !opts.Predicate.Empty() {
++		return apierrors.NewInternalError(errors.New("watchWithoutPrevKV requires an empty predicate"))
++	}
+ 	if opts.Predicate.Limit != 0 || opts.Predicate.Continue != "" {
+ 		panic("pagination (limit, continue) is not supported")
+ 	}
+@@ -114,12 +132,6 @@ func (v WatchValidator) checkWatch(request WatchRequest) error {
+ 	if opts.RecordTimestamps {
+ 		panic("recordTimestamps is not supported, it wraps objects in storage-internal types")
+ 	}
+-	if opts.SendInitialEvents == nil && (opts.ResourceVersion == "" || opts.ResourceVersion == "0") {
+-		panic("legacy initial events are not supported by correctness testing")
+-	}
+-	if opts.SendInitialEvents != nil && *opts.SendInitialEvents && !opts.Predicate.AllowWatchBookmarks {
+-		panic("initial events without bookmarks are not supported, set allowWatchBookmarks=true")
+-	}
+ 	return nil
+ }
+ 
+@@ -279,7 +291,7 @@ func (v WatchValidator) toEventReference(events []watch.Event) ([]eventReference
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		rv, err := objectRV(event.Object, v.replay.versioner)
++		rv, err := objectRV(event.Object, v.versioner)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+@@ -292,10 +304,32 @@ func (v WatchValidator) toEventReference(events []watch.Event) ([]eventReference
+ 	return refs, nil
+ }
+ 
+-func (c Change) toWatchEvent(versioner storage.Versioner, pred storage.SelectionPredicate) (*watch.Event, error) {
++func newBookmarkEvent(newFunc func() runtime.Object, versioner storage.Versioner, rv uint64, initialEventsEnd bool) (watch.Event, error) {
++	bookmark := newFunc()
++	if err := versioner.UpdateObject(bookmark, rv); err != nil {
++		return watch.Event{}, err
++	}
++	if initialEventsEnd {
++		if err := storage.AnnotateInitialEventsEndBookmark(bookmark); err != nil {
++			return watch.Event{}, err
++		}
++	}
++	return watch.Event{Type: watch.Bookmark, Object: bookmark}, nil
++}
++
++func errorWatchEvent(err error) watch.Event {
++	var statusErr *apierrors.StatusError
++	if errors.As(err, &statusErr) {
++		return watch.Event{Type: watch.Error, Object: &statusErr.ErrStatus}
++	}
++	return watch.Event{Type: watch.Error, Object: &apierrors.NewInternalError(err).ErrStatus}
++}
++
++func (c Change) toWatchEvent(newFunc func() runtime.Object, versioner storage.Versioner, reverseKeyFunc storage.ReverseKeyFunc, opts storage.ListOptions) (*watch.Event, error) {
+ 	if c.Object == nil && c.PrevObject == nil {
+ 		panic(fmt.Sprintf("change at resource version %d has neither Object nor PrevObject", c.ResourceVersion))
+ 	}
++	pred := opts.Predicate
+ 	var curMatches, prevMatches bool
+ 	var err error
+ 	if c.Object != nil {
+@@ -312,10 +346,36 @@ func (c Change) toWatchEvent(versioner storage.Versioner, pred storage.Selection
+ 	}
+ 	switch {
+ 	case curMatches && prevMatches:
+-		return &watch.Event{Type: watch.Modified, Object: c.Object}, nil
++		return &watch.Event{Type: watch.Modified, Object: c.Object.DeepCopyObject()}, nil
+ 	case curMatches:
+-		return &watch.Event{Type: watch.Added, Object: c.Object}, nil
++		return &watch.Event{Type: watch.Added, Object: c.Object.DeepCopyObject()}, nil
+ 	case prevMatches:
++		if c.Object == nil && opts.WatchWithoutPrevKV {
++			var name, namespace string
++			if reverseKeyFunc != nil {
++				name, namespace, err = reverseKeyFunc(c.Key)
++				if err != nil {
++					return nil, fmt.Errorf("failed to reverse watch event key %q: %w", c.Key, err)
++				}
++			} else {
++				prevAcc, err := meta.Accessor(c.PrevObject)
++				if err != nil {
++					return nil, err
++				}
++				name, namespace = prevAcc.GetName(), prevAcc.GetNamespace()
++			}
++			deleted := newFunc()
++			acc, err := meta.Accessor(deleted)
++			if err != nil {
++				return nil, err
++			}
++			acc.SetName(name)
++			acc.SetNamespace(namespace)
++			if err := versioner.UpdateObject(deleted, c.ResourceVersion); err != nil {
++				return nil, err
++			}
++			return &watch.Event{Type: watch.Deleted, Object: deleted}, nil
++		}
+ 		// The watcher gets the last state it matched, at the RV of the write
+ 		// that made it stop matching.
+ 		prev := c.PrevObject.DeepCopyObject()

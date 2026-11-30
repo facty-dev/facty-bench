@@ -1,0 +1,120 @@
+diff --git a/pkg/features/kube_features.go b/pkg/features/kube_features.go
+index 8f6706c041b56..2b8dfeab8fd21 100644
+--- a/pkg/features/kube_features.go
++++ b/pkg/features/kube_features.go
+@@ -2154,7 +2154,7 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 	},
+ 
+ 	genericfeatures.ConsistentGetFromCache: {
+-		{Version: version.MustParse("1.38"), Default: false, PreRelease: featuregate.Alpha},
++		{Version: version.MustParse("1.38"), Default: true, PreRelease: featuregate.Beta},
+ 	},
+ 
+ 	genericfeatures.ConsistentListFromCacheSkipTimeoutFallback: {
+diff --git a/staging/src/k8s.io/apiserver/pkg/features/kube_features.go b/staging/src/k8s.io/apiserver/pkg/features/kube_features.go
+index 616f5925b61a6..a4c3a345f143d 100644
+--- a/staging/src/k8s.io/apiserver/pkg/features/kube_features.go
++++ b/staging/src/k8s.io/apiserver/pkg/features/kube_features.go
+@@ -412,7 +412,7 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 	},
+ 
+ 	ConsistentGetFromCache: {
+-		{Version: version.MustParse("1.38"), Default: false, PreRelease: featuregate.Alpha},
++		{Version: version.MustParse("1.38"), Default: true, PreRelease: featuregate.Beta},
+ 	},
+ 
+ 	ConsistentListFromCacheSkipTimeoutFallback: {
+diff --git a/test/compatibility_lifecycle/reference/feature_list.md b/test/compatibility_lifecycle/reference/feature_list.md
+index c5d512c2f1178..b354b79a2bf87 100644
+--- a/test/compatibility_lifecycle/reference/feature_list.md
++++ b/test/compatibility_lifecycle/reference/feature_list.md
+@@ -45,7 +45,7 @@
+ | CompositePodGroup |  |  | 1.37 | 1.38– |  |  | GenericWorkload<br>TopologyAwareWorkloadScheduling | [code](https://cs.k8s.io/?q=%5CbCompositePodGroup%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbCompositePodGroup%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | ConcurrentWatchObjectDecode | :ballot_box_with_check:&nbsp;1.37+ |  |  | 1.31– |  |  |  | [code](https://cs.k8s.io/?q=%5CbConcurrentWatchObjectDecode%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbConcurrentWatchObjectDecode%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | ConditionalAuthorization |  |  | 1.38– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbConditionalAuthorization%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbConditionalAuthorization%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+-| ConsistentGetFromCache |  |  | 1.38– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbConsistentGetFromCache%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbConsistentGetFromCache%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
++| ConsistentGetFromCache | :ballot_box_with_check:&nbsp;1.38+ |  |  | 1.38– |  |  |  | [code](https://cs.k8s.io/?q=%5CbConsistentGetFromCache%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbConsistentGetFromCache%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | ConsistentListFromCacheSkipTimeoutFallback |  |  | 1.37– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbConsistentListFromCacheSkipTimeoutFallback%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbConsistentListFromCacheSkipTimeoutFallback%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | ConstrainedImpersonation | :ballot_box_with_check:&nbsp;1.36+ |  | 1.35 | 1.36– |  |  |  | [code](https://cs.k8s.io/?q=%5CbConstrainedImpersonation%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbConstrainedImpersonation%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | ContainerCheckpoint | :ballot_box_with_check:&nbsp;1.30+ |  | 1.25–1.29 | 1.30– |  |  |  | [code](https://cs.k8s.io/?q=%5CbContainerCheckpoint%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbContainerCheckpoint%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+diff --git a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+index 69bad2062000e..faa031e24b5bb 100644
+--- a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
++++ b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+@@ -236,9 +236,9 @@
+     version: "1.38"
+ - name: ConsistentGetFromCache
+   versionedSpecs:
+-  - default: false
++  - default: true
+     lockToDefault: false
+-    preRelease: Alpha
++    preRelease: Beta
+     version: "1.38"
+ - name: ConsistentListFromCacheSkipTimeoutFallback
+   versionedSpecs:
+diff --git a/test/integration/apiserver/tracing/tracing_test.go b/test/integration/apiserver/tracing/tracing_test.go
+index e5fb3b5311e04..45907d885f880 100644
+--- a/test/integration/apiserver/tracing/tracing_test.go
++++ b/test/integration/apiserver/tracing/tracing_test.go
+@@ -549,7 +549,7 @@ endpoint: %s`, listener.Addr().String())), os.FileMode(0755)); err != nil {
+ 					},
+ 				},
+ 				{
+-					name: "Get etcd3",
++					name: "cacher.Get",
+ 					attributes: map[string]func(*commonv1.AnyValue) bool{
+ 						"audit-id": func(v *commonv1.AnyValue) bool {
+ 							return v.GetStringValue() != ""
+@@ -557,14 +557,15 @@ endpoint: %s`, listener.Addr().String())), os.FileMode(0755)); err != nil {
+ 						"key": func(v *commonv1.AnyValue) bool {
+ 							return v.GetStringValue() == "/minions/fake"
+ 						},
+-						"resource": func(v *commonv1.AnyValue) bool {
+-							return v.GetStringValue() == "nodes"
++						"resource-version": func(v *commonv1.AnyValue) bool {
++							return v.GetStringValue() == ""
+ 						},
+ 					},
+ 					events: []string{
+-						"Get call succeeded",
+-						"TransformFromStorage succeeded",
+-						"Decode succeeded",
++						"watchCache locked acquired",
++						"watchCache fresh enough",
++						"LatestSnapshot success",
++						"GetByKey success",
+ 					},
+ 				},
+ 				{
+@@ -971,7 +972,7 @@ endpoint: %s`, listener.Addr().String())), os.FileMode(0755)); err != nil {
+ 					},
+ 				},
+ 				{
+-					name: "GuaranteedUpdate etcd3",
++					name: "cacher.GuaranteedUpdate",
+ 					attributes: map[string]func(*commonv1.AnyValue) bool{
+ 						"audit-id": func(v *commonv1.AnyValue) bool {
+ 							return v.GetStringValue() != ""
+@@ -1114,7 +1115,7 @@ endpoint: %s`, listener.Addr().String())), os.FileMode(0755)); err != nil {
+ 					},
+ 				},
+ 				{
+-					name: "GuaranteedUpdate etcd3",
++					name: "cacher.GuaranteedUpdate",
+ 					attributes: map[string]func(*commonv1.AnyValue) bool{
+ 						"audit-id": func(v *commonv1.AnyValue) bool {
+ 							return v.GetStringValue() != ""
+diff --git a/test/integration/dra/dra.go b/test/integration/dra/dra.go
+index 681a1fbd59ad3..5cc977b70f209 100644
+--- a/test/integration/dra/dra.go
++++ b/test/integration/dra/dra.go
+@@ -680,7 +680,7 @@ func (claimController *claimControllerSingleton) start(tCtx ktesting.TContext) {
+ 
+ 	claimController.informerFactory.Start(claimControllerCtx.Done())
+ 	claimController.wg.Go(func() {
+-		controller.Run(claimControllerCtx, 1 /* one worker to get more readable log output without interleaving */)
++		controller.Run(claimControllerCtx, 50 /* default ConcurrentSyncs in KCM */)
+ 	})
+ 	tCtx.Logf("Started the claimController for test %s.", tCtx.Name())
+ }

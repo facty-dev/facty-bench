@@ -1,0 +1,143 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+index 554001eef8062..81ec37ab353f6 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+@@ -714,17 +714,13 @@ func (c *Cacher) Get(ctx context.Context, key string, opts storage.GetOptions, o
+ 	if opts.ResourceVersion == "" {
+ 		return storage.NewInternalError(fmt.Errorf("cacher doesn't support consistent Get"))
+ 	}
+-	minResourceVersion, err := c.versioner.ParseResourceVersion(opts.ResourceVersion)
+-	if err != nil {
+-		return err
+-	}
+ 
+ 	objVal, err := conversion.EnforcePtr(objPtr)
+ 	if err != nil {
+ 		return err
+ 	}
+ 
+-	obj, exists, readResourceVersion, err := c.get(ctx, key, minResourceVersion)
++	obj, exists, readResourceVersion, err := c.get(ctx, key, opts.ResourceVersion)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -742,8 +738,8 @@ func (c *Cacher) Get(ctx context.Context, key string, opts storage.GetOptions, o
+ 	return nil
+ }
+ 
+-func (c *Cacher) get(ctx context.Context, key string, minResourceVersion uint64) (runtime.Object, bool, uint64, error) {
+-	obj, exists, readResourceVersion, err := c.watchCache.WaitUntilFreshAndGet(ctx, minResourceVersion, key)
++func (c *Cacher) get(ctx context.Context, key string, resourceVersion string) (runtime.Object, bool, uint64, error) {
++	obj, exists, readResourceVersion, err := c.watchCache.WaitUntilFreshAndGet(ctx, resourceVersion, key)
+ 	if err != nil {
+ 		return nil, false, 0, err
+ 	}
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
+index e70f9f1620135..a5dc57a2fc1b0 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
+@@ -80,7 +80,7 @@ func (c *CacheDelegator) EnableResourceSizeEstimation(keys storage.KeysFunc) err
+ func (c *CacheDelegator) Delete(ctx context.Context, key string, out runtime.Object, preconditions *storage.Preconditions, validateDeletion storage.ValidateObjectFunc, cachedExistingObject runtime.Object, opts storage.DeleteOptions) error {
+ 	// Ignore the suggestion and try to pass down the current version of the object
+ 	// read from cache.
+-	if obj, exists, _, err := c.cacher.get(ctx, key, 0); err != nil {
++	if obj, exists, _, err := c.cacher.get(ctx, key, "0"); err != nil {
+ 		klog.Errorf("GetByKey returned error: %v", err)
+ 	} else if exists && preconditions.Check(key, obj) == nil {
+ 		// DeepCopy the object since we modify resource version when serializing the
+@@ -191,7 +191,7 @@ func shouldDelegateListOnNotReadyCache(opts storage.ListOptions) bool {
+ func (c *CacheDelegator) GuaranteedUpdate(ctx context.Context, key string, destination runtime.Object, ignoreNotFound bool, preconditions *storage.Preconditions, tryUpdate storage.UpdateFunc, cachedExistingObject runtime.Object) error {
+ 	// Ignore the suggestion and try to pass down the current version of the object
+ 	// read from cache.
+-	if obj, exists, _, err := c.cacher.get(ctx, key, 0); err != nil {
++	if obj, exists, _, err := c.cacher.get(ctx, key, "0"); err != nil {
+ 		klog.Errorf("GetByKey returned error: %v", err)
+ 	} else if exists && preconditions.Check(key, obj) == nil {
+ 		// DeepCopy the object since we modify resource version when serializing the
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go
+index a257352b1a98c..db52a22142ecc 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go
+@@ -375,21 +375,17 @@ func (c *watchCache) WaitUntilFreshAndGetList(ctx context.Context, key string, o
+ }
+ 
+ func (c *watchCache) waitUntilFreshAndGetList(ctx context.Context, key string, opts storage.ListOptions) (listResp, string, error) {
+-	var listRV uint64
+-	var err error
++	var resourceVersion string
+ 	if opts.ResourceVersionMatch == "" && opts.ResourceVersion == "" {
+-		// Consistent read
+-		listRV, err = c.config.getCurrentRV(ctx)
+-		if err != nil {
+-			return listResp{}, "", err
+-		}
++		resourceVersion = ""
+ 	} else {
+-		listRV, err = c.config.versioner.ParseResourceVersion(opts.ResourceVersion)
+-		if err != nil {
+-			return listResp{}, "", err
++		if opts.ResourceVersion == "" {
++			resourceVersion = "0"
++		} else {
++			resourceVersion = opts.ResourceVersion
+ 		}
+ 	}
+-	obj, exists, readResourceVersion, err := c.WaitUntilFreshAndGet(ctx, listRV, key)
++	obj, exists, readResourceVersion, err := c.WaitUntilFreshAndGet(ctx, resourceVersion, key)
+ 	if err != nil {
+ 		return listResp{}, "", err
+ 	}
+@@ -557,10 +553,21 @@ func (w *watchCache) notFresh(resourceVersion uint64) bool {
+ }
+ 
+ // WaitUntilFreshAndGet returns a pointers to <storeElement> object.
+-func (w *watchCache) WaitUntilFreshAndGet(ctx context.Context, minResourceVersion uint64, key string) (interface{}, bool, uint64, error) {
++func (w *watchCache) WaitUntilFreshAndGet(ctx context.Context, resourceVersion string, key string) (interface{}, bool, uint64, error) {
+ 	span := tracing.SpanFromContext(ctx)
++	var minResourceVersion uint64
++	var err error
++	if resourceVersion == "" {
++		minResourceVersion, err = w.config.getCurrentRV(ctx)
++	} else {
++		minResourceVersion, err = w.config.versioner.ParseResourceVersion(resourceVersion)
++	}
++	if err != nil {
++		return nil, false, 0, err
++	}
+ 	var snap store.Snapshot
+ 	var readResourceVersion uint64
++
+ 	if minResourceVersion == 0 {
+ 		snap = w.storage.LatestSnapshot()
+ 		readResourceVersion = snap.ResourceVersion()
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_test.go
+index d424de6a7ab9a..da6cd9339ce67 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_test.go
+@@ -595,7 +595,7 @@ func TestWaitUntilFreshAndGet(t *testing.T) {
+ 		store.Add(makeTestPod("bar", 5))
+ 	}()
+ 
+-	obj, exists, resourceVersion, err := store.WaitUntilFreshAndGet(ctx, 5, "/prefix/ns/bar")
++	obj, exists, resourceVersion, err := store.WaitUntilFreshAndGet(ctx, "5", "/prefix/ns/bar")
+ 	if err != nil {
+ 		t.Fatalf("unexpected error: %v", err)
+ 	}
+@@ -1255,7 +1255,7 @@ func TestHistogramCacheReadWait(t *testing.T) {
+ 				getCompleted := make(chan struct{})
+ 				go func() {
+ 					defer close(getCompleted)
+-					if _, _, _, err := store.WaitUntilFreshAndGet(ctx, 5, "prefix/ns/bar"); err != nil {
++					if _, _, _, err := store.WaitUntilFreshAndGet(ctx, "5", "prefix/ns/bar"); err != nil {
+ 						t.Errorf("unexpected error: %v", err)
+ 					}
+ 				}()
+@@ -1295,7 +1295,7 @@ func TestHistogramCacheReadWait(t *testing.T) {
+ 			desc:            "resourceVersion is 0",
+ 			resourceVersion: 0,
+ 			run: func(t *testing.T) {
+-				if _, _, _, err := store.WaitUntilFreshAndGet(ctx, 0, "prefix/ns/bar"); err != nil {
++				if _, _, _, err := store.WaitUntilFreshAndGet(ctx, "0", "prefix/ns/bar"); err != nil {
+ 					t.Errorf("unexpected error: %v", err)
+ 				}
+ 			},

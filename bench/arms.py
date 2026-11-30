@@ -29,8 +29,8 @@ RULES = """- R1 an untested behavioural change
 - R4 the description contradicts the diff
 - R5 a behaviour change with no coverage"""
 
-SYSTEM = (
-    "You are a senior maintainer of jquery/jquery reviewing a pull request. "
+SYSTEM_REPO = (
+    "You are a senior maintainer of {repo} reviewing a pull request. "
     "You answer with a single JSON object and nothing else."
 )
 
@@ -150,7 +150,7 @@ def run_one_shot(case_dir: Path) -> Result:
     """A: read once, decide once."""
     ev = _load(case_dir)
     t0 = time.time()
-    text, tok = llm.chat(_prompt(ev), system=SYSTEM)
+    text, tok = llm.chat(_prompt(ev), system=SYSTEM_REPO.format(repo=ev.repo))
     return _decide(case_dir.name, "A_one_shot", text, tok, int((time.time() - t0) * 1000), 1)
 
 
@@ -158,14 +158,14 @@ def run_agent(case_dir: Path) -> Result:
     """B: draft, then review the draft. Two passes, no external memory."""
     ev = _load(case_dir)
     t0 = time.time()
-    first, tok1 = llm.chat(_prompt(ev), system=SYSTEM)
+    first, tok1 = llm.chat(_prompt(ev), system=SYSTEM_REPO.format(repo=ev.repo))
     second, tok2 = llm.chat(
         _prompt(ev)
         + "\nA previous reviewer answered:\n"
         + first[:2000]
         + "\n\nCheck that answer against the diff and rules. If it is right, repeat it. "
         "If it is wrong, correct it. Answer with the same JSON shape.",
-        system=SYSTEM,
+        system=SYSTEM_REPO.format(repo=ev.repo),
     )
     return _decide(case_dir.name, "B_agent", second, tok1 + tok2, int((time.time() - t0) * 1000), 2)
 
@@ -178,11 +178,11 @@ def run_scratch(case_dir: Path) -> Result:
         _prompt(ev)
         + "\nDo not decide yet. Write short working notes on what matters here, "
         "as you would in a scratchpad.",
-        system=SYSTEM,
+        system=SYSTEM_REPO.format(repo=ev.repo),
     )
     second, tok2 = llm.chat(
         _prompt(ev) + "\nYour scratchpad notes:\n" + notes[:3000] + "\n\nNow decide. Same JSON shape.",
-        system=SYSTEM,
+        system=SYSTEM_REPO.format(repo=ev.repo),
     )
     return _decide(case_dir.name, "C_scratch", second, tok1 + tok2, int((time.time() - t0) * 1000), 2)
 
@@ -194,7 +194,7 @@ def run_facts(case_dir: Path) -> Result:
     t0 = time.time()
     text, tok = llm.chat(
         _prompt(ev, extra="\nExtracted facts about this PR (authoritative):\n" + sheet + "\n"),
-        system=SYSTEM,
+        system=SYSTEM_REPO.format(repo=ev.repo),
     )
     return _decide(case_dir.name, "D_facts", text, tok, int((time.time() - t0) * 1000), 1)
 
@@ -229,7 +229,7 @@ def run_e2_free(case_dir: Path) -> Result:
     ev = _load(case_dir)
     text, tok = llm.chat(
         _prompt(ev, extra="\nSensed claims about this PR (authoritative):\n" + sheet + "\n"),
-        system=SYSTEM,
+        system=SYSTEM_REPO.format(repo=ev.repo),
     )
     r = _decide(case_dir.name, "E2_free", text, tok + int(claims.get("_tokens", 0)),
                 int((time.time() - t0) * 1000), 2)
@@ -525,7 +525,11 @@ def run_f_engine(case_dir: Path) -> Result:
         return Result(case_dir.name, "F_engine", "ERROR", [],
                       f"facty not importable ({e}) — run with "
                       f"--with-editable /path/to/facty", 0, 0, 1)
-    onto = ProjectOntology.load("jquery-jquery")
+    slug = case_dir.parent.parent.name  # corpus/<repo-slug>/cases/<case>
+    onto = ProjectOntology.load(slug)
+    if not onto:
+        return Result(case_dir.name, "F_engine", "ERROR", [],
+                      f"no ontology for {slug}", 0, 0, 1)
     t0 = time.time()
     out = gate_decision(case_dir, onto)
     codes = [_SLUG_TO_CODE.get(r, r) for r in out["reasons"]]

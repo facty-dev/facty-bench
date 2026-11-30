@@ -1,0 +1,210 @@
+diff --git a/build/dependencies.yaml b/build/dependencies.yaml
+index 9ffc403da50af..c368966951a33 100644
+--- a/build/dependencies.yaml
++++ b/build/dependencies.yaml
+@@ -71,7 +71,7 @@ dependencies:
+ 
+   # agnhost - E2E test image
+   - name: "agnhost"
+-    version: 2.66.1
++    version: 2.67.0
+     refPaths:
+     - path: test/utils/image/manifest.go
+       match: configs\[Agnhost\] = Config{list\.PromoterE2eRegistry, "agnhost", "\d+\.\d+\.\d+"}
+diff --git a/hack/testdata/pod-with-large-name.yaml b/hack/testdata/pod-with-large-name.yaml
+index 2aad6a14c6f40..08331639f247b 100644
+--- a/hack/testdata/pod-with-large-name.yaml
++++ b/hack/testdata/pod-with-large-name.yaml
+@@ -8,5 +8,5 @@ metadata:
+ spec:
+   containers:
+   - name: kubernetes-serve-hostname
+-    image: registry.k8s.io/e2e-test-images/agnhost:2.66.1
++    image: registry.k8s.io/e2e-test-images/agnhost:2.67.0
+     command: ["/agnhost", "serve-hostname"]
+diff --git a/test/e2e/dra/test-driver/deploy/example/pod-external-toleration.yaml b/test/e2e/dra/test-driver/deploy/example/pod-external-toleration.yaml
+index f39f1b52cae50..a7d608a59da99 100644
+--- a/test/e2e/dra/test-driver/deploy/example/pod-external-toleration.yaml
++++ b/test/e2e/dra/test-driver/deploy/example/pod-external-toleration.yaml
+@@ -28,13 +28,13 @@ spec:
+   restartPolicy: Never
+   containers:
+   - name: with-resource
+-    image: registry.k8s.io/e2e-test-images/agnhost:2.66.1
++    image: registry.k8s.io/e2e-test-images/agnhost:2.67.0
+     command: ["sh", "-c", "set && mount && ls -la /dev/ && /agnhost pause"]
+     resources:
+       claims:
+       - name: resource
+   - name: without-resource
+-    image: registry.k8s.io/e2e-test-images/agnhost:2.66.1
++    image: registry.k8s.io/e2e-test-images/agnhost:2.67.0
+     command: ["sh", "-c", "set && mount && ls -la /dev/ && /agnhost pause"]
+   resourceClaims:
+   - name: resource
+diff --git a/test/e2e/dra/test-driver/deploy/example/pod-external.yaml b/test/e2e/dra/test-driver/deploy/example/pod-external.yaml
+index 8cbb4e6c4dbb1..d3757e0867113 100644
+--- a/test/e2e/dra/test-driver/deploy/example/pod-external.yaml
++++ b/test/e2e/dra/test-driver/deploy/example/pod-external.yaml
+@@ -24,13 +24,13 @@ spec:
+   restartPolicy: Never
+   containers:
+   - name: with-resource
+-    image: registry.k8s.io/e2e-test-images/agnhost:2.66.1
++    image: registry.k8s.io/e2e-test-images/agnhost:2.67.0
+     command: ["sh", "-c", "set && mount && ls -la /dev/ && /agnhost pause"]
+     resources:
+       claims:
+       - name: resource
+   - name: without-resource
+-    image: registry.k8s.io/e2e-test-images/agnhost:2.66.1
++    image: registry.k8s.io/e2e-test-images/agnhost:2.67.0
+     command: ["sh", "-c", "set && mount && ls -la /dev/ && /agnhost pause"]
+   resourceClaims:
+   - name: resource
+diff --git a/test/e2e/dra/test-driver/deploy/example/pod-inline.yaml b/test/e2e/dra/test-driver/deploy/example/pod-inline.yaml
+index 4b999cdc0c370..a079243ec14e0 100644
+--- a/test/e2e/dra/test-driver/deploy/example/pod-inline.yaml
++++ b/test/e2e/dra/test-driver/deploy/example/pod-inline.yaml
+@@ -29,13 +29,13 @@ spec:
+   restartPolicy: Never
+   containers:
+   - name: with-resource
+-    image: registry.k8s.io/e2e-test-images/agnhost:2.66.1
++    image: registry.k8s.io/e2e-test-images/agnhost:2.67.0
+     command: ["sh", "-c", "set && mount && ls -la /dev/ && /agnhost pause"]
+     resources:
+       claims:
+       - name: resource
+   - name: without-resource
+-    image: registry.k8s.io/e2e-test-images/agnhost:2.66.1
++    image: registry.k8s.io/e2e-test-images/agnhost:2.67.0
+     command: ["sh", "-c", "set && mount && ls -la /dev/ && /agnhost pause"]
+   resourceClaims:
+   - name: resource
+diff --git a/test/e2e/testing-manifests/kubectl/agnhost-primary-pod.yaml b/test/e2e/testing-manifests/kubectl/agnhost-primary-pod.yaml
+index 054e1233f9375..1f9ba687eaa4d 100644
+--- a/test/e2e/testing-manifests/kubectl/agnhost-primary-pod.yaml
++++ b/test/e2e/testing-manifests/kubectl/agnhost-primary-pod.yaml
+@@ -8,7 +8,7 @@ metadata:
+ spec:
+   containers:
+     - name: primary
+-      image: registry.k8s.io/e2e-test-images/agnhost:2.66.1
++      image: registry.k8s.io/e2e-test-images/agnhost:2.67.0
+       env:
+         - name: PRIMARY
+           value: "true"
+@@ -21,7 +21,7 @@ spec:
+         - mountPath: /agnhost-primary-data
+           name: data
+     - name: sentinel
+-      image: registry.k8s.io/e2e-test-images/agnhost:2.66.1
++      image: registry.k8s.io/e2e-test-images/agnhost:2.67.0
+       env:
+         - name: SENTINEL
+           value: "true"
+diff --git a/test/e2e/testing-manifests/serviceloadbalancer/netexecrc.yaml b/test/e2e/testing-manifests/serviceloadbalancer/netexecrc.yaml
+index 7dfdf30c1b5df..a1109845a0b9e 100644
+--- a/test/e2e/testing-manifests/serviceloadbalancer/netexecrc.yaml
++++ b/test/e2e/testing-manifests/serviceloadbalancer/netexecrc.yaml
+@@ -12,7 +12,7 @@ spec:
+     spec:
+       containers:
+       - name: netexec
+-        image: registry.k8s.io/e2e-test-images/agnhost:2.66.1
++        image: registry.k8s.io/e2e-test-images/agnhost:2.67.0
+         command: ["/agnhost", "netexec"]
+         ports:
+         - containerPort: 8080
+diff --git a/test/fixtures/doc-yaml/user-guide/multi-pod.yaml b/test/fixtures/doc-yaml/user-guide/multi-pod.yaml
+index fb1fd2112dcf0..12ca481a836fb 100644
+--- a/test/fixtures/doc-yaml/user-guide/multi-pod.yaml
++++ b/test/fixtures/doc-yaml/user-guide/multi-pod.yaml
+@@ -42,7 +42,7 @@ metadata:
+ spec:
+   containers:
+   - name: kubernetes-serve-hostname
+-    image: registry.k8s.io/e2e-test-images/agnhost:2.66.1
++    image: registry.k8s.io/e2e-test-images/agnhost:2.67.0
+     command: ["/agnhost", "serve-hostname"]
+     resources:
+       limits:
+diff --git a/test/fixtures/pkg/kubectl/cmd/auth/rbac-resource-plus.yaml b/test/fixtures/pkg/kubectl/cmd/auth/rbac-resource-plus.yaml
+index 746d2991bdc23..e7f3784812b6b 100644
+--- a/test/fixtures/pkg/kubectl/cmd/auth/rbac-resource-plus.yaml
++++ b/test/fixtures/pkg/kubectl/cmd/auth/rbac-resource-plus.yaml
+@@ -30,7 +30,7 @@ items:
+   spec:
+     containers:
+     - name: kubernetes-serve-hostname
+-      image: registry.k8s.io/e2e-test-images/agnhost:2.66.1
++      image: registry.k8s.io/e2e-test-images/agnhost:2.67.0
+       command: ["/agnhost", "serve-hostname"]
+       resources:
+         limits:
+diff --git a/test/images/kitten/BASEIMAGE b/test/images/kitten/BASEIMAGE
+index 80e9b3e1d1142..1b03aa599e9d5 100644
+--- a/test/images/kitten/BASEIMAGE
++++ b/test/images/kitten/BASEIMAGE
+@@ -1,7 +1,7 @@
+-linux/amd64=REGISTRY/agnhost:2.66.1-linux-amd64
+-linux/arm64=REGISTRY/agnhost:2.66.1-linux-arm64
+-linux/ppc64le=REGISTRY/agnhost:2.66.1-linux-ppc64le
+-linux/s390x=REGISTRY/agnhost:2.66.1-linux-s390x
+-windows/amd64/1809=REGISTRY/agnhost:2.66.1-windows-amd64-1809
+-windows/amd64/ltsc2022=REGISTRY/agnhost:2.66.1-windows-amd64-ltsc2022
+-windows/amd64/ltsc2025=REGISTRY/agnhost:2.66.1-windows-amd64-ltsc2025
++linux/amd64=REGISTRY/agnhost:2.67.0-linux-amd64
++linux/arm64=REGISTRY/agnhost:2.67.0-linux-arm64
++linux/ppc64le=REGISTRY/agnhost:2.67.0-linux-ppc64le
++linux/s390x=REGISTRY/agnhost:2.67.0-linux-s390x
++windows/amd64/1809=REGISTRY/agnhost:2.67.0-windows-amd64-1809
++windows/amd64/ltsc2022=REGISTRY/agnhost:2.67.0-windows-amd64-ltsc2022
++windows/amd64/ltsc2025=REGISTRY/agnhost:2.67.0-windows-amd64-ltsc2025
+diff --git a/test/images/kitten/VERSION b/test/images/kitten/VERSION
+index 2e0e38c63a62a..c044b1a3269eb 100644
+--- a/test/images/kitten/VERSION
++++ b/test/images/kitten/VERSION
+@@ -1 +1 @@
+-1.9
++1.10
+diff --git a/test/images/nautilus/BASEIMAGE b/test/images/nautilus/BASEIMAGE
+index 80e9b3e1d1142..1b03aa599e9d5 100644
+--- a/test/images/nautilus/BASEIMAGE
++++ b/test/images/nautilus/BASEIMAGE
+@@ -1,7 +1,7 @@
+-linux/amd64=REGISTRY/agnhost:2.66.1-linux-amd64
+-linux/arm64=REGISTRY/agnhost:2.66.1-linux-arm64
+-linux/ppc64le=REGISTRY/agnhost:2.66.1-linux-ppc64le
+-linux/s390x=REGISTRY/agnhost:2.66.1-linux-s390x
+-windows/amd64/1809=REGISTRY/agnhost:2.66.1-windows-amd64-1809
+-windows/amd64/ltsc2022=REGISTRY/agnhost:2.66.1-windows-amd64-ltsc2022
+-windows/amd64/ltsc2025=REGISTRY/agnhost:2.66.1-windows-amd64-ltsc2025
++linux/amd64=REGISTRY/agnhost:2.67.0-linux-amd64
++linux/arm64=REGISTRY/agnhost:2.67.0-linux-arm64
++linux/ppc64le=REGISTRY/agnhost:2.67.0-linux-ppc64le
++linux/s390x=REGISTRY/agnhost:2.67.0-linux-s390x
++windows/amd64/1809=REGISTRY/agnhost:2.67.0-windows-amd64-1809
++windows/amd64/ltsc2022=REGISTRY/agnhost:2.67.0-windows-amd64-ltsc2022
++windows/amd64/ltsc2025=REGISTRY/agnhost:2.67.0-windows-amd64-ltsc2025
+diff --git a/test/images/nautilus/VERSION b/test/images/nautilus/VERSION
+index f8e233b27332b..81c871de46b3e 100644
+--- a/test/images/nautilus/VERSION
++++ b/test/images/nautilus/VERSION
+@@ -1 +1 @@
+-1.9.0
++1.10.0
+diff --git a/test/utils/image/manifest.go b/test/utils/image/manifest.go
+index c2fcb023af4d6..d69ef0585732c 100644
+--- a/test/utils/image/manifest.go
++++ b/test/utils/image/manifest.go
+@@ -209,7 +209,7 @@ const (
+ func initImageConfigs(list RegistryList) (map[ImageID]Config, map[ImageID]Config) {
+ 	configs := map[ImageID]Config{}
+ 	configs[AgnhostPrev] = Config{list.PromoterE2eRegistry, "agnhost", "2.55"}
+-	configs[Agnhost] = Config{list.PromoterE2eRegistry, "agnhost", "2.66.1"}
++	configs[Agnhost] = Config{list.PromoterE2eRegistry, "agnhost", "2.67.0"}
+ 	configs[AgnhostPrivate] = Config{list.PrivateRegistry, "agnhost", "2.6"}
+ 	configs[APIServer] = Config{list.PromoterE2eRegistry, "sample-apiserver", "1.33.8"}
+ 	configs[AppArmorLoader] = Config{list.PromoterE2eRegistry, "apparmor-loader", "1.6.0"}

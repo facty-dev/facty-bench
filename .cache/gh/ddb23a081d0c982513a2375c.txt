@@ -1,0 +1,102 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+index c4c1447645c5c..d9d97df9e1ee5 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+@@ -57,6 +57,7 @@ const (
+ type watcherInput struct {
+ 	event    *watchCacheEvent
+ 	interval *watchCacheInterval
++	err      error
+ }
+ 
+ // cacheWatcher implements watch.Interface
+@@ -469,6 +470,20 @@ func (c *cacheWatcher) sendWatchCacheEvent(event *watchCacheEvent) (builtAt, sen
+ 	return builtAt, sentAt
+ }
+ 
++func (c *cacheWatcher) sendWatchError(err error) {
++	select {
++	case <-c.done:
++		return
++	default:
++	}
++
++	watchEvent := newWatchErrorEvent(err)
++	select {
++	case c.result <- watchEvent:
++	case <-c.done:
++	}
++}
++
+ func (c *cacheWatcher) process(ctx context.Context) {
+ 	defer utilruntime.HandleCrashWithContext(ctx)
+ 	defer close(c.result)
+@@ -512,6 +527,16 @@ func (c *cacheWatcher) process(ctx context.Context) {
+ 					return
+ 				}
+ 				c.processEvent(item.event, resourceVersion)
++			case item.err != nil:
++				if initialized {
++					klog.ErrorS(nil, "Unexpected error after watch was already initialized", "resource", c.groupResource, "identifier", c.identifier)
++					if consistency.PanicOnCacheInconsistency {
++						panic(fmt.Sprintf("Unexpected error after watch was already initialized, resource: %q, identifier: %q", c.groupResource, c.identifier))
++					}
++					return
++				}
++				c.sendWatchError(item.err)
++				return
+ 			default:
+ 				klog.ErrorS(nil, "Unexpected item in watch input", "resource", c.groupResource, "identifier", c.identifier)
+ 				if consistency.PanicOnCacheInconsistency {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+index 5aa20d1b520da..ebfdfca5d5c68 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+@@ -1439,28 +1439,31 @@ type errWatcher struct {
+ }
+ 
+ func newErrWatcher(err error) *errWatcher {
+-	// Create an error event
+-	errEvent := watch.Event{Type: watch.Error}
++	// Create a watcher with room for a single event, populate it, and close the channel
++	watcher := &errWatcher{result: make(chan watch.Event, 1)}
++	watcher.result <- newWatchErrorEvent(err)
++	close(watcher.result)
++
++	return watcher
++}
++
++func newWatchErrorEvent(err error) watch.Event {
+ 	switch err := err.(type) {
+ 	case runtime.Object:
+-		errEvent.Object = err
++		return watch.Event{Type: watch.Error, Object: err}
+ 	case *errors.StatusError:
+-		errEvent.Object = &err.ErrStatus
++		return watch.Event{Type: watch.Error, Object: &err.ErrStatus}
+ 	default:
+-		errEvent.Object = &metav1.Status{
+-			Status:  metav1.StatusFailure,
+-			Message: err.Error(),
+-			Reason:  metav1.StatusReasonInternalError,
+-			Code:    http.StatusInternalServerError,
++		return watch.Event{
++			Type: watch.Error,
++			Object: &metav1.Status{
++				Status:  metav1.StatusFailure,
++				Message: err.Error(),
++				Reason:  metav1.StatusReasonInternalError,
++				Code:    http.StatusInternalServerError,
++			},
+ 		}
+ 	}
+-
+-	// Create a watcher with room for a single event, populate it, and close the channel
+-	watcher := &errWatcher{result: make(chan watch.Event, 1)}
+-	watcher.result <- errEvent
+-	close(watcher.result)
+-
+-	return watcher
+ }
+ 
+ func (c *Cacher) ShouldDelegateExactRV(resourceVersion string, recursive bool) (delegator.Result, error) {

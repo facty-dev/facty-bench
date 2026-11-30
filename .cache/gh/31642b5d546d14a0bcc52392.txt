@@ -1,0 +1,398 @@
+diff --git a/pkg/api/pod/util_test.go b/pkg/api/pod/util_test.go
+index fe8048dabe3a9..39599fc7bbe59 100644
+--- a/pkg/api/pod/util_test.go
++++ b/pkg/api/pod/util_test.go
+@@ -5332,6 +5332,9 @@ func TestDropDisabledPodStatusFields_InPlacePodLevelResourcesVerticalScaling(t *
+ 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.NodeDeclaredFeatures, true)
+ 	for _, ippvsEnabled := range []bool{true, false} {
+ 		t.Run(fmt.Sprintf("InPlacePodLevelResourcesVerticalScaling=%t", ippvsEnabled), func(t *testing.T) {
++			if !ippvsEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodLevelResourcesVerticalScaling, ippvsEnabled)
+ 			for _, oldPodInfo := range testCases {
+ 				for _, newPodInfo := range testCases {
+diff --git a/pkg/features/kube_features.go b/pkg/features/kube_features.go
+index 42e1371834570..098e8a54e8eb8 100644
+--- a/pkg/features/kube_features.go
++++ b/pkg/features/kube_features.go
+@@ -1734,6 +1734,7 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 	InPlacePodLevelResourcesVerticalScaling: {
+ 		{Version: version.MustParse("1.35"), Default: false, PreRelease: featuregate.Alpha},
+ 		{Version: version.MustParse("1.36"), Default: true, PreRelease: featuregate.Beta},
++		{Version: version.MustParse("1.38"), Default: true, PreRelease: featuregate.GA, LockToDefault: true}, // remove in 1.41
+ 	},
+ 
+ 	InPlacePodVerticalScalingExclusiveCPUs: {
+diff --git a/pkg/kubelet/allocation/allocation_manager_test.go b/pkg/kubelet/allocation/allocation_manager_test.go
+index e632cc794bbd5..7ebc13cf47983 100644
+--- a/pkg/kubelet/allocation/allocation_manager_test.go
++++ b/pkg/kubelet/allocation/allocation_manager_test.go
+@@ -278,6 +278,9 @@ func TestUpdatePodFromAllocation(t *testing.T) {
+ 	for _, test := range tests {
+ 		t.Run(test.name, func(t *testing.T) {
+ 			logger, _ := ktesting.NewTestContext(t)
++			if !test.inPlacePodLevelResizeEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, versionutil.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodLevelResourcesVerticalScaling, test.inPlacePodLevelResizeEnabled)
+ 			allocationManager := makeAllocationManager(t, &containertest.FakeRuntime{}, nil, nil)
+ 			pod := test.pod.DeepCopy()
+@@ -705,6 +708,9 @@ func TestUpdatePodFromAllocationPending(t *testing.T) {
+ 		for _, podLevelGate := range []bool{false, true} {
+ 			for _, memoryBackedGate := range []bool{false, true} {
+ 				t.Run(fmt.Sprintf("%s/podLevelGate=%t/memoryBackedGate=%t", test.name, podLevelGate, memoryBackedGate), func(t *testing.T) {
++					if !podLevelGate {
++						featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, versionutil.MustParse("1.37"))
++					}
+ 					featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodLevelResourcesVerticalScaling, podLevelGate)
+ 					featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodVerticalScalingMemoryBackedVolumes, memoryBackedGate)
+ 					pod, allocated := newPod(), newPod()
+@@ -2308,6 +2314,7 @@ func TestRetryPendingPodLevelResizesWithSwap(t *testing.T) {
+ 	for _, tt := range tests {
+ 		t.Run(tt.name, func(t *testing.T) {
+ 			if tt.disablePLRScaling {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, versionutil.MustParse("1.37"))
+ 				featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodLevelResourcesVerticalScaling, false)
+ 			}
+ 			metrics.PodInfeasibleResizes.Reset()
+@@ -3941,6 +3948,9 @@ func TestAllocationManagerAddPodWithPLR(t *testing.T) {
+ 	for _, tc := range testCases {
+ 		t.Run(tc.name, func(t *testing.T) {
+ 			tCtx := ktesting.Init(t)
++			if !tc.ipprPLRFeatureGate {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, versionutil.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodLevelResourcesVerticalScaling, tc.ipprPLRFeatureGate)
+ 			allocationManager := makeAllocationManager(t, &containertest.FakeRuntime{}, []*v1.Pod{}, nil)
+ 
+diff --git a/pkg/kubelet/allocation/handlers_test.go b/pkg/kubelet/allocation/handlers_test.go
+index 3288ada023a8d..4041ab1332959 100644
+--- a/pkg/kubelet/allocation/handlers_test.go
++++ b/pkg/kubelet/allocation/handlers_test.go
+@@ -122,7 +122,6 @@ func TestDisallowResizeForSwappableContainers(t *testing.T) {
+ 	for _, tc := range []struct {
+ 		name       string
+ 		gate       bool
+-		plrGate    bool
+ 		behavior   func(*v1.Pod, *v1.Container) kubetypes.SwapBehavior
+ 		allocated  *v1.Pod
+ 		desired    *v1.Pod
+@@ -196,14 +195,14 @@ func TestDisallowResizeForSwappableContainers(t *testing.T) {
+ 		},
+ 		{
+ 			name: "gate on: pod-level swap limit resize on NoSwap node is infeasible",
+-			gate: true, plrGate: true, behavior: noSwapNode,
++			gate: true, behavior: noSwapNode,
+ 			allocated:  withPodSwap(mkPod("", "1Gi", "4Gi", "", false), "1Gi"),
+ 			desired:    withPodSwap(mkPod(desiredMarker, "1Gi", "4Gi", "", false), "2Gi"),
+ 			disallowed: true,
+ 		},
+ 		{
+ 			name: "gate on: pod-level swap limit resize on WorkloadControlledSwap node is allowed",
+-			gate: true, plrGate: true, behavior: workloadControlledNode,
++			gate: true, behavior: workloadControlledNode,
+ 			allocated:  withPodSwap(mkPod("", "1Gi", "4Gi", "", false), "1Gi"),
+ 			desired:    withPodSwap(mkPod(desiredMarker, "1Gi", "4Gi", "", false), "2Gi"),
+ 			disallowed: false,
+@@ -224,35 +223,35 @@ func TestDisallowResizeForSwappableContainers(t *testing.T) {
+ 		},
+ 		{
+ 			name: "gate off: pod-level memory request change with LimitedSwap is infeasible",
+-			gate: false, plrGate: true, behavior: limitedSwapNode,
++			gate: false, behavior: limitedSwapNode,
+ 			allocated:  withPodMemory(mkPod("", "1Gi", "4Gi", "", false), "1Gi", "4Gi"),
+ 			desired:    withPodMemory(mkPod(desiredMarker, "1Gi", "4Gi", "", false), "2Gi", "4Gi"),
+ 			disallowed: true,
+ 		},
+ 		{
+ 			name: "gate on: pod-level memory request change with LimitedSwap is infeasible",
+-			gate: true, plrGate: true, behavior: limitedSwapNode,
++			gate: true, behavior: limitedSwapNode,
+ 			allocated:  withPodMemory(mkPod("", "1Gi", "4Gi", "", false), "1Gi", "4Gi"),
+ 			desired:    withPodMemory(mkPod(desiredMarker, "1Gi", "4Gi", "", false), "2Gi", "4Gi"),
+ 			disallowed: true,
+ 		},
+ 		{
+ 			name: "gate on: pod-level memory request change with pod-level limits.swap is allowed",
+-			gate: true, plrGate: true, behavior: limitedSwapNode,
++			gate: true, behavior: limitedSwapNode,
+ 			allocated:  withPodMemory(withPodSwap(mkPod("", "1Gi", "4Gi", "", false), "1Gi"), "1Gi", "4Gi"),
+ 			desired:    withPodMemory(withPodSwap(mkPod(desiredMarker, "1Gi", "4Gi", "", false), "1Gi"), "2Gi", "4Gi"),
+ 			disallowed: false,
+ 		},
+ 		{
+ 			name: "gate on: adding a pod-level limits.swap on a LimitedSwap node is allowed",
+-			gate: true, plrGate: true, behavior: limitedSwapNode,
++			gate: true, behavior: limitedSwapNode,
+ 			allocated:  withPodMemory(mkPod("", "1Gi", "4Gi", "", false), "1Gi", "4Gi"),
+ 			desired:    withPodMemory(withPodSwap(mkPod(desiredMarker, "1Gi", "4Gi", "", false), "1Gi"), "1Gi", "4Gi"),
+ 			disallowed: false,
+ 		},
+ 		{
+ 			name: "gate on: pod-level memory request change on WorkloadControlledSwap node is allowed",
+-			gate: true, plrGate: true, behavior: workloadControlledNode,
++			gate: true, behavior: workloadControlledNode,
+ 			allocated:  withPodMemory(mkPod("", "1Gi", "4Gi", "256Mi", false), "1Gi", "4Gi"),
+ 			desired:    withPodMemory(mkPod(desiredMarker, "1Gi", "4Gi", "256Mi", false), "2Gi", "4Gi"),
+ 			disallowed: false,
+@@ -280,7 +279,7 @@ func TestDisallowResizeForSwappableContainers(t *testing.T) {
+ 		},
+ 		{
+ 			name: "gate on: adding a container under pod-level limits.swap on WorkloadControlledSwap node is infeasible",
+-			gate: true, plrGate: true, behavior: workloadControlledNode,
++			gate: true, behavior: workloadControlledNode,
+ 			allocated:  withPodSwap(mkPod("", "1Gi", "4Gi", "", false), "1Gi"),
+ 			desired:    withExtraContainer(withPodSwap(mkPod(desiredMarker, "1Gi", "4Gi", "", false), "1Gi"), ""),
+ 			disallowed: true,
+@@ -288,7 +287,6 @@ func TestDisallowResizeForSwappableContainers(t *testing.T) {
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.WorkloadControlledSwap, tc.gate)
+-			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodLevelResourcesVerticalScaling, tc.plrGate)
+ 			rt := &swapBehaviorRuntime{FakeRuntime: &containertest.FakeRuntime{}, behaviorFn: tc.behavior}
+ 			disallowed, msg := disallowResizeForSwappableContainers(rt, tc.desired, tc.allocated)
+ 			assert.Equal(t, tc.disallowed, disallowed, "disallowed (msg=%q)", msg)
+diff --git a/pkg/kubelet/kubelet_pods_test.go b/pkg/kubelet/kubelet_pods_test.go
+index 5d37e96eb0bc0..d040e4fe85695 100644
+--- a/pkg/kubelet/kubelet_pods_test.go
++++ b/pkg/kubelet/kubelet_pods_test.go
+@@ -44,6 +44,7 @@ import (
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/types"
+ 	"k8s.io/apimachinery/pkg/util/sets"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	core "k8s.io/client-go/testing"
+ 	"k8s.io/client-go/tools/record"
+@@ -6562,6 +6563,9 @@ func Test_generateAPIPodStatus(t *testing.T) {
+ 	for _, test := range tests {
+ 		t.Run(test.name, func(t *testing.T) {
+ 			logger, tCtx := ktesting.NewTestContext(t)
++			if !test.inPlacePodLevelResourcesVerticalScalingEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodLevelResourcesVerticalScaling, test.inPlacePodLevelResourcesVerticalScalingEnabled)
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.DRANodeAllocatableResources, test.enableDRANodeAllocatableResources)
+ 
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go b/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go
+index 66cee4431f55b..bc7f2bba7f93b 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go
+@@ -4506,6 +4506,9 @@ func TestComputePodActionsForPodResize(t *testing.T) {
+ 		},
+ 	} {
+ 		t.Run(desc, func(t *testing.T) {
++			if !test.podLevelResizeEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodLevelResourcesVerticalScaling, test.podLevelResizeEnabled)
+ 			pod, status := makeBasePodAndStatus()
+ 			for idx := range pod.Spec.Containers {
+@@ -5529,6 +5532,9 @@ func TestDoPodResizeAction(t *testing.T) {
+ 			require.NoError(t, err)
+ 			m.cpuCFSQuota = true // Enforce CPU Limits
+ 
++			if !tc.enablePLR {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodLevelResourcesVerticalScaling, tc.enablePLR)
+ 
+ 			mockCM := cmtesting.NewMockContainerManager(t)
+@@ -7229,6 +7235,9 @@ func TestIsPodResizeInProgress(t *testing.T) {
+ 
+ 	for _, test := range tests {
+ 		t.Run(test.name, func(t *testing.T) {
++			if !test.inplacePodLevelResizeEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodLevelResourcesVerticalScaling, test.inplacePodLevelResizeEnabled)
+ 			_, _, m, err := createTestRuntimeManager(tCtx)
+ 			require.NoError(t, err)
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_swap_resize_test.go b/pkg/kubelet/kuberuntime/kuberuntime_swap_resize_test.go
+index e22ef421d20f5..80a55b5e42b66 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_swap_resize_test.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_swap_resize_test.go
+@@ -237,7 +237,6 @@ func TestComputePodActionsForSwapResize(t *testing.T) {
+ 	for _, tc := range []struct {
+ 		name          string
+ 		behavior      kubetypes.SwapBehavior
+-		podLevelGate  bool
+ 		allocated     func() *v1.Pod // what was actuated (checkpoint)
+ 		desired       func(*v1.Pod)  // mutate into the desired spec
+ 		expectation   expectation
+@@ -294,9 +293,8 @@ func TestComputePodActionsForSwapResize(t *testing.T) {
+ 			expectation: expectation{memoryUpdates: 1},
+ 		},
+ 		{
+-			name:         "pod-level swap change fans out to inheriting container",
+-			behavior:     kubetypes.WorkloadControlledSwap,
+-			podLevelGate: true,
++			name:     "pod-level swap change fans out to inheriting container",
++			behavior: kubetypes.WorkloadControlledSwap,
+ 			allocated: func() *v1.Pod {
+ 				p := swapTestPod(burstableContainer("c", "1Gi", "2Gi"))
+ 				p.Spec.Resources = &v1.ResourceRequirements{Limits: v1.ResourceList{v1.ResourceSwap: resource.MustParse("256Mi")}}
+@@ -310,9 +308,8 @@ func TestComputePodActionsForSwapResize(t *testing.T) {
+ 			// The pod cgroup held the LimitedSwap value. Adding a pod-level limit
+ 			// replaces it, and the containers move from their own LimitedSwap value
+ 			// to the pod limit.
+-			name:         "adding pod-level limits.swap to a LimitedSwap pod with pod-level resources",
+-			behavior:     kubetypes.LimitedSwap,
+-			podLevelGate: true,
++			name:     "adding pod-level limits.swap to a LimitedSwap pod with pod-level resources",
++			behavior: kubetypes.LimitedSwap,
+ 			allocated: func() *v1.Pod {
+ 				p := swapTestPod(burstableContainer("c", "1Gi", "2Gi"))
+ 				p.Spec.Resources = podLevelMemory("2Gi", "4Gi")
+@@ -324,7 +321,6 @@ func TestComputePodActionsForSwapResize(t *testing.T) {
+ 	} {
+ 		t.Run(tc.name, func(t *testing.T) {
+ 			m := newSwapTestManager(t, tCtx, tc.behavior)
+-			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodLevelResourcesVerticalScaling, tc.podLevelGate)
+ 
+ 			pod := tc.allocated()
+ 			status := runningStatusFor(pod)
+diff --git a/test/compatibility_lifecycle/reference/feature_list.md b/test/compatibility_lifecycle/reference/feature_list.md
+index 8572d37b179e4..7c4b620413667 100644
+--- a/test/compatibility_lifecycle/reference/feature_list.md
++++ b/test/compatibility_lifecycle/reference/feature_list.md
+@@ -118,7 +118,7 @@
+ | InOrderInformers | :ballot_box_with_check:&nbsp;1.33+ | :closed_lock_with_key:&nbsp;1.36+ |  | 1.33–1.35 | 1.36– |  |  | [code](https://cs.k8s.io/?q=%5CbInOrderInformers%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbInOrderInformers%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | InOrderInformersBatchProcess | :ballot_box_with_check:&nbsp;1.35+ |  |  | 1.35– |  |  |  | [code](https://cs.k8s.io/?q=%5CbInOrderInformersBatchProcess%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbInOrderInformersBatchProcess%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | InPlaceNodeResourceResize |  |  | 1.38– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbInPlaceNodeResourceResize%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbInPlaceNodeResourceResize%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+-| InPlacePodLevelResourcesVerticalScaling | :ballot_box_with_check:&nbsp;1.36+ |  | 1.35 | 1.36– |  |  | NodeDeclaredFeatures<br>PodLevelResources | [code](https://cs.k8s.io/?q=%5CbInPlacePodLevelResourcesVerticalScaling%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbInPlacePodLevelResourcesVerticalScaling%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
++| InPlacePodLevelResourcesVerticalScaling | :ballot_box_with_check:&nbsp;1.36+ | :closed_lock_with_key:&nbsp;1.38+ | 1.35 | 1.36–1.37 | 1.38– |  | NodeDeclaredFeatures<br>PodLevelResources | [code](https://cs.k8s.io/?q=%5CbInPlacePodLevelResourcesVerticalScaling%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbInPlacePodLevelResourcesVerticalScaling%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | InPlacePodVerticalScalingExclusiveCPUs |  |  | 1.32– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbInPlacePodVerticalScalingExclusiveCPUs%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbInPlacePodVerticalScalingExclusiveCPUs%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | InPlacePodVerticalScalingExclusiveMemory |  |  | 1.34– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbInPlacePodVerticalScalingExclusiveMemory%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbInPlacePodVerticalScalingExclusiveMemory%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | InPlacePodVerticalScalingInitContainers | :ballot_box_with_check:&nbsp;1.36+ | :closed_lock_with_key:&nbsp;1.37+ |  | 1.36 | 1.37– |  | NodeDeclaredFeatures | [code](https://cs.k8s.io/?q=%5CbInPlacePodVerticalScalingInitContainers%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbInPlacePodVerticalScalingInitContainers%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+diff --git a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+index c3956f47924c7..de9bcfa534b5d 100644
+--- a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
++++ b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+@@ -1018,6 +1018,10 @@
+     lockToDefault: false
+     preRelease: Beta
+     version: "1.36"
++  - default: true
++    lockToDefault: true
++    preRelease: GA
++    version: "1.38"
+ - name: InPlacePodVerticalScalingExclusiveCPUs
+   versionedSpecs:
+   - default: false
+diff --git a/test/e2e/common/node/pod_level_resources_resize.go b/test/e2e/common/node/pod_level_resources_resize.go
+index 2634663f92ae8..da17a5dbcc8c3 100644
+--- a/test/e2e/common/node/pod_level_resources_resize.go
++++ b/test/e2e/common/node/pod_level_resources_resize.go
+@@ -30,7 +30,6 @@ import (
+ 	"k8s.io/apimachinery/pkg/types"
+ 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
+ 	"k8s.io/client-go/kubernetes/scheme"
+-	"k8s.io/kubernetes/pkg/features"
+ 	kubeletevents "k8s.io/kubernetes/pkg/kubelet/events"
+ 	"k8s.io/kubernetes/test/e2e/common/node/framework/cgroups"
+ 	"k8s.io/kubernetes/test/e2e/common/node/framework/podresize"
+@@ -424,7 +423,39 @@ func doBurstablePodLevelResizeTests(f *framework.Framework) {
+ 	)
+ }
+ 
+-var _ = SIGDescribe("PLR Pod InPlace Resize", framework.WithSlow(), framework.WithNodeConformance(), framework.WithFeatureGate(features.InPlacePodLevelResourcesVerticalScaling), func() {
++var _ = SIGDescribe("PLR Pod InPlace Resize", func() {
++	f := framework.NewDefaultFramework("pod-level-resources-resize")
++
++	ginkgo.BeforeEach(func(ctx context.Context) {
++		_, err := e2enode.GetRandomReadySchedulableNode(ctx, f.ClientSet)
++		framework.ExpectNoError(err, "select a ready schedulable node")
++		if framework.NodeOSDistroIs("windows") {
++			e2eskipper.Skipf("runtime does not support InPlacePodVerticalScaling -- skipping")
++		}
++	})
++
++	// TODO: Promote to conformance after 2 weeks of green CI runs.
++	framework.It("burstable pod with pod-level resources resized [LinuxOnly] [MinimumKubeletVersion:1.36]", func(ctx context.Context) {
++		originalContainers := []podresize.ResizableContainerInfo{
++			{
++				Name:      "c1",
++				Resources: &cgroups.ContainerResources{CPUReq: originalCPU, CPULim: originalCPULimit, MemReq: originalMem, MemLim: originalMemLimit},
++			},
++		}
++		expectedContainers := []podresize.ResizableContainerInfo{
++			{
++				Name:      "c1",
++				Resources: &cgroups.ContainerResources{CPUReq: increasedCPU, CPULim: increasedCPULimit, MemReq: increasedMem, MemLim: increasedMemLimit},
++			},
++		}
++		originalPodResources := makePodResources(offsetCPU(30, originalCPU), offsetCPU(30, originalCPULimit), offsetMemory(30, originalMem), offsetMemory(30, originalMemLimit))
++		desiredPodResources := makePodResources(offsetCPU(30, increasedCPU), offsetCPU(30, increasedCPULimit), offsetMemory(30, increasedMem), offsetMemory(30, increasedMemLimit))
++
++		doPatchAndRollbackPLR(ctx, f, originalContainers, expectedContainers, originalPodResources, desiredPodResources, true, false)
++	})
++})
++
++var _ = SIGDescribe("PLR Pod InPlace Resize [LinuxOnly]", framework.WithSlow(), framework.WithNodeConformance(), func() {
+ 	f := framework.NewDefaultFramework("pod-level-resources-resize-tests")
+ 	f.NamespacePodSecurityLevel = admissionapi.LevelPrivileged
+ 	ginkgo.BeforeEach(func(ctx context.Context) {
+@@ -673,19 +704,19 @@ func doPatchAndRollbackPLR(ctx context.Context, f *framework.Framework, original
+ 		framework.ExpectNoError(VerifyPodLevelStatus(newPod), "verify pod-level resource status of Pod %q", newPod.Name)
+ 	}
+ 	ginkgo.By(fmt.Sprintf("patching and verifying pod for resize %s: %v", newPod.Name, newPod.UID))
+-	patchAndVerifyPLR(ctx, f, podClient, newPod, originalContainers, expectedContainers, originalPodResources, expectedPodResources, "resize")
++	patchAndVerifyPLR(ctx, f, podClient, newPod, originalContainers, expectedContainers, originalPodResources, expectedPodResources, "resize", mountPodCgroup)
+ 	if doRollback {
+ 		// Resize has been actuated, test the reverse operation.
+ 		rollbackContainers := createRollbackContainers(originalContainers, expectedContainers)
+ 		ginkgo.By("patching and verifying pod for rollback")
+-		patchAndVerify(ctx, f, podClient, newPod, expectedContainers, rollbackContainers, expectedPodResources, originalPodResources, "rollback")
++		patchAndVerifyPLR(ctx, f, podClient, newPod, expectedContainers, rollbackContainers, expectedPodResources, originalPodResources, "rollback", mountPodCgroup)
+ 	}
+ 
+ 	ginkgo.By("deleting pod")
+ 	podClient.DeleteSync(ctx, newPod.Name, metav1.DeleteOptions{}, f.Timeouts.PodDelete)
+ }
+ 
+-func patchAndVerifyPLR(ctx context.Context, f *framework.Framework, podClient *e2epod.PodClient, newPod *v1.Pod, originalContainers, expectedContainers []podresize.ResizableContainerInfo, originalPodResources, expectedPodResources *v1.ResourceRequirements, opStr string) {
++func patchAndVerifyPLR(ctx context.Context, f *framework.Framework, podClient *e2epod.PodClient, newPod *v1.Pod, originalContainers, expectedContainers []podresize.ResizableContainerInfo, originalPodResources, expectedPodResources *v1.ResourceRequirements, opStr string, mountPodCgroup bool) {
+ 	onCgroupv2, err := cgroups.IsPodOnCgroupv2Node(f, newPod, newPod.Spec.Containers[0].Name)
+ 	framework.ExpectNoError(err)
+ 	oldWeights := make(map[string]int64)
+@@ -704,7 +735,7 @@ func patchAndVerifyPLR(ctx context.Context, f *framework.Framework, podClient *e
+ 		}
+ 	}
+ 	var oldPodWeight int64
+-	if originalPodResources != nil {
++	if mountPodCgroup && originalPodResources != nil {
+ 		w, err := cgroups.RetrievePodCPUWeight(ctx, f, newPod, onCgroupv2)
+ 		if err == nil {
+ 			oldPodWeight = w
+@@ -724,7 +755,7 @@ func patchAndVerifyPLR(ctx context.Context, f *framework.Framework, podClient *e
+ 	// convesion of cgroup values -> Pod.Status.Resources -> cgroup values is
+ 	// resulting in values off by a small number.
+ 	// framework.ExpectNoError(VerifyPodLevelStatus(resizedPod))
+-	if expectedPodResources != nil {
++	if mountPodCgroup && expectedPodResources != nil {
+ 		framework.ExpectNoError(podresize.VerifyPodCgroupValues(ctx, f, resizedPod), "verify pod cgroup values for Pod %q", resizedPod.Name)
+ 	}
+ 
+@@ -788,7 +819,7 @@ func createAndVerifyPodPLR(ctx context.Context, f *framework.Framework, podClien
+ 	framework.ExpectNoError(podresize.VerifyPodStatusResources(newPod, originalContainers), "verify container resource status for Pod %q", newPod.Name)
+ 
+ 	framework.ExpectNoError(podresize.VerifyPodContainersCgroupValues(ctx, f, newPod, originalContainers), "verify container cgroup values for Pod %q", newPod.Name)
+-	if podResources != nil {
++	if mountPodCgroup && podResources != nil {
+ 		framework.ExpectNoError(podresize.VerifyPodCgroupValues(ctx, f, newPod), "verify pod cgroup values for Pod %q", newPod.Name)
+ 	}
+ 	return newPod
+diff --git a/test/e2e/common/node/pod_resize.go b/test/e2e/common/node/pod_resize.go
+index 91801c0944ba7..fbd472d34369b 100644
+--- a/test/e2e/common/node/pod_resize.go
++++ b/test/e2e/common/node/pod_resize.go
+@@ -1201,7 +1201,6 @@ func doPodResizeMemoryVolumeSizeLimitDecreaseTest(f *framework.Framework) {
+ 	})
+ 
+ 	f.It("should fail to shrink pod-level memory limit below active memory-backed volume usage",
+-		framework.WithFeatureGate(features.InPlacePodLevelResourcesVerticalScaling),
+ 		func(ctx context.Context) {
+ 			podClient := e2epod.NewPodClient(f)
+ 			originalPLR := &v1.ResourceRequirements{

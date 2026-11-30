@@ -1,0 +1,1368 @@
+diff --git a/pkg/admission/plugin/policy/manifest/loader/mutating_loader.go b/pkg/admission/plugin/policy/manifest/loader/mutating_loader.go
+index c8a7532ae6ddb..273993a928df3 100644
+--- a/pkg/admission/plugin/policy/manifest/loader/mutating_loader.go
++++ b/pkg/admission/plugin/policy/manifest/loader/mutating_loader.go
+@@ -43,6 +43,8 @@ type LoadedMutatingPolicyManifests struct {
+ // LoadMutatingManifestsFromDirectory reads all YAML and JSON files from the specified directory
+ // and parses them as MutatingAdmissionPolicy or MutatingAdmissionPolicyBinding resources.
+ // Files are processed in alphabetical order for deterministic behavior.
++// The returned result is never nil. On error it only carries the Hash of the
++// content that failed to load, which is empty if the content could not be read.
+ func LoadMutatingManifestsFromDirectory(dir string) (*LoadedMutatingPolicyManifests, error) {
+ 	policies, bindings, hash, err := policyloader.LoadPolicyManifests(
+ 		dir,
+@@ -54,7 +56,7 @@ func LoadMutatingManifestsFromDirectory(dir string) (*LoadedMutatingPolicyManife
+ 		},
+ 	)
+ 	if err != nil {
+-		return nil, err
++		return &LoadedMutatingPolicyManifests{Hash: hash}, err
+ 	}
+ 	return &LoadedMutatingPolicyManifests{
+ 		Policies: policies,
+diff --git a/pkg/admission/plugin/policy/manifest/loader/validating_loader.go b/pkg/admission/plugin/policy/manifest/loader/validating_loader.go
+index 5b45df864f4ff..97a3a7fda7d01 100644
+--- a/pkg/admission/plugin/policy/manifest/loader/validating_loader.go
++++ b/pkg/admission/plugin/policy/manifest/loader/validating_loader.go
+@@ -59,6 +59,8 @@ type LoadedValidatingPolicyManifests struct {
+ // LoadManifestsFromDirectory reads all YAML and JSON files from the specified directory
+ // and parses them as ValidatingAdmissionPolicy or ValidatingAdmissionPolicyBinding resources.
+ // Files are processed in alphabetical order for deterministic behavior.
++// The returned result is never nil. On error it only carries the Hash of the
++// content that failed to load, which is empty if the content could not be read.
+ func LoadValidatingManifestsFromDirectory(dir string) (*LoadedValidatingPolicyManifests, error) {
+ 	policies, bindings, hash, err := policyloader.LoadPolicyManifests(
+ 		dir,
+@@ -70,7 +72,7 @@ func LoadValidatingManifestsFromDirectory(dir string) (*LoadedValidatingPolicyMa
+ 		},
+ 	)
+ 	if err != nil {
+-		return nil, err
++		return &LoadedValidatingPolicyManifests{Hash: hash}, err
+ 	}
+ 	return &LoadedValidatingPolicyManifests{
+ 		Policies: policies,
+diff --git a/pkg/admission/plugin/policy/manifest/loader/validating_loader_test.go b/pkg/admission/plugin/policy/manifest/loader/validating_loader_test.go
+index 6a93edda89ad4..33773242e7e55 100644
+--- a/pkg/admission/plugin/policy/manifest/loader/validating_loader_test.go
++++ b/pkg/admission/plugin/policy/manifest/loader/validating_loader_test.go
+@@ -21,6 +21,8 @@ import (
+ 	"path/filepath"
+ 	"strings"
+ 	"testing"
++
++	"k8s.io/apiserver/pkg/admission/plugin/manifest"
+ )
+ 
+ func TestLoadValidatingManifestsFromDirectory(t *testing.T) {
+@@ -324,11 +326,13 @@ spec:
+ 
+ 			if tt.wantErr {
+ 				if err == nil {
+-					t.Error("expected error but got none")
+-				} else if tt.wantErrContain != "" {
+-					if !strings.Contains(err.Error(), tt.wantErrContain) {
+-						t.Errorf("expected error containing %q, got %q", tt.wantErrContain, err.Error())
+-					}
++					t.Fatal("expected error but got none")
++				}
++				if tt.wantErrContain != "" && !strings.Contains(err.Error(), tt.wantErrContain) {
++					t.Errorf("expected error containing %q, got %q", tt.wantErrContain, err.Error())
++				}
++				if _, wantHash, _ := manifest.LoadFiles(dir); len(wantHash) == 0 || result.Hash != wantHash {
++					t.Errorf("result hash = %q, want the content hash %q", result.Hash, wantHash)
+ 				}
+ 				return
+ 			}
+@@ -348,6 +352,16 @@ spec:
+ 	}
+ }
+ 
++func TestLoadValidatingManifestsFromDirectory_NonExistentDirectory(t *testing.T) {
++	result, err := LoadValidatingManifestsFromDirectory("/nonexistent/directory/path")
++	if err == nil {
++		t.Fatal("expected error for non-existent directory, got nil")
++	}
++	if result.Hash != "" {
++		t.Errorf("result hash = %q, want empty for content that could not be read", result.Hash)
++	}
++}
++
+ func TestLoadValidatingManifestsFromDirectory_ListTypes(t *testing.T) {
+ 	tests := []struct {
+ 		name             string
+diff --git a/pkg/admission/plugin/webhook/manifest/loader/loader.go b/pkg/admission/plugin/webhook/manifest/loader/loader.go
+index 36e37c67ba143..be591357f5304 100644
+--- a/pkg/admission/plugin/webhook/manifest/loader/loader.go
++++ b/pkg/admission/plugin/webhook/manifest/loader/loader.go
+@@ -56,12 +56,14 @@ func init() {
+ // and parses them as ValidatingWebhookConfiguration resources.
+ // Files containing MutatingWebhookConfiguration cause an error.
+ // Files are processed in alphabetical order for deterministic behavior.
++// The returned result is never nil. On error it only carries the Hash of the
++// content that failed to load, which is empty if the content could not be read.
+ func LoadValidatingManifests(dir string) (*ValidatingLoadResult, error) {
+ 	configs, hash, err := stagingloader.LoadManifests(dir, codecs.UniversalDeserializer(), func(obj runtime.Object) ([]*admissionregistrationv1.ValidatingWebhookConfiguration, error) {
+ 		return acceptObject(obj, extractValidating, defaultAndValidateVWC)
+ 	})
+ 	if err != nil {
+-		return nil, err
++		return &ValidatingLoadResult{Hash: hash}, err
+ 	}
+ 	return &ValidatingLoadResult{Configurations: configs, Hash: hash}, nil
+ }
+@@ -70,12 +72,14 @@ func LoadValidatingManifests(dir string) (*ValidatingLoadResult, error) {
+ // and parses them as MutatingWebhookConfiguration resources.
+ // Files containing ValidatingWebhookConfiguration cause an error.
+ // Files are processed in alphabetical order for deterministic behavior.
++// The returned result is never nil. On error it only carries the Hash of the
++// content that failed to load, which is empty if the content could not be read.
+ func LoadMutatingManifests(dir string) (*MutatingLoadResult, error) {
+ 	configs, hash, err := stagingloader.LoadManifests(dir, codecs.UniversalDeserializer(), func(obj runtime.Object) ([]*admissionregistrationv1.MutatingWebhookConfiguration, error) {
+ 		return acceptObject(obj, extractMutating, defaultAndValidateMWC)
+ 	})
+ 	if err != nil {
+-		return nil, err
++		return &MutatingLoadResult{Hash: hash}, err
+ 	}
+ 	return &MutatingLoadResult{Configurations: configs, Hash: hash}, nil
+ }
+diff --git a/pkg/admission/plugin/webhook/manifest/loader/loader_test.go b/pkg/admission/plugin/webhook/manifest/loader/loader_test.go
+index e9394f8213033..70550cc90af70 100644
+--- a/pkg/admission/plugin/webhook/manifest/loader/loader_test.go
++++ b/pkg/admission/plugin/webhook/manifest/loader/loader_test.go
+@@ -21,6 +21,8 @@ import (
+ 	"path/filepath"
+ 	"strings"
+ 	"testing"
++
++	"k8s.io/apiserver/pkg/admission/plugin/manifest"
+ )
+ 
+ func TestLoadValidatingManifests(t *testing.T) {
+@@ -405,6 +407,9 @@ webhooks:
+ 				if tt.errContains != "" && !strings.Contains(err.Error(), tt.errContains) {
+ 					t.Errorf("LoadValidatingManifests() error = %v, want error containing %q", err, tt.errContains)
+ 				}
++				if _, wantHash, _ := manifest.LoadFiles(dir); len(wantHash) == 0 || result.Hash != wantHash {
++					t.Errorf("LoadValidatingManifests() hash = %q, want the content hash %q", result.Hash, wantHash)
++				}
+ 				return
+ 			}
+ 
+@@ -570,9 +575,12 @@ func TestLoadManifestsFromDirectory_EmptyPath(t *testing.T) {
+ }
+ 
+ func TestLoadManifestsFromDirectory_NonExistentDirectory(t *testing.T) {
+-	_, err := LoadValidatingManifests("/nonexistent/directory/path")
++	result, err := LoadValidatingManifests("/nonexistent/directory/path")
+ 	if err == nil {
+-		t.Error("LoadValidatingManifests() expected error for non-existent directory, got nil")
++		t.Fatal("LoadValidatingManifests() expected error for non-existent directory, got nil")
++	}
++	if result.Hash != "" {
++		t.Errorf("LoadValidatingManifests() hash = %q, want empty for content that could not be read", result.Hash)
+ 	}
+ }
+ 
+diff --git a/pkg/kubeapiserver/admission/initializer.go b/pkg/kubeapiserver/admission/initializer.go
+index f5dd071c3d882..300c90732433c 100644
+--- a/pkg/kubeapiserver/admission/initializer.go
++++ b/pkg/kubeapiserver/admission/initializer.go
+@@ -58,28 +58,28 @@ func newManifestLoaders() *initializer.ManifestLoaders {
+ 		LoadValidatingWebhookManifests: func(dir string) ([]*admissionregistrationv1.ValidatingWebhookConfiguration, string, error) {
+ 			result, err := webhookloader.LoadValidatingManifests(dir)
+ 			if err != nil {
+-				return nil, "", err
++				return nil, result.Hash, err
+ 			}
+ 			return result.Configurations, result.Hash, nil
+ 		},
+ 		LoadMutatingWebhookManifests: func(dir string) ([]*admissionregistrationv1.MutatingWebhookConfiguration, string, error) {
+ 			result, err := webhookloader.LoadMutatingManifests(dir)
+ 			if err != nil {
+-				return nil, "", err
++				return nil, result.Hash, err
+ 			}
+ 			return result.Configurations, result.Hash, nil
+ 		},
+ 		LoadValidatingPolicyManifests: func(dir string) ([]*admissionregistrationv1.ValidatingAdmissionPolicy, []*admissionregistrationv1.ValidatingAdmissionPolicyBinding, string, error) {
+ 			manifests, err := policyloader.LoadValidatingManifestsFromDirectory(dir)
+ 			if err != nil {
+-				return nil, nil, "", err
++				return nil, nil, manifests.Hash, err
+ 			}
+ 			return manifests.Policies, manifests.Bindings, manifests.Hash, nil
+ 		},
+ 		LoadMutatingPolicyManifests: func(dir string) ([]*admissionregistrationv1.MutatingAdmissionPolicy, []*admissionregistrationv1.MutatingAdmissionPolicyBinding, string, error) {
+ 			manifests, err := policyloader.LoadMutatingManifestsFromDirectory(dir)
+ 			if err != nil {
+-				return nil, nil, "", err
++				return nil, nil, manifests.Hash, err
+ 			}
+ 			return manifests.Policies, manifests.Bindings, manifests.Hash, nil
+ 		},
+diff --git a/staging/src/k8s.io/apiserver/pkg/admission/plugin/manifest/loader.go b/staging/src/k8s.io/apiserver/pkg/admission/plugin/manifest/loader.go
+index bb160fc10bd96..e863292da260f 100644
+--- a/staging/src/k8s.io/apiserver/pkg/admission/plugin/manifest/loader.go
++++ b/staging/src/k8s.io/apiserver/pkg/admission/plugin/manifest/loader.go
+@@ -60,10 +60,17 @@ type FileDoc struct {
+ 	Doc      []byte
+ }
+ 
++type fileData struct {
++	path string
++	data []byte
++}
++
+ // LoadFiles reads all YAML/JSON files from dir, splits multi-document YAML,
+ // and returns individual documents with their source file paths plus a
+ // sha256-prefixed hash of the file contents for change detection.
+ // Files are processed in alphabetical order for deterministic behavior.
++// If the files are read but cannot be split into YAML documents, the hash is
++// returned with the error; it is empty if the files could not be read.
+ func LoadFiles(dir string) ([]FileDoc, string, error) {
+ 	if len(dir) == 0 {
+ 		return nil, "", fmt.Errorf("manifest directory path is empty")
+@@ -75,10 +82,10 @@ func LoadFiles(dir string) ([]FileDoc, string, error) {
+ 		return nil, "", fmt.Errorf("failed to read manifest directory %q: %w", dir, err)
+ 	}
+ 
+-	var fileDocs []FileDoc
++	// Read and hash every file before parsing any of them, so that a parse
++	// error can report the hash of the whole directory content.
++	var files []fileData
+ 	h := sha256.New()
+-	hasData := false
+-
+ 	for _, entry := range entries {
+ 		if entry.IsDir() {
+ 			continue
+@@ -100,21 +107,24 @@ func LoadFiles(dir string) ([]FileDoc, string, error) {
+ 
+ 		h.Write(data)
+ 		h.Write([]byte{0})
+-		hasData = true
++		files = append(files, fileData{path: filePath, data: data})
++	}
++
++	var hash string
++	if len(files) > 0 {
++		hash = fmt.Sprintf("sha256:%x", h.Sum(nil))
++	}
+ 
+-		docs, err := splitYAMLDocuments(data)
++	var fileDocs []FileDoc
++	for _, f := range files {
++		docs, err := splitYAMLDocuments(f.data)
+ 		if err != nil {
+-			return nil, "", fmt.Errorf("failed to split YAML documents in file %q: %w", filePath, err)
++			return nil, hash, fmt.Errorf("failed to split YAML documents in file %q: %w", f.path, err)
+ 		}
+ 		for _, doc := range docs {
+-			fileDocs = append(fileDocs, FileDoc{FilePath: filePath, Doc: doc})
++			fileDocs = append(fileDocs, FileDoc{FilePath: f.path, Doc: doc})
+ 		}
+ 	}
+ 
+-	var hash string
+-	if hasData {
+-		hash = fmt.Sprintf("sha256:%x", h.Sum(nil))
+-	}
+-
+ 	return fileDocs, hash, nil
+ }
+diff --git a/staging/src/k8s.io/apiserver/pkg/admission/plugin/manifest/loader_test.go b/staging/src/k8s.io/apiserver/pkg/admission/plugin/manifest/loader_test.go
+index 8c81724982d71..6bd6d13a20475 100644
+--- a/staging/src/k8s.io/apiserver/pkg/admission/plugin/manifest/loader_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/admission/plugin/manifest/loader_test.go
+@@ -234,9 +234,52 @@ func TestLoadFiles(t *testing.T) {
+ 	})
+ 
+ 	t.Run("nonexistent dir returns error", func(t *testing.T) {
+-		_, _, err := LoadFiles("/nonexistent/path")
++		_, hash, err := LoadFiles("/nonexistent/path")
+ 		if err == nil {
+-			t.Error("expected error for nonexistent dir")
++			t.Fatal("expected error for nonexistent dir")
++		}
++		if hash != "" {
++			t.Errorf("expected empty hash for content that could not be read, got %q", hash)
++		}
++	})
++
++	t.Run("invalid YAML returns the hash of all files with the error", func(t *testing.T) {
++		dir := t.TempDir()
++		write := func(name, content string) {
++			t.Helper()
++			if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0644); err != nil {
++				t.Fatal(err)
++			}
++		}
++		contentErrHash := func() string {
++			t.Helper()
++			docs, hash, err := LoadFiles(dir)
++			if err == nil {
++				t.Fatal("expected error for invalid YAML")
++			}
++			if !strings.Contains(err.Error(), `failed to split YAML documents in file "`+filepath.Join(dir, "a.yaml")+`"`) {
++				t.Errorf("unexpected error message: %v", err)
++			}
++			if docs != nil {
++				t.Errorf("expected no docs on error, got %d", len(docs))
++			}
++			if len(hash) == 0 {
++				t.Fatal("expected non-empty hash with the error")
++			}
++			return hash
++		}
++
++		write("a.yaml", "kind: A\n--- invalid\nkind: B\n")
++		write("b.yaml", "kind: C")
++		first := contentErrHash()
++		if again := contentErrHash(); again != first {
++			t.Errorf("hash changed for unchanged content: %q != %q", again, first)
++		}
++
++		// The hash covers files after the one that failed to split.
++		write("b.yaml", "kind: D")
++		if changed := contentErrHash(); changed == first {
++			t.Errorf("hash did not change after a later file changed: %q", changed)
+ 		}
+ 	})
+ 
+diff --git a/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/manifest/loader/loader.go b/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/manifest/loader/loader.go
+index 430da1e3c7960..aafb1e33f93bc 100644
+--- a/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/manifest/loader/loader.go
++++ b/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/manifest/loader/loader.go
+@@ -50,6 +50,9 @@ type AcceptObjectFunc[T metav1.Object] func(obj runtime.Object) ([]T, error)
+ // and deterministic sorting by name. The decoder should be created by the caller
+ // with whatever scheme is appropriate (e.g., with full internal type install for
+ // kube-apiserver, or a minimal v1-only scheme for other consumers).
++// The content hash is returned with errors caused by the manifest content, so
++// callers can recognize content they already rejected; it is empty if the
++// content could not be read.
+ func LoadPolicyManifests[P, B metav1.Object](
+ 	dir string,
+ 	decoder runtime.Decoder,
+@@ -59,7 +62,7 @@ func LoadPolicyManifests[P, B metav1.Object](
+ ) ([]P, []B, string, error) {
+ 	fileDocs, hash, err := manifest.LoadFiles(dir)
+ 	if err != nil {
+-		return nil, nil, "", err
++		return nil, nil, hash, err
+ 	}
+ 
+ 	policies := make([]P, 0)
+@@ -70,19 +73,19 @@ func LoadPolicyManifests[P, B metav1.Object](
+ 	for _, fd := range fileDocs {
+ 		obj, _, err := decoder.Decode(fd.Doc, nil, nil)
+ 		if err != nil {
+-			return nil, nil, "", fmt.Errorf("error loading %s: %w", fd.FilePath, err)
++			return nil, nil, hash, fmt.Errorf("error loading %s: %w", fd.FilePath, err)
+ 		}
+ 
+ 		newPolicies, newBindings, err := acceptFileObject(obj, fd.FilePath, seenPolicyNames, seenBindingNames, decoder, acceptPolicy, acceptBinding)
+ 		if err != nil {
+-			return nil, nil, "", fmt.Errorf("error loading %s: %w", fd.FilePath, err)
++			return nil, nil, hash, fmt.Errorf("error loading %s: %w", fd.FilePath, err)
+ 		}
+ 		policies = append(policies, newPolicies...)
+ 		bindings = append(bindings, newBindings...)
+ 	}
+ 
+ 	if err := validateBindingReferences(policies, bindings, getBindingPolicyName); err != nil {
+-		return nil, nil, "", err
++		return nil, nil, hash, err
+ 	}
+ 
+ 	sort.Slice(policies, func(i, j int) bool {
+diff --git a/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/manifest/loader/loader_test.go b/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/manifest/loader/loader_test.go
+index b12decf5e56ba..902f31ae4dad2 100644
+--- a/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/manifest/loader/loader_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/manifest/loader/loader_test.go
+@@ -27,6 +27,7 @@ import (
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/runtime/serializer"
+ 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
++	"k8s.io/apiserver/pkg/admission/plugin/manifest"
+ )
+ 
+ var (
+@@ -294,6 +295,21 @@ spec:
+ 			wantErr:        true,
+ 			wantErrContain: "must end with",
+ 		},
++		{
++			name: "strict decoding error",
++			files: map[string]string{
++				"policy.yaml": `
++apiVersion: admissionregistration.k8s.io/v1
++kind: ValidatingAdmissionPolicy
++metadata:
++  name: test-policy.static.k8s.io
++spec:
++  unknownField: true
++`,
++			},
++			wantErr:        true,
++			wantErrContain: "unknown field",
++		},
+ 	}
+ 
+ 	for _, tt := range tests {
+@@ -305,7 +321,7 @@ spec:
+ 				}
+ 			}
+ 
+-			policies, bindings, _, err := LoadPolicyManifests(
++			policies, bindings, hash, err := LoadPolicyManifests(
+ 				dir,
+ 				testCodecs.UniversalDeserializer(),
+ 				acceptTestPolicy,
+@@ -317,10 +333,12 @@ spec:
+ 
+ 			if tt.wantErr {
+ 				if err == nil {
+-					t.Error("expected error but got none")
+-				} else if tt.wantErrContain != "" && !strings.Contains(err.Error(), tt.wantErrContain) {
++					t.Fatal("expected error but got none")
++				}
++				if tt.wantErrContain != "" && !strings.Contains(err.Error(), tt.wantErrContain) {
+ 					t.Errorf("expected error containing %q, got %q", tt.wantErrContain, err.Error())
+ 				}
++				assertContentHash(t, dir, hash)
+ 				return
+ 			}
+ 			if err != nil {
+@@ -361,3 +379,13 @@ func TestValidateBindingReferences(t *testing.T) {
+ 		t.Error("expected error for binding referencing non-existent policy")
+ 	}
+ }
++
++// assertContentHash checks that hash identifies the manifest content in dir,
++// so that reload callers can skip the same invalid content.
++func assertContentHash(t *testing.T, dir, hash string) {
++	t.Helper()
++	_, wantHash, _ := manifest.LoadFiles(dir)
++	if len(wantHash) == 0 || hash != wantHash {
++		t.Errorf("hash = %q, want the content hash %q", hash, wantHash)
++	}
++}
+diff --git a/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/manifest/source/source.go b/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/manifest/source/source.go
+index 0e37d786450da..7729e974e29e3 100644
+--- a/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/manifest/source/source.go
++++ b/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/manifest/source/source.go
+@@ -62,7 +62,8 @@ type StaticPolicySource[P, B runtime.Object, E generic.Evaluator] struct {
+ 	manifestType         metrics.ManifestType
+ 
+ 	current      atomic.Pointer[[]generic.PolicyHook[P, B, E]]
+-	lastReadHash atomic.Pointer[string] // hash of last file content read (for short-circuiting)
++	lastReadHash atomic.Pointer[string] // hash of last file content read, valid or not (for short-circuiting)
++	currentHash  atomic.Pointer[string] // hash of the content current was loaded from
+ 	hasSynced    atomic.Bool
+ }
+ 
+@@ -99,6 +100,7 @@ func (s *StaticPolicySource[P, B, E]) LoadInitial() error {
+ 		return err
+ 	}
+ 	s.current.Store(&hooks)
++	s.currentHash.Store(&hash)
+ 	s.lastReadHash.Store(&hash)
+ 	s.hasSynced.Store(true)
+ 
+@@ -153,17 +155,34 @@ func (s *StaticPolicySource[P, B, E]) compile(policies []P, bindings []B) ([]gen
+ 
+ func (s *StaticPolicySource[P, B, E]) checkAndReload() {
+ 	policies, bindings, hash, err := s.loadFunc(s.manifestsDir)
++	if err != nil && len(hash) == 0 {
++		// The content could not be read, so it is unknown whether it changed.
++		// Forget the last read hash so the next successful read is recorded,
++		// even if the content matches what is already loaded. An empty directory
++		// also has an empty hash, but no error, and is tracked like other content.
++		s.lastReadHash.Store(nil)
++	} else {
++		// Short-circuit if file content hasn't changed since last read. Invalid
++		// content is tracked too, so it is reported once rather than on every check.
++		if last := s.lastReadHash.Load(); last != nil && hash == *last {
++			return
++		}
++		s.lastReadHash.Store(&hash)
++	}
++
+ 	if err != nil {
+ 		klog.ErrorS(err, "reloading manifest config", "plugin", string(s.manifestType), "dir", s.manifestsDir)
+ 		metrics.RecordAutomaticReloadFailure(s.manifestType, s.apiServerID)
+ 		return
+ 	}
+ 
+-	// Short-circuit if file content hasn't changed since last read.
+-	if last := s.lastReadHash.Load(); last != nil && hash == *last {
++	// The content is back to what is already in use, e.g. after a bad edit was
++	// reverted. Record the recovery without rebuilding.
++	if current := s.currentHash.Load(); current != nil && hash == *current {
++		klog.InfoS("manifest config matches the current config", "plugin", string(s.manifestType), "dir", s.manifestsDir)
++		metrics.RecordAutomaticReloadSuccess(s.manifestType, s.apiServerID, hash)
+ 		return
+ 	}
+-	s.lastReadHash.Store(&hash)
+ 
+ 	hooks, err := s.compile(policies, bindings)
+ 	if err != nil {
+@@ -172,6 +191,7 @@ func (s *StaticPolicySource[P, B, E]) checkAndReload() {
+ 		return
+ 	}
+ 	s.current.Store(&hooks)
++	s.currentHash.Store(&hash)
+ 
+ 	klog.InfoS("reloaded manifest config", "plugin", string(s.manifestType), "dir", s.manifestsDir)
+ 	metrics.RecordAutomaticReloadSuccess(s.manifestType, s.apiServerID, hash)
+diff --git a/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/manifest/source/source_test.go b/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/manifest/source/source_test.go
+index cc1bf1902db48..d26cca730d52d 100644
+--- a/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/manifest/source/source_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/manifest/source/source_test.go
+@@ -17,12 +17,16 @@ limitations under the License.
+ package source
+ 
+ import (
++	"crypto/sha256"
+ 	"fmt"
++	"strings"
+ 	"testing"
+ 
+ 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apiserver/pkg/admission/plugin/manifest/metrics"
++	"k8s.io/component-base/metrics/legacyregistry"
++	"k8s.io/component-base/metrics/testutil"
+ )
+ 
+ type mockEvaluator struct{}
+@@ -64,7 +68,7 @@ func getBindingPolicyName(b *admissionregistrationv1.ValidatingAdmissionPolicyBi
+ func newTestSource(loadFunc PolicyLoadFunc[*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding]) *StaticPolicySource[*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding, mockEvaluator] {
+ 	return NewStaticPolicySource[*admissionregistrationv1.ValidatingAdmissionPolicy, *admissionregistrationv1.ValidatingAdmissionPolicyBinding, mockEvaluator](
+ 		"/tmp/test-manifests",
+-		"test-server",
++		testAPIServerID,
+ 		mockCompiler,
+ 		loadFunc,
+ 		getBindingPolicyName,
+@@ -135,6 +139,7 @@ func TestStaticPolicySource_HashSkipsReload(t *testing.T) {
+ }
+ 
+ func TestStaticPolicySource_FilesDeletionClearsHooks(t *testing.T) {
++	metrics.ResetMetricsForTest()
+ 	mock := &mockPolicyLoadFunc{
+ 		policies: []*admissionregistrationv1.ValidatingAdmissionPolicy{validVAP("policy1")},
+ 		bindings: []*admissionregistrationv1.ValidatingAdmissionPolicyBinding{validVAPB("binding1", "policy1")},
+@@ -149,17 +154,21 @@ func TestStaticPolicySource_FilesDeletionClearsHooks(t *testing.T) {
+ 		t.Fatalf("Hooks() returned %d hooks after initial load, want 1", len(src.Hooks()))
+ 	}
+ 
+-	// Simulate files being deleted: empty policies/bindings with a new hash.
++	// Simulate files being deleted: an empty directory loads no policies or
++	// bindings and has an empty hash. Later checks must not reload it again.
+ 	mock.policies = nil
+ 	mock.bindings = nil
+-	mock.hash = "h2"
++	mock.hash = ""
+ 
+-	src.checkAndReload()
++	for range 3 {
++		src.checkAndReload()
++	}
+ 
+ 	hooks := src.Hooks()
+ 	if len(hooks) != 0 {
+ 		t.Errorf("Hooks() returned %d hooks after deletion reload, want 0", len(hooks))
+ 	}
++	expectReloadMetrics(t, metrics.VAPManifestType, 2, 0, "")
+ }
+ 
+ func TestStaticPolicySource_ReloadKeepsPreviousOnError(t *testing.T) {
+@@ -187,3 +196,236 @@ func TestStaticPolicySource_ReloadKeepsPreviousOnError(t *testing.T) {
+ 		t.Errorf("hook policy name = %q, want %q", hooks[0].Policy.Name, "policy1")
+ 	}
+ }
++
++// reloadStep sets what the next loads of the manifest directory return and
++// how many checks see that result, e.g. one per fsnotify event or poll.
++type reloadStep struct {
++	hash     string
++	err      error
++	rejected bool
++	checks   int
++}
++
++func goodContent(hash string, checks int) reloadStep {
++	return reloadStep{hash: hash, checks: checks}
++}
++
++func invalidContent(hash string, checks int) reloadStep {
++	return reloadStep{hash: hash, err: fmt.Errorf("invalid content %s", hash), checks: checks}
++}
++
++func readError(checks int) reloadStep {
++	return reloadStep{err: fmt.Errorf("permission denied"), checks: checks}
++}
++
++// rejectedContent is content that loads but is rejected when compiled.
++func rejectedContent(hash string, checks int) reloadStep {
++	return reloadStep{hash: hash, rejected: true, checks: checks}
++}
++
++func (m *mockPolicyLoadFunc) set(step reloadStep) {
++	m.err = step.err
++	m.hash = step.hash
++	m.policies = nil
++	m.bindings = nil
++	if step.err == nil {
++		name := "policy-" + step.hash
++		if step.rejected {
++			name = "rejected-" + step.hash
++		}
++		m.policies = []*admissionregistrationv1.ValidatingAdmissionPolicy{validVAP(name)}
++		m.bindings = []*admissionregistrationv1.ValidatingAdmissionPolicyBinding{validVAPB("binding-"+step.hash, name)}
++	}
++}
++
++func TestStaticPolicySource_ReloadMetrics(t *testing.T) {
++	tests := []struct {
++		name             string
++		steps            []reloadStep
++		wantSuccess      int
++		wantFailure      int
++		wantConfigHash   string
++		wantSuccessIsNew bool
++		wantBuilds       int
++		wantReplaced     bool
++	}{
++		{
++			name:           "single invalid write seen by a burst of events",
++			steps:          []reloadStep{invalidContent("h2", 5)},
++			wantSuccess:    1,
++			wantFailure:    1,
++			wantConfigHash: "h1",
++		},
++		{
++			name:           "invalid content left in place across polls",
++			steps:          []reloadStep{invalidContent("h2", 1), invalidContent("h2", 60)},
++			wantSuccess:    1,
++			wantFailure:    1,
++			wantConfigHash: "h1",
++		},
++		{
++			name:             "revert to last good content after a failure",
++			steps:            []reloadStep{invalidContent("h2", 3), goodContent("h1", 3)},
++			wantSuccess:      2,
++			wantFailure:      1,
++			wantConfigHash:   "h1",
++			wantSuccessIsNew: true,
++		},
++		{
++			name:             "good change after a failure",
++			steps:            []reloadStep{invalidContent("h2", 3), goodContent("h3", 3)},
++			wantSuccess:      2,
++			wantFailure:      1,
++			wantConfigHash:   "h3",
++			wantSuccessIsNew: true,
++			wantBuilds:       1,
++			wantReplaced:     true,
++		},
++		{
++			name:           "each distinct invalid content counts once",
++			steps:          []reloadStep{invalidContent("h2", 2), invalidContent("h3", 2)},
++			wantSuccess:    1,
++			wantFailure:    2,
++			wantConfigHash: "h1",
++		},
++		{
++			name:             "read errors are retried and recovery to the same content is recorded",
++			steps:            []reloadStep{readError(1), readError(1), goodContent("h1", 2)},
++			wantSuccess:      2,
++			wantFailure:      2,
++			wantConfigHash:   "h1",
++			wantSuccessIsNew: true,
++		},
++		{
++			name:           "invalid content after a read error is counted",
++			steps:          []reloadStep{invalidContent("h2", 1), readError(1), invalidContent("h2", 2)},
++			wantSuccess:    1,
++			wantFailure:    3,
++			wantConfigHash: "h1",
++		},
++		{
++			name:             "revert to last good content after a rejected change",
++			steps:            []reloadStep{rejectedContent("h2", 3), goodContent("h1", 3)},
++			wantSuccess:      2,
++			wantFailure:      1,
++			wantConfigHash:   "h1",
++			wantSuccessIsNew: true,
++			wantBuilds:       1,
++		},
++		{
++			name:           "return to earlier content after a different config was loaded",
++			steps:          []reloadStep{goodContent("h3", 1), goodContent("h1", 1)},
++			wantSuccess:    3,
++			wantConfigHash: "h1",
++			wantBuilds:     2,
++			wantReplaced:   true,
++		},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			metrics.ResetMetricsForTest()
++			mock := &mockPolicyLoadFunc{}
++			mock.set(goodContent("h1", 0))
++			src := newTestSource(mock.load)
++			if err := src.LoadInitial(); err != nil {
++				t.Fatalf("LoadInitial() returned unexpected error: %v", err)
++			}
++			initial := src.current.Load()
++			compiles := 0
++			src.compiler = func(p *admissionregistrationv1.ValidatingAdmissionPolicy) (mockEvaluator, error) {
++				compiles++
++				if strings.HasPrefix(p.Name, "rejected-") {
++					return mockEvaluator{}, fmt.Errorf("compiling %s", p.Name)
++				}
++				return mockCompiler(p)
++			}
++
++			for _, step := range tt.steps {
++				mock.set(step)
++				for range step.checks {
++					src.checkAndReload()
++				}
++			}
++
++			expectReloadMetrics(t, metrics.VAPManifestType, tt.wantSuccess, tt.wantFailure, tt.wantConfigHash)
++
++			hooks := src.Hooks()
++			if len(hooks) != 1 || hooks[0].Policy.Name != "policy-"+tt.wantConfigHash {
++				t.Errorf("Hooks() = %v, want a single hook for policy-%s", hooks, tt.wantConfigHash)
++			}
++			if compiles != tt.wantBuilds {
++				t.Errorf("compiled policies %d times, want %d", compiles, tt.wantBuilds)
++			}
++			if replaced := src.current.Load() != initial; replaced != tt.wantReplaced {
++				t.Errorf("hooks from the initial load replaced = %v, want %v", replaced, tt.wantReplaced)
++			}
++
++			if tt.wantSuccessIsNew {
++				success, failure := reloadTimestamps(t, metrics.VAPManifestType)
++				if success < failure {
++					t.Errorf("last success timestamp %v is older than last failure timestamp %v", success, failure)
++				}
++			}
++		})
++	}
++}
++
++const testAPIServerID = "test-server"
++
++func expectReloadMetrics(t *testing.T, plugin metrics.ManifestType, success, failure int, configHash string) {
++	t.Helper()
++	idHash := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(testAPIServerID)))
++	want := `
++# HELP apiserver_manifest_admission_config_controller_automatic_reloads_total [ALPHA] Total number of automatic reloads of admission manifest configuration split by status, plugin, and apiserver identity.
++# TYPE apiserver_manifest_admission_config_controller_automatic_reloads_total counter
++`
++	if failure > 0 {
++		want += fmt.Sprintf("apiserver_manifest_admission_config_controller_automatic_reloads_total{apiserver_id_hash=%q,plugin=%q,status=\"failure\"} %d\n", idHash, plugin, failure)
++	}
++	want += fmt.Sprintf("apiserver_manifest_admission_config_controller_automatic_reloads_total{apiserver_id_hash=%q,plugin=%q,status=\"success\"} %d\n", idHash, plugin, success)
++	want += fmt.Sprintf(`# HELP apiserver_manifest_admission_config_controller_last_config_info [ALPHA] Information about the last applied admission manifest configuration with hash as label, split by plugin and apiserver identity.
++# TYPE apiserver_manifest_admission_config_controller_last_config_info gauge
++apiserver_manifest_admission_config_controller_last_config_info{apiserver_id_hash=%q,hash=%q,plugin=%q} 1
++`, idHash, configHash, plugin)
++
++	if err := testutil.GatherAndCompare(legacyregistry.DefaultGatherer, strings.NewReader(want),
++		"apiserver_manifest_admission_config_controller_automatic_reloads_total",
++		"apiserver_manifest_admission_config_controller_last_config_info",
++	); err != nil {
++		t.Error(err)
++	}
++}
++
++// reloadTimestamps returns the last success and failure reload timestamps for plugin.
++func reloadTimestamps(t *testing.T, plugin metrics.ManifestType) (success, failure float64) {
++	t.Helper()
++	families, err := legacyregistry.DefaultGatherer.Gather()
++	if err != nil {
++		t.Fatalf("Gather() returned unexpected error: %v", err)
++	}
++	for _, family := range families {
++		if family.GetName() != "apiserver_manifest_admission_config_controller_automatic_reload_last_timestamp_seconds" {
++			continue
++		}
++		for _, m := range family.GetMetric() {
++			labels := map[string]string{}
++			for _, l := range m.GetLabel() {
++				labels[l.GetName()] = l.GetValue()
++			}
++			if labels["plugin"] != string(plugin) {
++				continue
++			}
++			switch labels["status"] {
++			case "success":
++				success = m.GetGauge().GetValue()
++			case "failure":
++				failure = m.GetGauge().GetValue()
++			}
++		}
++	}
++	if success == 0 {
++		t.Fatal("no success reload timestamp recorded")
++	}
++	return success, failure
++}
+diff --git a/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/manifest/loader/loader.go b/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/manifest/loader/loader.go
+index 258e5b47d70c9..001e8b1288d0f 100644
+--- a/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/manifest/loader/loader.go
++++ b/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/manifest/loader/loader.go
+@@ -41,6 +41,9 @@ type AcceptObjectFunc[T metav1.Object] func(obj runtime.Object) ([]T, error)
+ // the provided decoder and acceptObject callback. It handles file I/O, YAML
+ // splitting, decoding, v1.List unwrapping, manifest name validation, webhook
+ // client config validation, and deterministic sorting by name.
++// The content hash is returned with errors caused by the manifest content, so
++// callers can recognize content they already rejected; it is empty if the
++// content could not be read.
+ func LoadManifests[T metav1.Object](
+ 	dir string,
+ 	decoder runtime.Decoder,
+@@ -48,7 +51,7 @@ func LoadManifests[T metav1.Object](
+ ) ([]T, string, error) {
+ 	fileDocs, hash, err := manifest.LoadFiles(dir)
+ 	if err != nil {
+-		return nil, "", err
++		return nil, hash, err
+ 	}
+ 
+ 	configs := make([]T, 0)
+@@ -57,12 +60,12 @@ func LoadManifests[T metav1.Object](
+ 	for _, fd := range fileDocs {
+ 		obj, _, err := decoder.Decode(fd.Doc, nil, nil)
+ 		if err != nil {
+-			return nil, "", fmt.Errorf("error loading %s: %w", fd.FilePath, err)
++			return nil, hash, fmt.Errorf("error loading %s: %w", fd.FilePath, err)
+ 		}
+ 
+ 		items, err := acceptFileObject(obj, fd.FilePath, seenNames, decoder, acceptObject)
+ 		if err != nil {
+-			return nil, "", fmt.Errorf("error loading %s: %w", fd.FilePath, err)
++			return nil, hash, fmt.Errorf("error loading %s: %w", fd.FilePath, err)
+ 		}
+ 		configs = append(configs, items...)
+ 	}
+diff --git a/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/manifest/loader/loader_test.go b/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/manifest/loader/loader_test.go
+index 6bf4a6a8cb08d..4c5ec2dafe2d5 100644
+--- a/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/manifest/loader/loader_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/manifest/loader/loader_test.go
+@@ -28,6 +28,7 @@ import (
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/runtime/serializer"
+ 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
++	"k8s.io/apiserver/pkg/admission/plugin/manifest"
+ )
+ 
+ func TestValidateWebhookClientConfig(t *testing.T) {
+@@ -180,6 +181,15 @@ webhooks:
+ 			wantErr:        true,
+ 			wantErrContain: "duplicate",
+ 		},
++		{
++			name: "malformed document",
++			files: map[string]string{
++				"bad.yaml": `kind: [unterminated
++`,
++			},
++			wantErr:        true,
++			wantErrContain: "error loading",
++		},
+ 	}
+ 
+ 	for _, tt := range tests {
+@@ -195,10 +205,16 @@ webhooks:
+ 
+ 			if tt.wantErr {
+ 				if err == nil {
+-					t.Error("expected error but got none")
+-				} else if tt.wantErrContain != "" && !strings.Contains(err.Error(), tt.wantErrContain) {
++					t.Fatal("expected error but got none")
++				}
++				if tt.wantErrContain != "" && !strings.Contains(err.Error(), tt.wantErrContain) {
+ 					t.Errorf("expected error containing %q, got %q", tt.wantErrContain, err.Error())
+ 				}
++				// The hash identifies the rejected content, so reload callers
++				// can skip it until it changes.
++				if _, wantHash, _ := manifest.LoadFiles(dir); len(wantHash) == 0 || hash != wantHash {
++					t.Errorf("hash = %q, want the content hash %q", hash, wantHash)
++				}
+ 				return
+ 			}
+ 			if err != nil {
+diff --git a/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/manifest/source/source.go b/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/manifest/source/source.go
+index 7ebd2bd5c8b02..e757eb33bead7 100644
+--- a/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/manifest/source/source.go
++++ b/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/manifest/source/source.go
+@@ -72,7 +72,8 @@ type staticWebhookSource[T runtime.Object] struct {
+ 	buildAccessors accessorBuilder[T]
+ 
+ 	current      atomic.Pointer[webhookData[T]]
+-	lastReadHash atomic.Pointer[string] // hash of last file content read (for short-circuiting)
++	lastReadHash atomic.Pointer[string] // hash of last file content read, valid or not (for short-circuiting)
++	currentHash  atomic.Pointer[string] // hash of the content current was loaded from
+ 	hasSynced    atomic.Bool
+ }
+ 
+@@ -131,6 +132,7 @@ func (s *staticWebhookSource[T]) LoadInitial() error {
+ 	}
+ 
+ 	s.current.Store(&webhookData[T]{configurations: configs, accessors: accessors})
++	s.currentHash.Store(&hash)
+ 	s.lastReadHash.Store(&hash)
+ 	s.hasSynced.Store(true)
+ 
+@@ -158,17 +160,34 @@ func (s *staticWebhookSource[T]) RunReloadLoop(ctx context.Context) {
+ 
+ func (s *staticWebhookSource[T]) checkAndReload() {
+ 	configs, hash, err := s.loadFunc(s.manifestsDir)
++	if err != nil && len(hash) == 0 {
++		// The content could not be read, so it is unknown whether it changed.
++		// Forget the last read hash so the next successful read is recorded,
++		// even if the content matches what is already loaded. An empty directory
++		// also has an empty hash, but no error, and is tracked like other content.
++		s.lastReadHash.Store(nil)
++	} else {
++		// Short-circuit if file content hasn't changed since last read. Invalid
++		// content is tracked too, so it is reported once rather than on every check.
++		if last := s.lastReadHash.Load(); last != nil && hash == *last {
++			return
++		}
++		s.lastReadHash.Store(&hash)
++	}
++
+ 	if err != nil {
+ 		klog.ErrorS(err, "reloading admission manifest config", "plugin", string(s.webhookType), "dir", s.manifestsDir)
+ 		metrics.RecordAutomaticReloadFailure(s.webhookType, s.apiServerID)
+ 		return
+ 	}
+ 
+-	// Short-circuit if file content hasn't changed since last read.
+-	if last := s.lastReadHash.Load(); last != nil && hash == *last {
++	// The content is back to what is already in use, e.g. after a bad edit was
++	// reverted. Record the recovery without rebuilding.
++	if current := s.currentHash.Load(); current != nil && hash == *current {
++		klog.InfoS("admission manifest config matches the current config", "plugin", string(s.webhookType), "dir", s.manifestsDir)
++		metrics.RecordAutomaticReloadSuccess(s.webhookType, s.apiServerID, hash)
+ 		return
+ 	}
+-	s.lastReadHash.Store(&hash)
+ 
+ 	// Build and validate accessors (configs may be empty if files deleted)
+ 	accessors := s.buildAccessors(configs)
+@@ -179,6 +198,7 @@ func (s *staticWebhookSource[T]) checkAndReload() {
+ 	}
+ 
+ 	s.current.Store(&webhookData[T]{configurations: configs, accessors: accessors})
++	s.currentHash.Store(&hash)
+ 	klog.InfoS("reloaded admission manifest config", "plugin", string(s.webhookType), "dir", s.manifestsDir)
+ 	metrics.RecordAutomaticReloadSuccess(s.webhookType, s.apiServerID, hash)
+ }
+diff --git a/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/manifest/source/source_test.go b/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/manifest/source/source_test.go
+index bca5440a02d01..e7b28244cf4b4 100644
+--- a/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/manifest/source/source_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/admission/plugin/webhook/manifest/source/source_test.go
+@@ -17,10 +17,23 @@ limitations under the License.
+ package source
+ 
+ import (
++	"crypto/sha256"
++	"fmt"
++	"os"
++	"path/filepath"
++	"strings"
+ 	"testing"
+ 
+ 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/runtime"
++	"k8s.io/apimachinery/pkg/runtime/serializer"
++	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
++	"k8s.io/apiserver/pkg/admission/plugin/manifest/metrics"
++	"k8s.io/apiserver/pkg/admission/plugin/webhook"
++	stagingloader "k8s.io/apiserver/pkg/admission/plugin/webhook/manifest/loader"
++	"k8s.io/component-base/metrics/legacyregistry"
++	"k8s.io/component-base/metrics/testutil"
+ )
+ 
+ type mockLoadFunc struct {
+@@ -71,7 +84,7 @@ func TestValidatingSource_ValidateBeforeStore(t *testing.T) {
+ 		hash:    "h1",
+ 	}
+ 
+-	src := NewValidatingSource("/tmp/test", "test-server", mock.load)
++	src := NewValidatingSource("/tmp/test", testAPIServerID, mock.load)
+ 
+ 	if err := src.LoadInitial(); err == nil {
+ 		t.Fatal("LoadInitial should have returned an error for invalid selector")
+@@ -91,7 +104,7 @@ func TestValidatingSource_ReloadKeepsPreviousOnValidationFailure(t *testing.T) {
+ 		hash:    "h1",
+ 	}
+ 
+-	src := NewValidatingSource("/tmp/test", "test-server", mock.load)
++	src := NewValidatingSource("/tmp/test", testAPIServerID, mock.load)
+ 
+ 	if err := src.LoadInitial(); err != nil {
+ 		t.Fatalf("LoadInitial failed: %v", err)
+@@ -126,7 +139,7 @@ func TestValidatingSource_CachedAccessorSlice(t *testing.T) {
+ 		hash:    "h1",
+ 	}
+ 
+-	src := NewValidatingSource("/tmp/test", "test-server", mock.load)
++	src := NewValidatingSource("/tmp/test", testAPIServerID, mock.load)
+ 
+ 	if err := src.LoadInitial(); err != nil {
+ 		t.Fatalf("LoadInitial failed: %v", err)
+@@ -153,7 +166,7 @@ func TestValidatingSource_PreviousHashSkipsReload(t *testing.T) {
+ 		hash:    "h1",
+ 	}
+ 
+-	src := NewValidatingSource("/tmp/test", "test-server", mock.load)
++	src := NewValidatingSource("/tmp/test", testAPIServerID, mock.load)
+ 
+ 	if err := src.LoadInitial(); err != nil {
+ 		t.Fatalf("LoadInitial failed: %v", err)
+@@ -181,14 +194,16 @@ func TestValidatingSource_PreviousHashSkipsReload(t *testing.T) {
+ }
+ 
+ // TestValidatingSource_FilesDeletionClearsConfigs verifies that when loadFunc
+-// returns empty configs with a new hash, stored configs are updated to empty.
++// returns empty configs for an empty directory, stored configs are updated to
++// empty once.
+ func TestValidatingSource_FilesDeletionClearsConfigs(t *testing.T) {
++	metrics.ResetMetricsForTest()
+ 	mock := &mockLoadFunc{
+ 		configs: []*admissionregistrationv1.ValidatingWebhookConfiguration{validVWC("cfg")},
+ 		hash:    "h1",
+ 	}
+ 
+-	src := NewValidatingSource("/tmp/test", "test-server", mock.load)
++	src := NewValidatingSource("/tmp/test", testAPIServerID, mock.load)
+ 
+ 	if err := src.LoadInitial(); err != nil {
+ 		t.Fatalf("LoadInitial failed: %v", err)
+@@ -197,14 +212,309 @@ func TestValidatingSource_FilesDeletionClearsConfigs(t *testing.T) {
+ 		t.Fatalf("expected 1 webhook after LoadInitial, got %d", len(src.Webhooks()))
+ 	}
+ 
+-	// Simulate files deleted: empty configs, new hash
++	// Simulate files deleted: an empty directory loads no configs and has an
++	// empty hash. Later checks must not reload it again.
+ 	mock.configs = []*admissionregistrationv1.ValidatingWebhookConfiguration{}
+-	mock.hash = "h2"
++	mock.hash = ""
+ 
+-	src.checkAndReload()
++	for range 3 {
++		src.checkAndReload()
++	}
+ 
+ 	webhooks := src.Webhooks()
+ 	if len(webhooks) != 0 {
+ 		t.Errorf("expected 0 webhooks after files deletion, got %d", len(webhooks))
+ 	}
++	expectReloadMetrics(t, metrics.ValidatingWebhookManifestType, 2, 0, "")
++}
++
++// reloadStep sets what the next loads of the manifest directory return and
++// how many checks see that result, e.g. one per fsnotify event or poll.
++type reloadStep struct {
++	hash     string
++	err      error
++	rejected bool
++	checks   int
++}
++
++func goodContent(hash string, checks int) reloadStep {
++	return reloadStep{hash: hash, checks: checks}
++}
++
++func invalidContent(hash string, checks int) reloadStep {
++	return reloadStep{hash: hash, err: fmt.Errorf("invalid content %s", hash), checks: checks}
++}
++
++func readError(checks int) reloadStep {
++	return reloadStep{err: fmt.Errorf("permission denied"), checks: checks}
++}
++
++// rejectedContent is content that loads but is rejected when its accessors are validated.
++func rejectedContent(hash string, checks int) reloadStep {
++	return reloadStep{hash: hash, rejected: true, checks: checks}
++}
++
++func (m *mockLoadFunc) set(step reloadStep) {
++	m.err = step.err
++	m.hash = step.hash
++	m.configs = nil
++	switch {
++	case step.rejected:
++		m.configs = []*admissionregistrationv1.ValidatingWebhookConfiguration{invalidSelectorVWC("rejected-" + step.hash)}
++	case step.err == nil:
++		m.configs = []*admissionregistrationv1.ValidatingWebhookConfiguration{validVWC("vwc-" + step.hash)}
++	}
++}
++
++func TestValidatingSource_ReloadMetrics(t *testing.T) {
++	tests := []struct {
++		name             string
++		steps            []reloadStep
++		wantSuccess      int
++		wantFailure      int
++		wantConfigHash   string
++		wantSuccessIsNew bool
++		wantBuilds       int
++		wantReplaced     bool
++	}{
++		{
++			name:           "single invalid write seen by a burst of events",
++			steps:          []reloadStep{invalidContent("h2", 5)},
++			wantSuccess:    1,
++			wantFailure:    1,
++			wantConfigHash: "h1",
++		},
++		{
++			name:           "invalid content left in place across polls",
++			steps:          []reloadStep{invalidContent("h2", 1), invalidContent("h2", 60)},
++			wantSuccess:    1,
++			wantFailure:    1,
++			wantConfigHash: "h1",
++		},
++		{
++			name:             "revert to last good content after a failure",
++			steps:            []reloadStep{invalidContent("h2", 3), goodContent("h1", 3)},
++			wantSuccess:      2,
++			wantFailure:      1,
++			wantConfigHash:   "h1",
++			wantSuccessIsNew: true,
++		},
++		{
++			name:             "good change after a failure",
++			steps:            []reloadStep{invalidContent("h2", 3), goodContent("h3", 3)},
++			wantSuccess:      2,
++			wantFailure:      1,
++			wantConfigHash:   "h3",
++			wantSuccessIsNew: true,
++			wantBuilds:       1,
++			wantReplaced:     true,
++		},
++		{
++			name:           "each distinct invalid content counts once",
++			steps:          []reloadStep{invalidContent("h2", 2), invalidContent("h3", 2)},
++			wantSuccess:    1,
++			wantFailure:    2,
++			wantConfigHash: "h1",
++		},
++		{
++			name:             "read errors are retried and recovery to the same content is recorded",
++			steps:            []reloadStep{readError(1), readError(1), goodContent("h1", 2)},
++			wantSuccess:      2,
++			wantFailure:      2,
++			wantConfigHash:   "h1",
++			wantSuccessIsNew: true,
++		},
++		{
++			name:           "invalid content after a read error is counted",
++			steps:          []reloadStep{invalidContent("h2", 1), readError(1), invalidContent("h2", 2)},
++			wantSuccess:    1,
++			wantFailure:    3,
++			wantConfigHash: "h1",
++		},
++		{
++			name:             "revert to last good content after a rejected change",
++			steps:            []reloadStep{rejectedContent("h2", 3), goodContent("h1", 3)},
++			wantSuccess:      2,
++			wantFailure:      1,
++			wantConfigHash:   "h1",
++			wantSuccessIsNew: true,
++			wantBuilds:       1,
++		},
++		{
++			name:           "return to earlier content after a different config was loaded",
++			steps:          []reloadStep{goodContent("h3", 1), goodContent("h1", 1)},
++			wantSuccess:    3,
++			wantConfigHash: "h1",
++			wantBuilds:     2,
++			wantReplaced:   true,
++		},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			metrics.ResetMetricsForTest()
++			mock := &mockLoadFunc{}
++			mock.set(goodContent("h1", 0))
++			src := NewValidatingSource("/tmp/test", testAPIServerID, mock.load)
++			if err := src.LoadInitial(); err != nil {
++				t.Fatalf("LoadInitial() returned unexpected error: %v", err)
++			}
++			initial := src.current.Load()
++			builds := 0
++			src.buildAccessors = func(configs []*admissionregistrationv1.ValidatingWebhookConfiguration) []webhook.WebhookAccessor {
++				builds++
++				return stagingloader.BuildValidatingAccessors(configs)
++			}
++
++			for _, step := range tt.steps {
++				mock.set(step)
++				for range step.checks {
++					src.checkAndReload()
++				}
++			}
++
++			expectReloadMetrics(t, metrics.ValidatingWebhookManifestType, tt.wantSuccess, tt.wantFailure, tt.wantConfigHash)
++
++			webhooks := src.Webhooks()
++			if len(webhooks) != 1 || webhooks[0].GetConfigurationName() != "vwc-"+tt.wantConfigHash {
++				t.Errorf("Webhooks() = %v, want a single webhook from vwc-%s", webhooks, tt.wantConfigHash)
++			}
++			if builds != tt.wantBuilds {
++				t.Errorf("built accessors %d times, want %d", builds, tt.wantBuilds)
++			}
++			if replaced := src.current.Load() != initial; replaced != tt.wantReplaced {
++				t.Errorf("accessors from the initial load replaced = %v, want %v", replaced, tt.wantReplaced)
++			}
++
++			if tt.wantSuccessIsNew {
++				success, failure := reloadTimestamps(t, metrics.ValidatingWebhookManifestType)
++				if success < failure {
++					t.Errorf("last success timestamp %v is older than last failure timestamp %v", success, failure)
++				}
++			}
++		})
++	}
++}
++
++// TestValidatingSource_ReloadMetricsFromFiles runs the reload against real
++// manifest files and the staging loader, so the content hash reported by an
++// invalid manifest reaches the source the way it does in kube-apiserver.
++func TestValidatingSource_ReloadMetricsFromFiles(t *testing.T) {
++	metrics.ResetMetricsForTest()
++
++	scheme := runtime.NewScheme()
++	utilruntime.Must(admissionregistrationv1.AddToScheme(scheme))
++	decoder := serializer.NewCodecFactory(scheme, serializer.EnableStrict).UniversalDeserializer()
++	load := func(dir string) ([]*admissionregistrationv1.ValidatingWebhookConfiguration, string, error) {
++		return stagingloader.LoadManifests(dir, decoder, func(obj runtime.Object) ([]*admissionregistrationv1.ValidatingWebhookConfiguration, error) {
++			vwc, ok := obj.(*admissionregistrationv1.ValidatingWebhookConfiguration)
++			if !ok {
++				return nil, fmt.Errorf("unsupported type %T", obj)
++			}
++			return []*admissionregistrationv1.ValidatingWebhookConfiguration{vwc}, nil
++		})
++	}
++
++	dir := t.TempDir()
++	if err := os.WriteFile(filepath.Join(dir, "good.yaml"), []byte(`apiVersion: admissionregistration.k8s.io/v1
++kind: ValidatingWebhookConfiguration
++metadata:
++  name: good.static.k8s.io
++webhooks:
++- name: test.webhook.io
++  admissionReviewVersions: ["v1"]
++  clientConfig:
++    url: "https://example.com"
++  sideEffects: None
++`), 0644); err != nil {
++		t.Fatal(err)
++	}
++	_, goodHash, err := load(dir)
++	if err != nil {
++		t.Fatalf("loading good manifests: %v", err)
++	}
++
++	src := NewValidatingSource(dir, testAPIServerID, load)
++	if err := src.LoadInitial(); err != nil {
++		t.Fatalf("LoadInitial() returned unexpected error: %v", err)
++	}
++
++	// One invalid write is seen by several fsnotify events and later polls.
++	badFile := filepath.Join(dir, "bad.yaml")
++	if err := os.WriteFile(badFile, []byte("kind: [unterminated\n"), 0644); err != nil {
++		t.Fatal(err)
++	}
++	for range 5 {
++		src.checkAndReload()
++	}
++	expectReloadMetrics(t, metrics.ValidatingWebhookManifestType, 1, 1, goodHash)
++
++	// Removing the invalid file restores the last good content.
++	if err := os.Remove(badFile); err != nil {
++		t.Fatal(err)
++	}
++	src.checkAndReload()
++	expectReloadMetrics(t, metrics.ValidatingWebhookManifestType, 2, 1, goodHash)
++	if webhooks := src.Webhooks(); len(webhooks) != 1 || webhooks[0].GetConfigurationName() != "good.static.k8s.io" {
++		t.Errorf("Webhooks() = %v, want the webhook from good.static.k8s.io", webhooks)
++	}
++}
++
++const testAPIServerID = "test-server"
++
++func expectReloadMetrics(t *testing.T, plugin metrics.ManifestType, success, failure int, configHash string) {
++	t.Helper()
++	idHash := fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(testAPIServerID)))
++	want := `
++# HELP apiserver_manifest_admission_config_controller_automatic_reloads_total [ALPHA] Total number of automatic reloads of admission manifest configuration split by status, plugin, and apiserver identity.
++# TYPE apiserver_manifest_admission_config_controller_automatic_reloads_total counter
++`
++	if failure > 0 {
++		want += fmt.Sprintf("apiserver_manifest_admission_config_controller_automatic_reloads_total{apiserver_id_hash=%q,plugin=%q,status=\"failure\"} %d\n", idHash, plugin, failure)
++	}
++	want += fmt.Sprintf("apiserver_manifest_admission_config_controller_automatic_reloads_total{apiserver_id_hash=%q,plugin=%q,status=\"success\"} %d\n", idHash, plugin, success)
++	want += fmt.Sprintf(`# HELP apiserver_manifest_admission_config_controller_last_config_info [ALPHA] Information about the last applied admission manifest configuration with hash as label, split by plugin and apiserver identity.
++# TYPE apiserver_manifest_admission_config_controller_last_config_info gauge
++apiserver_manifest_admission_config_controller_last_config_info{apiserver_id_hash=%q,hash=%q,plugin=%q} 1
++`, idHash, configHash, plugin)
++
++	if err := testutil.GatherAndCompare(legacyregistry.DefaultGatherer, strings.NewReader(want),
++		"apiserver_manifest_admission_config_controller_automatic_reloads_total",
++		"apiserver_manifest_admission_config_controller_last_config_info",
++	); err != nil {
++		t.Error(err)
++	}
++}
++
++// reloadTimestamps returns the last success and failure reload timestamps for plugin.
++func reloadTimestamps(t *testing.T, plugin metrics.ManifestType) (success, failure float64) {
++	t.Helper()
++	families, err := legacyregistry.DefaultGatherer.Gather()
++	if err != nil {
++		t.Fatalf("Gather() returned unexpected error: %v", err)
++	}
++	for _, family := range families {
++		if family.GetName() != "apiserver_manifest_admission_config_controller_automatic_reload_last_timestamp_seconds" {
++			continue
++		}
++		for _, m := range family.GetMetric() {
++			labels := map[string]string{}
++			for _, l := range m.GetLabel() {
++				labels[l.GetName()] = l.GetValue()
++			}
++			if labels["plugin"] != string(plugin) {
++				continue
++			}
++			switch labels["status"] {
++			case "success":
++				success = m.GetGauge().GetValue()
++			case "failure":
++				failure = m.GetGauge().GetValue()
++			}
++		}
++	}
++	if success == 0 {
++		t.Fatal("no success reload timestamp recorded")
++	}
++	return success, failure
+ }

@@ -1,0 +1,508 @@
+diff --git a/pkg/api/v1/resource/helpers.go b/pkg/api/v1/resource/helpers.go
+index b54733903ec8b..4b9e1d6694aaf 100644
+--- a/pkg/api/v1/resource/helpers.go
++++ b/pkg/api/v1/resource/helpers.go
+@@ -42,14 +42,12 @@ func GetResourceRequestQuantity(pod *v1.Pod, resourceName v1.ResourceName) resou
+ 		requestQuantity = resource.Quantity{Format: resource.DecimalSI}
+ 	}
+ 
+-	// Supported pod level resources will be used instead of container level ones when available
+-	hasPodLevelResources := utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources) && resourcehelper.IsPodLevelResourcesSet(pod)
+-
+-	if rQuantity, ok := resourcehelper.PodRequests(pod, resourcehelper.PodResourcesOptions{
+-		SkipContainerLevelResources:      hasPodLevelResources,
++	opts := resourcehelper.PodResourcesOptions{
++		SkipPodLevelResources:            !utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources),
+ 		ExcludeOverhead:                  true,
+ 		UseExtraNodeAllocatableResources: utilfeature.DefaultFeatureGate.Enabled(features.DRANodeAllocatableResources),
+-	})[resourceName]; ok {
++	}
++	if rQuantity, ok := resourcehelper.PodRequests(pod, opts)[resourceName]; ok {
+ 		requestQuantity.Add(rQuantity)
+ 	}
+ 
+diff --git a/pkg/api/v1/resource/helpers_test.go b/pkg/api/v1/resource/helpers_test.go
+index 71885ce647c26..ec9cd9ecbe366 100644
+--- a/pkg/api/v1/resource/helpers_test.go
++++ b/pkg/api/v1/resource/helpers_test.go
+@@ -157,6 +157,27 @@ func TestGetResourceRequest(t *testing.T) {
+ 			expectedValue:            104857600,
+ 			podLevelResourcesEnabled: true,
+ 		},
++		{
++			cName:                    "pod level cpu req only, container cpu, mem and ephemeral-storage req: cpu",
++			pod:                      getPodWithPodLevelResources(containerName, resources{cpuRequest: "10"}, resources{cpuRequest: "8", memoryRequest: "50Mi", ephemeralStorageRequest: "1Gi"}),
++			resourceName:             v1.ResourceCPU,
++			expectedValue:            10000,
++			podLevelResourcesEnabled: true,
++		},
++		{
++			cName:                    "pod level cpu req only, container cpu, mem and ephemeral-storage req: mem",
++			pod:                      getPodWithPodLevelResources(containerName, resources{cpuRequest: "10"}, resources{cpuRequest: "8", memoryRequest: "50Mi", ephemeralStorageRequest: "1Gi"}),
++			resourceName:             v1.ResourceMemory,
++			expectedValue:            52428800,
++			podLevelResourcesEnabled: true,
++		},
++		{
++			cName:                    "pod level cpu req only, container cpu, mem and ephemeral-storage req: ephemeral-storage",
++			pod:                      getPodWithPodLevelResources(containerName, resources{cpuRequest: "10"}, resources{cpuRequest: "8", memoryRequest: "50Mi", ephemeralStorageRequest: "1Gi"}),
++			resourceName:             v1.ResourceEphemeralStorage,
++			expectedValue:            1073741824,
++			podLevelResourcesEnabled: true,
++		},
+ 		{
+ 			cName:                    "cpu pod without pod level resources but pod level resources feature enabled",
+ 			pod:                      getPod(containerName, resources{cpuRequest: "9"}),
+@@ -403,6 +424,7 @@ func TestExtractResourceValue(t *testing.T) {
+ 
+ type resources struct {
+ 	cpuRequest, cpuLimit, memoryRequest, memoryLimit, cpuOverhead, memoryOverhead string
++	ephemeralStorageRequest                                                       string
+ }
+ 
+ func defineResources(resources resources) v1.ResourceRequirements {
+@@ -423,6 +445,9 @@ func defineResources(resources resources) v1.ResourceRequirements {
+ 	if resources.memoryRequest != "" {
+ 		r.Requests[v1.ResourceMemory] = resource.MustParse(resources.memoryRequest)
+ 	}
++	if resources.ephemeralStorageRequest != "" {
++		r.Requests[v1.ResourceEphemeralStorage] = resource.MustParse(resources.ephemeralStorageRequest)
++	}
+ 
+ 	return r
+ }
+diff --git a/pkg/controller/podautoscaler/replica_calculator.go b/pkg/controller/podautoscaler/replica_calculator.go
+index c597cc2acde48..29056afa44aa7 100644
+--- a/pkg/controller/podautoscaler/replica_calculator.go
++++ b/pkg/controller/podautoscaler/replica_calculator.go
+@@ -465,8 +465,8 @@ func groupPods(pods []*v1.Pod, metrics metricsclient.PodMetricsInfo, resource v1
+ // calculateRequests computes the request value for each pod for the specified
+ // resource.
+ // If container is non-empty, it uses the request of that specific container.
+-// If container is empty, it uses pod-level requests if pod-level requests are
+-// set on the pod. Otherwise, it sums the requests of all containers in the pod
++// If container is empty, it uses the pod-level request if one is set for the
++// resource. Otherwise, it sums the requests of all containers in the pod
+ // (including restartable init containers).
+ // It returns a map of pod names to their calculated request values.
+ func calculateRequests(pods []*v1.Pod, container string, resource v1.ResourceName) (map[string]int64, error) {
+@@ -474,21 +474,16 @@ func calculateRequests(pods []*v1.Pod, container string, resource v1.ResourceNam
+ 	extraNodeAllocatableEnabled := feature.DefaultFeatureGate.Enabled(features.DRANodeAllocatableResources)
+ 	requests := make(map[string]int64, len(pods))
+ 	for _, pod := range pods {
+-		var request int64
+-		var err error
+-		// Determine if we should use pod-level requests: see KEP-2837
++		// See KEP-2837:
+ 		// https://github.com/kubernetes/enhancements/blob/master/keps/sig-node/2837-pod-level-resource-spec/README.md
+-		usePodLevelRequests := podLevelResourcesEnabled &&
+-			resourcehelpers.IsPodLevelRequestsSet(pod) &&
+-			// If a container name is specified in the HPA, it takes precedence over
+-			// the pod-level requests.
+-			container == ""
+-
+-		if usePodLevelRequests {
+-			request, err = calculatePodLevelRequests(pod, resource, extraNodeAllocatableEnabled)
+-		} else {
+-			request, err = calculatePodRequestsFromContainers(pod, container, resource, extraNodeAllocatableEnabled)
++		// A container named in the HPA takes precedence over pod-level requests.
++		if podLevelResourcesEnabled && container == "" {
++			if request, ok := podLevelRequest(pod, resource); ok {
++				requests[pod.Name] = request
++				continue
++			}
+ 		}
++		request, err := calculatePodRequestsFromContainers(pod, container, resource, extraNodeAllocatableEnabled)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+@@ -497,18 +492,19 @@ func calculateRequests(pods []*v1.Pod, container string, resource v1.ResourceNam
+ 	return requests, nil
+ }
+ 
+-// calculatePodLevelRequests computes the requests for the specific resource at
+-// the pod level.
+-func calculatePodLevelRequests(pod *v1.Pod, resource v1.ResourceName, extraNodeAllocatableEnabled bool) (int64, error) {
+-	podLevelRequests := resourcehelpers.PodRequests(pod, resourcehelpers.PodResourcesOptions{
+-		ExcludeOverhead:                  true,
+-		UseExtraNodeAllocatableResources: extraNodeAllocatableEnabled,
+-	})
+-	podRequest, ok := podLevelRequests[resource]
++// podLevelRequest returns the pod-level request for the resource, if set.
++// The spec value is read directly rather than via PodRequests: when set, it is
++// exactly what PodRequests would return (overhead excluded, no status
++// resources), and it avoids aggregating container requests only to discard them.
++func podLevelRequest(pod *v1.Pod, resource v1.ResourceName) (int64, bool) {
++	if pod.Spec.Resources == nil {
++		return 0, false
++	}
++	podRequest, ok := pod.Spec.Resources.Requests[resource]
+ 	if !ok {
+-		return 0, fmt.Errorf("missing pod-level request for %s in Pod %s", resource, pod.Name)
++		return 0, false
+ 	}
+-	return podRequest.MilliValue(), nil
++	return podRequest.MilliValue(), true
+ }
+ 
+ // calculatePodRequestsFromContainers computes the requests for the specified
+diff --git a/pkg/controller/podautoscaler/replica_calculator_test.go b/pkg/controller/podautoscaler/replica_calculator_test.go
+index 5a43ae5859e99..33e38dcca6597 100644
+--- a/pkg/controller/podautoscaler/replica_calculator_test.go
++++ b/pkg/controller/podautoscaler/replica_calculator_test.go
+@@ -2606,6 +2606,54 @@ func TestCalculateRequests(t *testing.T) {
+ 			expectedRequests: map[string]int64{testPod: 100},
+ 			expectedError:    nil,
+ 		},
++		{
++			name:                    "Pod-level request set only for another resource: fail if a container is missing the request",
++			enablePodLevelResources: true,
++			pods: []*v1.Pod{{
++				ObjectMeta: metav1.ObjectMeta{
++					Name:      testPod,
++					Namespace: testNamespace,
++				},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("1Gi")},
++					},
++					Containers: []v1.Container{
++						{Name: "container1"},
++						{Name: "container2", Resources: v1.ResourceRequirements{Requests: v1.ResourceList{v1.ResourceCPU: *resource.NewMilliQuantity(50, resource.DecimalSI)}}},
++					},
++				},
++			}},
++			container:        "",
++			resource:         v1.ResourceCPU,
++			expectedRequests: nil,
++			expectedError:    fmt.Errorf("missing request for %s in container %s of Pod %s", v1.ResourceCPU, "container1", testPod),
++		},
++		{
++			name:                    "Pod-level request set only for another resource: sum container requests, ignoring non-restartable init containers",
++			enablePodLevelResources: true,
++			pods: []*v1.Pod{{
++				ObjectMeta: metav1.ObjectMeta{
++					Name:      testPod,
++					Namespace: testNamespace,
++				},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("1Gi")},
++					},
++					Containers: []v1.Container{
++						{Name: "container1", Resources: v1.ResourceRequirements{Requests: v1.ResourceList{v1.ResourceCPU: *resource.NewMilliQuantity(100, resource.DecimalSI)}}},
++					},
++					InitContainers: []v1.Container{
++						{Name: "init-container1", Resources: v1.ResourceRequirements{Requests: v1.ResourceList{v1.ResourceCPU: *resource.NewMilliQuantity(500, resource.DecimalSI)}}},
++					},
++				},
++			}},
++			container:        "",
++			resource:         v1.ResourceCPU,
++			expectedRequests: map[string]int64{testPod: 100},
++			expectedError:    nil,
++		},
+ 		{
+ 			name:                              "DRA node allocatable resources added to container spec requests",
+ 			enableDRANodeAllocatableResources: true,
+diff --git a/pkg/kubelet/eviction/helpers.go b/pkg/kubelet/eviction/helpers.go
+index dfe9c3c263a86..0a7ada5ac0d29 100644
+--- a/pkg/kubelet/eviction/helpers.go
++++ b/pkg/kubelet/eviction/helpers.go
+@@ -1253,7 +1253,7 @@ func evictionMessage(resourceToReclaim v1.ResourceName, pod *v1.Pod, stats stats
+ 	}
+ 
+ 	// Pod level resources will be included in eviction message, along container resources
+-	if resourceToReclaim == v1.ResourceMemory && utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources) && resourcehelper.IsPodLevelResourcesSet(pod) {
++	if resourceToReclaim == v1.ResourceMemory && utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources) && pod.Spec.Resources != nil {
+ 		if podRequest, ok := pod.Spec.Resources.Requests[resourceToReclaim]; ok && podStats.Memory != nil {
+ 			podUsage := memoryUsage(podStats.Memory)
+ 			message += fmt.Sprintf(podMessageFmt, pod.Name, podUsage.String(), podRequest.String(), resourceToReclaim)
+diff --git a/pkg/kubelet/kubelet_resources.go b/pkg/kubelet/kubelet_resources.go
+index 97fd8cc276f81..d40e0ba929327 100644
+--- a/pkg/kubelet/kubelet_resources.go
++++ b/pkg/kubelet/kubelet_resources.go
+@@ -24,7 +24,6 @@ import (
+ 
+ 	corev1 "k8s.io/api/core/v1"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+-	resourcehelper "k8s.io/component-helpers/resource"
+ 	"k8s.io/kubernetes/pkg/api/v1/resource"
+ 	kubefeatures "k8s.io/kubernetes/pkg/features"
+ )
+@@ -48,14 +47,10 @@ func (kl *Kubelet) defaultPodLimitsForDownwardAPI(ctx context.Context, pod *core
+ 		return nil, nil, fmt.Errorf("failed to find node object, expected a node")
+ 	}
+ 	allocatable := node.Status.Allocatable
+-	if utilfeature.DefaultFeatureGate.Enabled(kubefeatures.PodLevelResources) && resourcehelper.IsPodLevelLimitsSet(pod) {
++	if utilfeature.DefaultFeatureGate.Enabled(kubefeatures.PodLevelResources) && pod.Spec.Resources != nil {
+ 		allocatable = allocatable.DeepCopy()
+ 		// Resources supported by the Downward API
+ 		for _, resource := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage} {
+-			// Skip resources not supported by Pod Level Resources
+-			if !resourcehelper.IsSupportedPodLevelResource(resource) {
+-				continue
+-			}
+ 			if val, exists := pod.Spec.Resources.Limits[resource]; exists && !val.IsZero() {
+ 				if _, exists := allocatable[resource]; exists {
+ 					allocatable[resource] = val.DeepCopy()
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_container_linux.go b/pkg/kubelet/kuberuntime/kuberuntime_container_linux.go
+index 044e44cfeecda..72d342273c0f7 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_container_linux.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_container_linux.go
+@@ -97,11 +97,11 @@ func (m *kubeGenericRuntimeManager) generateLinuxContainerConfig(ctx context.Con
+ // getCPULimit returns the CPU limit for the container to be used to calculate
+ // Linux Container Resources.
+ func getCPULimit(pod *v1.Pod, container *v1.Container, extraNodeAllocatableLimits v1.ResourceList) *resource.Quantity {
+-	if utilfeature.DefaultFeatureGate.Enabled(kubefeatures.PodLevelResources) && resourcehelper.IsPodLevelResourcesSet(pod) {
+-		// When container-level CPU limit is not set, the pod-level
+-		// limit is used in the calculation for components relying on linux resource limits
+-		// to be set.
+-		if container.Resources.Limits.Cpu().IsZero() {
++	// When container-level CPU limit is not set, the pod-level
++	// limit is used in the calculation for components relying on linux resource limits
++	// to be set.
++	if container.Resources.Limits.Cpu().IsZero() {
++		if utilfeature.DefaultFeatureGate.Enabled(kubefeatures.PodLevelResources) && pod.Spec.Resources != nil {
+ 			return pod.Spec.Resources.Limits.Cpu()
+ 		}
+ 	}
+@@ -123,11 +123,11 @@ func getCPULimit(pod *v1.Pod, container *v1.Container, extraNodeAllocatableLimit
+ // getMemoryLimit returns the memory limit for the container to be used to calculate
+ // Linux Container Resources.
+ func getMemoryLimit(pod *v1.Pod, container *v1.Container, extraNodeAllocatableLimits v1.ResourceList) *resource.Quantity {
+-	if utilfeature.DefaultFeatureGate.Enabled(kubefeatures.PodLevelResources) && resourcehelper.IsPodLevelResourcesSet(pod) {
+-		// When container-level memory limit is not set, the pod-level
+-		// limit is used in the calculation for components relying on linux resource limits
+-		// to be set.
+-		if container.Resources.Limits.Memory().IsZero() {
++	// When container-level memory limit is not set, the pod-level
++	// limit is used in the calculation for components relying on linux resource limits
++	// to be set.
++	if container.Resources.Limits.Memory().IsZero() {
++		if utilfeature.DefaultFeatureGate.Enabled(kubefeatures.PodLevelResources) && pod.Spec.Resources != nil {
+ 			return pod.Spec.Resources.Limits.Memory()
+ 		}
+ 	}
+@@ -212,7 +212,7 @@ func (m *kubeGenericRuntimeManager) generateLinuxContainerResources(ctx context.
+ 		// throttling hierarchically (kernel walks ancestors in try_charge_memcg).
+ 		skipContainerMemoryHigh := memoryLimitSpec == 0 &&
+ 			utilfeature.DefaultFeatureGate.Enabled(kubefeatures.PodLevelResources) &&
+-			resourcehelper.IsPodLevelResourcesSet(pod) &&
++			pod.Spec.Resources != nil &&
+ 			!pod.Spec.Resources.Limits.Memory().IsZero()
+ 		if m.memoryThrottlingFactor != nil && !skipContainerMemoryHigh && (memoryRequestSpec != memoryLimitSpec || memoryRequestSpec == 0) {
+ 			memoryLimitVal := memoryLimitSpec
+@@ -396,7 +396,7 @@ func GetHugepageLimitsFromResources(ctx context.Context, pod *v1.Pod, containerR
+ 
+ 	// When hugepage limits are specified at pod level and no hugepage limits are
+ 	// specified at container level, the container's cgroup will reflect the pod level limit.
+-	if utilfeature.DefaultFeatureGate.Enabled(kubefeatures.PodLevelResources) && resourcehelper.IsPodLevelResourcesSet(pod) {
++	if utilfeature.DefaultFeatureGate.Enabled(kubefeatures.PodLevelResources) && pod.Spec.Resources != nil {
+ 		for limitName, limitAmount := range pod.Spec.Resources.Limits {
+ 			readAndDefineRequiredHugepageLimit(ctx, requiredHugepageLimits, limitName, limitAmount)
+ 		}
+diff --git a/pkg/kubelet/qos/helpers.go b/pkg/kubelet/qos/helpers.go
+index 0d3bf10614372..bea6ec3e32ce8 100644
+--- a/pkg/kubelet/qos/helpers.go
++++ b/pkg/kubelet/qos/helpers.go
+@@ -56,6 +56,7 @@ func minRegularContainerMemory(pod *v1.Pod) int64 {
+ // calculate oom score adjustment.
+ // See https://github.com/kubernetes/enhancements/blob/master/keps/sig-node/2837-pod-level-resource-spec/README.md#oom-score-adjustment
+ // for more details.
++// pod.Spec.Resources must be non-nil. Returns 0 if the pod-level memory request is unset.
+ func remainingPodMemReqPerContainer(pod *v1.Pod) int64 {
+ 	var remainingMemory int64
+ 	if pod.Spec.Resources.Requests.Memory().IsZero() {
+diff --git a/pkg/kubelet/qos/policy.go b/pkg/kubelet/qos/policy.go
+index 96681f62d546d..a0971d410fa9d 100644
+--- a/pkg/kubelet/qos/policy.go
++++ b/pkg/kubelet/qos/policy.go
+@@ -75,15 +75,10 @@ func GetContainerOOMScoreAdjust(pod *v1.Pod, container *v1.Container, memoryCapa
+ 	// adjustment. Otherwise, only container-level memory requests are used. See
+ 	// https://github.com/kubernetes/enhancements/blob/master/keps/sig-node/2837-pod-level-resource-spec/README.md#oom-score-adjustment
+ 	// for more details.
+-	if utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources) &&
+-		resourcehelper.IsPodLevelRequestsSet(pod) {
+-		// TODO(ndixita): Refactor to use this formula in all cases, as
+-		// remainingReqPerContainer will be 0 when pod-level resources are not set.
++	if utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources) && pod.Spec.Resources != nil {
+ 		remainingReqPerContainer = remainingPodMemReqPerContainer(pod)
+-		oomScoreAdjust = 1000 - (1000 * (containerMemReq + remainingReqPerContainer) / memoryCapacity)
+-	} else {
+-		oomScoreAdjust = 1000 - (1000*containerMemReq)/memoryCapacity
+ 	}
++	oomScoreAdjust = 1000 - (1000 * (containerMemReq + remainingReqPerContainer) / memoryCapacity)
+ 
+ 	// adapt the sidecarContainer memoryRequest for OOM ADJ calculation
+ 	// calculate the oom score adjustment based on: max-memory( currentSideCarContainer , min-memory(regular containers) ) .
+@@ -96,10 +91,7 @@ func GetContainerOOMScoreAdjust(pod *v1.Pod, container *v1.Container, memoryCapa
+ 		// This ensures the OOM score adjustment i.e. minMemoryOomScoreAdjust
+ 		// calculation remains consistent
+ 		//  with how we handle pod-level memory requests for regular containers.
+-		if utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources) &&
+-			resourcehelper.IsPodLevelRequestsSet(pod) {
+-			minMemoryRequest += remainingReqPerContainer
+-		}
++		minMemoryRequest += remainingReqPerContainer
+ 		minMemoryOomScoreAdjust := 1000 - (1000*minMemoryRequest)/memoryCapacity
+ 		// the OOM adjustment for sidecar container will match
+ 		// or fall below the OOM score adjustment of regular containers in the Pod.
+diff --git a/pkg/scheduler/framework/types.go b/pkg/scheduler/framework/types.go
+index 219c98f8d96c4..0fe532287d9b6 100644
+--- a/pkg/scheduler/framework/types.go
++++ b/pkg/scheduler/framework/types.go
+@@ -1383,19 +1383,14 @@ func (pi *PodInfo) CalculateResource() fwk.PodResource {
+ 		SkipPodLevelResources:            !podLevelResourcesEnabled,
+ 		UseExtraNodeAllocatableResources: nodeAllocatableResourcesDRAEnabled,
+ 	})
+-	isPodLevelResourcesSet := podLevelResourcesEnabled && resourcehelper.IsPodLevelRequestsSet(pi.Pod)
+-	nonMissingContainerRequests := getNonMissingContainerRequests(requests, isPodLevelResourcesSet)
+-	non0Requests := requests
+-	if len(nonMissingContainerRequests) > 0 {
+-		non0Requests = resourcehelper.PodRequests(pi.Pod, resourcehelper.PodResourcesOptions{
+-			UseStatusResources: true,
+-			InPlacePodLevelResourcesVerticalScalingEnabled: inPlacePodLevelResourcesVerticalScalingEnabled,
+-			// SkipPodLevelResources is set to false when PodLevelResources feature is enabled.
+-			SkipPodLevelResources:            !podLevelResourcesEnabled,
+-			NonMissingContainerRequests:      nonMissingContainerRequests,
+-			UseExtraNodeAllocatableResources: nodeAllocatableResourcesDRAEnabled,
+-		})
+-	}
++	non0Requests := resourcehelper.PodRequests(pi.Pod, resourcehelper.PodResourcesOptions{
++		UseStatusResources: true,
++		InPlacePodLevelResourcesVerticalScalingEnabled: inPlacePodLevelResourcesVerticalScalingEnabled,
++		// SkipPodLevelResources is set to false when PodLevelResources feature is enabled.
++		SkipPodLevelResources:            !podLevelResourcesEnabled,
++		NonMissingContainerRequests:      getNonMissingContainerRequests(),
++		UseExtraNodeAllocatableResources: nodeAllocatableResourcesDRAEnabled,
++	})
+ 	non0CPU := non0Requests[v1.ResourceCPU]
+ 	non0Mem := non0Requests[v1.ResourceMemory]
+ 
+@@ -1717,54 +1712,16 @@ func NewNodeInfo(pods ...*v1.Pod) *NodeInfo {
+ }
+ 
+ // getNonMissingContainerRequests returns the default non-zero CPU and memory
+-// requests for a container that the scheduler uses when container-level and
+-// pod-level requests are not set for a resource. It returns a ResourceList that
+-// includes these default non-zero requests, which are essential for the
+-// scheduler to function correctly.
+-// The method's behavior depends on whether pod-level resources are set or not:
+-// 1. When the pod level resources are not set, the method returns a ResourceList
+-// with the following defaults:
+-//   - CPU: schedutil.DefaultMilliCPURequest
+-//   - Memory: schedutil.DefaultMemoryRequest
+-//
+-// These defaults ensure that each container has a minimum resource request,
+-// allowing the scheduler to aggregate these requests and find a suitable node
+-// for the pod.
+-//
+-// 2. When the pod level resources are set, if a CPU or memory request is
+-// missing at the container-level *and* at the pod-level, the corresponding
+-// default value (schedutil.DefaultMilliCPURequest or schedutil.DefaultMemoryRequest)
+-// is included in the returned ResourceList.
+-// Note that these default values are not set in the Pod object itself, they are only used
+-// by the scheduler during node selection.
+-func getNonMissingContainerRequests(requests v1.ResourceList, podLevelResourcesSet bool) v1.ResourceList {
+-	if !podLevelResourcesSet {
+-		return v1.ResourceList{
+-			v1.ResourceCPU:    *resource.NewMilliQuantity(schedutil.DefaultMilliCPURequest, resource.DecimalSI),
+-			v1.ResourceMemory: *resource.NewQuantity(schedutil.DefaultMemoryRequest, resource.DecimalSI),
+-		}
+-	}
+-
+-	nonMissingContainerRequests := make(v1.ResourceList, 2)
+-	// DefaultMilliCPURequest serves as the fallback value when both
+-	// pod-level and container-level CPU requests are not set.
+-	// Note that the apiserver defaulting logic will propagate a non-zero
+-	// container-level CPU request to the pod level if a pod-level request
+-	// is not explicitly set.
+-	if _, exists := requests[v1.ResourceCPU]; !exists {
+-		nonMissingContainerRequests[v1.ResourceCPU] = *resource.NewMilliQuantity(schedutil.DefaultMilliCPURequest, resource.DecimalSI)
+-	}
+-
+-	// DefaultMemoryRequest serves as the fallback value when both
+-	// pod-level and container-level CPU requests are unspecified.
+-	// Note that the apiserver defaulting logic will propagate a non-zero
+-	// container-level memory request to the pod level if a pod-level request
+-	// is not explicitly set.
+-	if _, exists := requests[v1.ResourceMemory]; !exists {
+-		nonMissingContainerRequests[v1.ResourceMemory] = *resource.NewQuantity(schedutil.DefaultMemoryRequest, resource.DecimalSI)
++// requests that the scheduler substitutes for missing container-level requests
++// when computing Non0CPU and Non0Mem. Pod-level requests, where set, take
++// precedence over the container aggregate, so these defaults only matter for
++// resources without a pod-level request.
++// The defaults are not set on the Pod object; they are used only for scoring.
++func getNonMissingContainerRequests() v1.ResourceList {
++	return v1.ResourceList{
++		v1.ResourceCPU:    *resource.NewMilliQuantity(schedutil.DefaultMilliCPURequest, resource.DecimalSI),
++		v1.ResourceMemory: *resource.NewQuantity(schedutil.DefaultMemoryRequest, resource.DecimalSI),
+ 	}
+-	return nonMissingContainerRequests
+-
+ }
+ 
+ // GetPodKey returns the string key of a pod.
+diff --git a/pkg/scheduler/framework/types_test.go b/pkg/scheduler/framework/types_test.go
+index d5cf932a26610..78a7776c1ae19 100644
+--- a/pkg/scheduler/framework/types_test.go
++++ b/pkg/scheduler/framework/types_test.go
+@@ -2701,6 +2701,36 @@ func TestPodInfoCalculateResources(t *testing.T) {
+ 				Non0Mem: schedutil.DefaultMemoryRequest,
+ 			},
+ 		},
++		{
++			name:                     "pod-level memory requests and 1X container missing cpu request",
++			podLevelResourcesEnabled: true,
++			containers: []v1.Container{
++				{
++					Resources: v1.ResourceRequirements{
++						Requests: v1.ResourceList{
++							v1.ResourceCPU: cpu500m,
++						},
++					},
++				},
++				{
++					Resources: v1.ResourceRequirements{},
++				},
++			},
++			podResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{
++					v1.ResourceMemory: mem1200M,
++				},
++			},
++			expectedResource: fwk.PodResource{
++				Resource: &Resource{
++					MilliCPU: cpu500m.MilliValue(),
++					Memory:   mem1200M.Value(),
++				},
++				// cpu falls back to containers, so the requestless one gets the default.
++				Non0CPU: cpu500m.MilliValue() + schedutil.DefaultMilliCPURequest,
++				Non0Mem: mem1200M.Value(),
++			},
++		},
+ 		{
+ 			name:                     "1X container unsupported resources and pod-level supported resources",
+ 			podLevelResourcesEnabled: true,
+diff --git a/pkg/volume/emptydir/empty_dir.go b/pkg/volume/emptydir/empty_dir.go
+index 98569cc0216e1..99300f9240a1b 100644
+--- a/pkg/volume/emptydir/empty_dir.go
++++ b/pkg/volume/emptydir/empty_dir.go
+@@ -34,7 +34,6 @@ import (
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/types"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+-	resourcehelper "k8s.io/component-helpers/resource"
+ 	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
+ 	v1helper "k8s.io/kubernetes/pkg/apis/core/v1/helper"
+ 	"k8s.io/kubernetes/pkg/kubelet/apis/config"
+@@ -439,7 +438,7 @@ func getPageSizeMountOption(medium v1.StorageMedium, pod *v1.Pod) (string, error
+ 	}
+ 
+ 	podLevelAndContainerLevelRequests := []v1.ResourceList{}
+-	if utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources) && resourcehelper.IsPodLevelResourcesSet(pod) {
++	if utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources) && pod.Spec.Resources != nil {
+ 		podLevelAndContainerLevelRequests = append(podLevelAndContainerLevelRequests, pod.Spec.Resources.Requests)
+ 	}
+ 

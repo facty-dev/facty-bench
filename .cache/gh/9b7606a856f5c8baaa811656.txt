@@ -1,0 +1,430 @@
+diff --git a/pkg/kubelet/kubelet_pods.go b/pkg/kubelet/kubelet_pods.go
+index 5b155465fc008..ce35ddcdb50ff 100644
+--- a/pkg/kubelet/kubelet_pods.go
++++ b/pkg/kubelet/kubelet_pods.go
+@@ -63,6 +63,7 @@ import (
+ 	"k8s.io/kubernetes/pkg/kubelet/images"
+ 	"k8s.io/kubernetes/pkg/kubelet/kuberuntime"
+ 	"k8s.io/kubernetes/pkg/kubelet/metrics"
++	kubepod "k8s.io/kubernetes/pkg/kubelet/pod"
+ 	"k8s.io/kubernetes/pkg/kubelet/status"
+ 	kubetypes "k8s.io/kubernetes/pkg/kubelet/types"
+ 	envutil "k8s.io/kubernetes/pkg/kubelet/util/env"
+@@ -2024,7 +2025,16 @@ func (kl *Kubelet) generateAPIPodStatus(ctx context.Context, pod *v1.Pod, podSta
+ 		}
+ 	}
+ 
+-	kl.probeManager.UpdatePodStatus(ctx, pod, s)
++	oldProbeStatus := &pod.Status
++	if !utilfeature.DefaultFeatureGate.Enabled(features.ChangeContainerStatusOnKubeletRestart) && kubetypes.IsStaticPod(pod) {
++		if mirrorPod, ok := kl.podManager.GetMirrorPodByPod(pod); ok && kubepod.IsMirrorPodOf(mirrorPod, pod) {
++			// Static pod manifests lack the API conditions and container IDs needed
++			// to preserve readiness after a kubelet restart. Only expose the mirror
++			// status to probes to avoid inheriting unrelated fields such as the phase.
++			oldProbeStatus = &mirrorPod.Status
++		}
++	}
++	kl.probeManager.UpdatePodStatus(ctx, pod, oldProbeStatus, s)
+ 
+ 	// update the allocated resources status
+ 	if utilfeature.DefaultFeatureGate.Enabled(features.ResourceHealthStatus) {
+diff --git a/pkg/kubelet/kubelet_test.go b/pkg/kubelet/kubelet_test.go
+index dbb10e050752c..dc9aba5f2de62 100644
+--- a/pkg/kubelet/kubelet_test.go
++++ b/pkg/kubelet/kubelet_test.go
+@@ -100,6 +100,7 @@ import (
+ 	kubepod "k8s.io/kubernetes/pkg/kubelet/pod"
+ 	podtest "k8s.io/kubernetes/pkg/kubelet/pod/testing"
+ 	"k8s.io/kubernetes/pkg/kubelet/podcertificate"
++	"k8s.io/kubernetes/pkg/kubelet/prober"
+ 	proberesults "k8s.io/kubernetes/pkg/kubelet/prober/results"
+ 	probetest "k8s.io/kubernetes/pkg/kubelet/prober/testing"
+ 	"k8s.io/kubernetes/pkg/kubelet/secret"
+@@ -127,6 +128,7 @@ import (
+ 	"k8s.io/kubernetes/pkg/volume/util/subpath"
+ 	"k8s.io/utils/clock"
+ 	testingclock "k8s.io/utils/clock/testing"
++	"k8s.io/utils/ptr"
+ )
+ 
+ func init() {
+@@ -2127,6 +2129,180 @@ func TestGetPodsToSync(t *testing.T) {
+ 	assert.Equal(t, expected, podsToSync)
+ }
+ 
++func TestGenerateAPIPodStatusForStaticPodAfterKubeletRestart(t *testing.T) {
++	for _, featureEnabled := range []bool{false, true} {
++		t.Run(fmt.Sprintf("ChangeContainerStatusOnKubeletRestart=%t", featureEnabled), func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.ChangeContainerStatusOnKubeletRestart, featureEnabled)
++			for _, sidecar := range []bool{false, true} {
++				for _, tc := range []struct {
++					name           string
++					ready          bool
++					replaced       bool
++					outdatedMirror bool
++					noMirror       bool
++					mirrorPhase    v1.PodPhase
++					probeResult    *proberesults.Result
++					expectedReady  bool
++				}{
++					{name: "ready container", ready: true, expectedReady: true},
++					{name: "unready container"},
++					{name: "replaced container", ready: true, replaced: true},
++					{name: "outdated mirror pod", ready: true, outdatedMirror: true},
++					{name: "no mirror pod", noMirror: true},
++					{name: "mirror terminal phase does not affect static pod", ready: true, mirrorPhase: v1.PodFailed, expectedReady: true},
++					{name: "successful probe overrides unready mirror", probeResult: ptr.To(proberesults.Success)},
++					{name: "failed probe overrides ready mirror", ready: true, expectedReady: true, probeResult: ptr.To(proberesults.Failure)},
++				} {
++					t.Run(fmt.Sprintf("sidecar=%t/%s", sidecar, tc.name), func(t *testing.T) {
++						tCtx := ktesting.Init(t)
++						testKubelet := newTestKubelet(t, false)
++						defer testKubelet.Cleanup()
++						kl := testKubelet.kubelet
++						kl.probeManager = prober.NewManager(kl.statusManager, kl.livenessManager, kl.readinessManager, kl.startupManager, nil, kl.recorder)
++
++						pod := podWithUIDNameNs("static-uid", "static-pod", "test")
++						pod.Annotations[kubetypes.ConfigSourceAnnotationKey] = kubetypes.FileSource
++						pod.Annotations[kubetypes.ConfigHashAnnotationKey] = "static-hash"
++						pod.Spec.RestartPolicy = v1.RestartPolicyAlways
++						container := v1.Container{
++							Name: "container", Image: "image",
++							// This test controls readiness results; workers must not execute a probe.
++							ReadinessProbe: &v1.Probe{
++								ProbeHandler:        v1.ProbeHandler{Exec: &v1.ExecAction{Command: []string{"/bin/true"}}},
++								InitialDelaySeconds: 3600,
++								PeriodSeconds:       1,
++							},
++						}
++						if sidecar {
++							container.RestartPolicy = ptr.To(v1.ContainerRestartPolicyAlways)
++							pod.Spec.InitContainers = []v1.Container{container}
++							pod.Spec.Containers = []v1.Container{{Name: "main", Image: "image"}}
++						} else {
++							pod.Spec.Containers = []v1.Container{container}
++						}
++						pod.Status.Phase = v1.PodPending
++						mirrorPod := pod.DeepCopy()
++						mirrorPod.UID = "mirror-uid"
++						mirrorPod.Annotations[kubetypes.ConfigSourceAnnotationKey] = kubetypes.ApiserverSource
++						mirrorPod.Annotations[kubetypes.ConfigMirrorAnnotationKey] = pod.Annotations[kubetypes.ConfigHashAnnotationKey]
++						if tc.outdatedMirror {
++							mirrorPod.Annotations[kubetypes.ConfigMirrorAnnotationKey] = "old-hash"
++						}
++						containerID := kubecontainer.BuildContainerID("test", "container-id")
++						startedAt := time.Now().Add(-time.Minute)
++						oldStatus := v1.ContainerStatus{
++							Name: container.Name, ContainerID: containerID.String(),
++							Started: new(true), Ready: tc.ready,
++							State: v1.ContainerState{Running: &v1.ContainerStateRunning{StartedAt: metav1.NewTime(startedAt)}},
++						}
++						if tc.replaced {
++							oldStatus.ContainerID = "test://old-container-id"
++						}
++						mirrorPod.Status = v1.PodStatus{
++							Phase:   v1.PodRunning,
++							Reason:  "MirrorOnlyReason",
++							Message: "mirror pod status must only be used for probes",
++							Conditions: []v1.PodCondition{
++								{Type: v1.PodReady, Status: v1.ConditionFalse},
++								{Type: "example.com/ExternalCondition", Status: v1.ConditionTrue},
++							},
++						}
++						if tc.mirrorPhase != "" {
++							mirrorPod.Status.Phase = tc.mirrorPhase
++						}
++						if tc.ready {
++							mirrorPod.Status.Conditions[0].Status = v1.ConditionTrue
++						}
++						if sidecar {
++							mirrorPod.Status.InitContainerStatuses = []v1.ContainerStatus{oldStatus}
++						} else {
++							mirrorPod.Status.ContainerStatuses = []v1.ContainerStatus{oldStatus}
++						}
++						kl.podManager.AddPod(pod)
++						if !tc.noMirror {
++							kl.podManager.AddPod(mirrorPod)
++						}
++						originalPod, originalMirror := pod.DeepCopy(), mirrorPod.DeepCopy()
++						runtimeStatus := &kubecontainer.PodStatus{
++							ID: pod.UID, Name: pod.Name, Namespace: pod.Namespace,
++							ContainerStatuses: []*kubecontainer.Status{{
++								ID: containerID, Name: container.Name,
++								State: kubecontainer.ContainerStateRunning, StartedAt: startedAt,
++							}},
++						}
++						if sidecar {
++							runtimeStatus.ContainerStatuses = append(runtimeStatus.ContainerStatuses, &kubecontainer.Status{
++								ID: kubecontainer.BuildContainerID("test", "main-id"), Name: "main",
++								State: kubecontainer.ContainerStateRunning, StartedAt: startedAt,
++							})
++						}
++
++						for sync := range 2 {
++							if sync == 1 {
++								// SyncPod caches the initial status before registering workers.
++								kl.probeManager.SyncPod(tCtx, pod)
++								t.Cleanup(func() {
++									// Wait for worker cleanup before the subtest's logger and feature gates expire.
++									kl.readinessManager.Set(containerID, proberesults.Unknown, pod)
++									kl.probeManager.RemovePod(pod)
++									require.NoError(t, wait.PollUntilContextTimeout(context.WithoutCancel(tCtx), 10*time.Millisecond, wait.ForeverTestTimeout, true, func(context.Context) (bool, error) {
++										_, found := kl.readinessManager.Get(containerID)
++										return !found, nil
++									}), "readiness worker did not remove its result after stopping")
++								})
++								if featureEnabled {
++									// Let the worker seed Failure before installing the controlled result.
++									require.NoError(t, wait.PollUntilContextTimeout(tCtx, 10*time.Millisecond, wait.ForeverTestTimeout, true, func(context.Context) (bool, error) {
++										_, found := kl.readinessManager.Get(containerID)
++										return found, nil
++									}), "readiness worker did not initialize its result")
++								}
++								if tc.probeResult != nil {
++									kl.readinessManager.Set(containerID, *tc.probeResult, pod)
++								}
++							}
++							expectedReady := tc.expectedReady
++							if featureEnabled {
++								// Without preservation, readiness defaults to true only before a worker exists.
++								expectedReady = sync == 0
++							}
++							if sync == 1 && tc.probeResult != nil {
++								expectedReady = *tc.probeResult == proberesults.Success
++							}
++							// Mirror probe history must not change the phase computed from
++							// the runtime and the status manager's cache.
++							if !tc.noMirror {
++								kl.podManager.RemovePod(mirrorPod)
++							}
++							withoutMirror := kl.generateAPIPodStatus(tCtx, pod, runtimeStatus, SyncPod)
++							if !tc.noMirror {
++								kl.podManager.AddPod(mirrorPod)
++							}
++							apiStatus := kl.generateAPIPodStatus(tCtx, pod, runtimeStatus, SyncPod)
++							assert.Equal(t, withoutMirror.Phase, apiStatus.Phase)
++							assert.Empty(t, apiStatus.Reason)
++							assert.Empty(t, apiStatus.Message)
++							for _, condition := range apiStatus.Conditions {
++								assert.NotEqual(t, v1.PodConditionType("example.com/ExternalCondition"), condition.Type)
++							}
++							statuses := apiStatus.ContainerStatuses
++							if sidecar {
++								statuses = apiStatus.InitContainerStatuses
++							}
++							require.Len(t, statuses, 1)
++							assert.Equal(t, expectedReady, statuses[0].Ready)
++							assert.Equal(t, containerID.String(), statuses[0].ContainerID)
++							kl.statusManager.SetPodStatus(tCtx.Logger(), pod, apiStatus)
++						}
++						assert.Equal(t, originalPod, pod, "the static pod from the config source must not be mutated")
++						assert.Equal(t, originalMirror, mirrorPod, "the mirror pod from the API source must not be mutated")
++					})
++				}
++			}
++		})
++	}
++}
++
+ func TestGenerateAPIPodStatusWithSortedContainers(t *testing.T) {
+ 	tCtx := ktesting.Init(t)
+ 	testKubelet := newTestKubelet(t, false /* controllerAttachDetachEnabled */)
+diff --git a/pkg/kubelet/prober/prober_manager.go b/pkg/kubelet/prober/prober_manager.go
+index 9351605c67bc2..781255550efb2 100644
+--- a/pkg/kubelet/prober/prober_manager.go
++++ b/pkg/kubelet/prober/prober_manager.go
+@@ -105,7 +105,9 @@ type Manager interface {
+ 
+ 	// UpdatePodStatus modifies the given PodStatus with the appropriate Ready state for each
+ 	// container based on container running status, cached probe results and worker states.
+-	UpdatePodStatus(context.Context, *v1.Pod, *v1.PodStatus)
++	// oldPodStatus is read-only and supplies the previous API status for preserving
++	// readiness after a kubelet restart.
++	UpdatePodStatus(ctx context.Context, pod *v1.Pod, oldPodStatus, podStatus *v1.PodStatus)
+ }
+ 
+ type manager struct {
+@@ -311,7 +313,7 @@ func (m *manager) isContainerStarted(logger klog.Logger, pod *v1.Pod, containerS
+ // setReadyStateOnKubeletRestart sets the ready state of a container to false if it was started
+ // before kubelet restarted and has a readiness probe, but the pod is not ready yet.
+ // This is to avoid flapping ready status of containers that were ready before kubelet restarted.
+-func (m *manager) setReadyStateOnKubeletRestart(logger klog.Logger, ready *bool, pod *v1.Pod, apiContainerStatuses []v1.ContainerStatus, containerStatus *v1.ContainerStatus, containerSpec *v1.Container) {
++func (m *manager) setReadyStateOnKubeletRestart(logger klog.Logger, ready *bool, oldPodStatus *v1.PodStatus, apiContainerStatuses []v1.ContainerStatus, containerStatus *v1.ContainerStatus, containerSpec *v1.Container) {
+ 	if !canInheritProbeState(apiContainerStatuses, containerStatus.Name, containerStatus.ContainerID) {
+ 		// The caller defaults to ready while no readiness worker is registered, which is
+ 		// the case on the first sync after a kubelet restart, so clear it explicitly.
+@@ -338,7 +340,7 @@ func (m *manager) setReadyStateOnKubeletRestart(logger klog.Logger, ready *bool,
+ 		}
+ 		if containerSpec.ReadinessProbe != nil {
+ 			podIsReady := false
+-			for _, c := range pod.Status.Conditions {
++			for _, c := range oldPodStatus.Conditions {
+ 				if c.Type == v1.PodReady && c.Status == v1.ConditionTrue {
+ 					podIsReady = true
+ 					break
+@@ -351,7 +353,7 @@ func (m *manager) setReadyStateOnKubeletRestart(logger klog.Logger, ready *bool,
+ 	}
+ }
+ 
+-func (m *manager) UpdatePodStatus(ctx context.Context, pod *v1.Pod, podStatus *v1.PodStatus) {
++func (m *manager) UpdatePodStatus(ctx context.Context, pod *v1.Pod, oldPodStatus, podStatus *v1.PodStatus) {
+ 	logger := klog.FromContext(ctx)
+ 	for i, c := range podStatus.ContainerStatuses {
+ 		started := m.isContainerStarted(logger, pod, &podStatus.ContainerStatuses[i])
+@@ -395,7 +397,7 @@ func (m *manager) UpdatePodStatus(ctx context.Context, pod *v1.Pod, podStatus *v
+ 					}
+ 				}
+ 				if containerSpec != nil {
+-					m.setReadyStateOnKubeletRestart(logger, &ready, pod, pod.Status.ContainerStatuses, &podStatus.ContainerStatuses[i], containerSpec)
++					m.setReadyStateOnKubeletRestart(logger, &ready, oldPodStatus, oldPodStatus.ContainerStatuses, &podStatus.ContainerStatuses[i], containerSpec)
+ 				}
+ 			}
+ 		}
+@@ -440,7 +442,7 @@ func (m *manager) UpdatePodStatus(ctx context.Context, pod *v1.Pod, podStatus *v
+ 				}
+ 			}
+ 			if !utilfeature.DefaultFeatureGate.Enabled(features.ChangeContainerStatusOnKubeletRestart) {
+-				m.setReadyStateOnKubeletRestart(logger, &ready, pod, pod.Status.InitContainerStatuses, &podStatus.InitContainerStatuses[i], &initContainer)
++				m.setReadyStateOnKubeletRestart(logger, &ready, oldPodStatus, oldPodStatus.InitContainerStatuses, &podStatus.InitContainerStatuses[i], &initContainer)
+ 			}
+ 		}
+ 		podStatus.InitContainerStatuses[i].Ready = ready
+diff --git a/pkg/kubelet/prober/prober_manager_test.go b/pkg/kubelet/prober/prober_manager_test.go
+index bb125f6c9ed28..dcc29336de873 100644
+--- a/pkg/kubelet/prober/prober_manager_test.go
++++ b/pkg/kubelet/prober/prober_manager_test.go
+@@ -19,6 +19,7 @@ package prober
+ import (
+ 	"context"
+ 	"fmt"
++	"reflect"
+ 	"slices"
+ 	"strconv"
+ 	"testing"
+@@ -361,7 +362,7 @@ func TestUpdatePodStatusRemovedContainerNotReady(t *testing.T) {
+ 		{Name: "main", ContainerID: "test://main", State: running},
+ 		{Name: "removed", ContainerID: "test://removed", State: running},
+ 	}}
+-	m.UpdatePodStatus(tCtx, pod, status)
++	m.UpdatePodStatus(tCtx, pod, &pod.Status, status)
+ 	assert.True(t, status.ContainerStatuses[0].Ready, "main")
+ 	assert.False(t, status.ContainerStatuses[1].Ready, "removed")
+ }
+@@ -720,7 +721,7 @@ func TestUpdatePodStatus(t *testing.T) {
+ 				{Name: terminated.Name},
+ 			},
+ 		},
+-	}, &podStatus)
++	}, &v1.PodStatus{}, &podStatus)
+ 
+ 	expectedReadiness := map[probeKey]bool{
+ 		{testPodUID, unprobed.Name, readiness}:              true,
+@@ -851,7 +852,7 @@ func TestUpdatePodStatusWithInitContainers(t *testing.T) {
+ 						},
+ 					},
+ 				},
+-			}, &podStatus)
++			}, &v1.PodStatus{}, &podStatus)
+ 
+ 			for _, c := range podStatus.InitContainerStatuses {
+ 				{
+@@ -987,7 +988,18 @@ func TestUpdatePodStatusOnKubeletRestart(t *testing.T) {
+ 				},
+ 			}
+ 
+-			m.UpdatePodStatus(ctx, pod, &podStatus)
++			// Static pods receive their previous API status separately from the manifest.
++			oldPodStatus := pod.Status
++			pod.Status = v1.PodStatus{}
++			originalOldStatus := oldPodStatus.DeepCopy()
++			originalPod := pod.DeepCopy()
++			m.UpdatePodStatus(ctx, pod, &oldPodStatus, &podStatus)
++			if !reflect.DeepEqual(originalOldStatus, &oldPodStatus) {
++				t.Error("UpdatePodStatus modified the previous API status")
++			}
++			if !reflect.DeepEqual(originalPod, pod) {
++				t.Error("UpdatePodStatus modified the pod")
++			}
+ 
+ 			if got := podStatus.ContainerStatuses[0].Ready; got != tc.expectedReady {
+ 				t.Errorf("Unexpected readiness for container %v: expected %v but got %v", containerName, tc.expectedReady, got)
+@@ -1059,7 +1071,7 @@ func TestUpdatePodStatusOnKubeletRestartWithMultipleContainers(t *testing.T) {
+ 		},
+ 	}
+ 
+-	m.UpdatePodStatus(ctx, pod, &podStatus)
++	m.UpdatePodStatus(ctx, pod, &pod.Status, &podStatus)
+ 
+ 	if !podStatus.ContainerStatuses[0].Ready {
+ 		t.Errorf("Expected container %v to keep its readiness across the kubelet restart", survivedContainer)
+@@ -1074,7 +1086,7 @@ func TestUpdatePodStatusOnKubeletRestartWithMultipleContainers(t *testing.T) {
+ 	// because its own readiness probe still has not produced a result.
+ 	pod.Status.Conditions[0].Status = v1.ConditionFalse
+ 
+-	m.UpdatePodStatus(ctx, pod, &podStatus)
++	m.UpdatePodStatus(ctx, pod, &pod.Status, &podStatus)
+ 
+ 	for _, c := range podStatus.ContainerStatuses {
+ 		if c.Ready {
+diff --git a/pkg/kubelet/prober/testing/fake_manager.go b/pkg/kubelet/prober/testing/fake_manager.go
+index e64da733183b1..bab152b4eeb72 100644
+--- a/pkg/kubelet/prober/testing/fake_manager.go
++++ b/pkg/kubelet/prober/testing/fake_manager.go
+@@ -45,7 +45,7 @@ func (FakeManager) CleanupPods(_ map[types.UID]sets.Empty) {}
+ func (FakeManager) Start() {}
+ 
+ // UpdatePodStatus simulates updating the Pod Status.
+-func (FakeManager) UpdatePodStatus(_ context.Context, _ *v1.Pod, podStatus *v1.PodStatus) {
++func (FakeManager) UpdatePodStatus(_ context.Context, _ *v1.Pod, _ *v1.PodStatus, podStatus *v1.PodStatus) {
+ 	for i := range podStatus.ContainerStatuses {
+ 		podStatus.ContainerStatuses[i].Ready = true
+ 	}
+diff --git a/test/e2e_node/mirror_pod_test.go b/test/e2e_node/mirror_pod_test.go
+index b3f014431e5ad..201a22695507e 100644
+--- a/test/e2e_node/mirror_pod_test.go
++++ b/test/e2e_node/mirror_pod_test.go
+@@ -772,7 +772,7 @@ func checkMirrorPodRecreated(ctx context.Context, cl clientset.Interface, name,
+ 	return nil
+ }
+ 
+-var _ = SIGDescribe("MirrorPod", framework.WithSerial(), func() {
++var _ = SIGDescribe("MirrorPod", framework.WithFeatureGate(features.ChangeContainerStatusOnKubeletRestart), framework.WithSerial(), func() {
+ 	f := framework.NewDefaultFramework("mirror-pod-serial")
+ 	f.NamespacePodSecurityLevel = admissionapi.LevelPrivileged
+ 	ginkgo.Context("when kubelet restarts", func() {
+@@ -802,11 +802,14 @@ var _ = SIGDescribe("MirrorPod", framework.WithSerial(), func() {
+ 						ReadinessProbe: &v1.Probe{
+ 							ProbeHandler: v1.ProbeHandler{
+ 								Exec: &v1.ExecAction{
+-									Command: []string{"/bin/true"},
++									// Give kubelet time to publish its restored status before
++									// a successful probe can mask an incorrect readiness reset.
++									Command: []string{"/bin/sh", "-c", "sleep 30; /bin/true"},
+ 								},
+ 							},
+ 							InitialDelaySeconds: 1,
+ 							PeriodSeconds:       1,
++							TimeoutSeconds:      60,
+ 						},
+ 					},
+ 				},
+@@ -832,7 +835,7 @@ var _ = SIGDescribe("MirrorPod", framework.WithSerial(), func() {
+ 			}, 2*time.Minute, time.Second*4).Should(gomega.Succeed())
+ 		})
+ 
+-		f.It("should not change container status", f.WithNodeConformance(), func(ctx context.Context) {
++		f.It("should not change container status with a readiness probe", f.WithNodeConformance(), func(ctx context.Context) {
+ 			ginkgo.By("Waiting for the pod to be running and ready")
+ 			err := e2epod.WaitForPodCondition(ctx, f.ClientSet, ns, mirrorPodName, "PodReady", f.Timeouts.PodStart,
+ 				func(p *v1.Pod) (bool, error) {
+@@ -922,8 +925,8 @@ var _ = SIGDescribe("MirrorPod", framework.WithSerial(), func() {
+ 			restartKubelet := mustStopKubelet(ctx, f)
+ 			restartKubelet(ctx)
+ 
+-			// Let the goroutine run for a few more seconds to catch any delayed changes
+-			time.Sleep(5 * time.Second)
++			// Allow status updates to reach the API before the delayed readiness probe succeeds.
++			time.Sleep(20 * time.Second)
+ 			close(stopCh)
+ 
+ 			for err := range errCh {

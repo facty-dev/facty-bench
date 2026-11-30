@@ -1,0 +1,4085 @@
+diff --git a/pkg/kubelet/cm/cpumanager/policy_static.go b/pkg/kubelet/cm/cpumanager/policy_static.go
+index 7df621a8555cd..24939f47c7652 100644
+--- a/pkg/kubelet/cm/cpumanager/policy_static.go
++++ b/pkg/kubelet/cm/cpumanager/policy_static.go
+@@ -1389,6 +1389,10 @@ func (p *staticPolicy) generateCPUTopologyHints(usableCPUs cpuset.CPUSet, reusab
+ 	// Initialize minAffinitySize to include all NUMA Nodes.
+ 	minAffinitySize := len(p.numaNodes)
+ 
++	// Resolve once rather than per mask: the answer is a property of the
++	// topology manager policy, which does not change while we iterate.
++	scoreHints := topologymanager.HintScoresNeeded(p.affinity)
++
+ 	// Iterate through all combinations of numa nodes bitmask and build hints from them.
+ 	hints := []topologymanager.TopologyHint{}
+ 	bitmask.IterateBitMasks(p.numaNodes, func(mask bitmask.BitMask) {
+@@ -1437,9 +1441,12 @@ func (p *staticPolicy) generateCPUTopologyHints(usableCPUs cpuset.CPUSet, reusab
+ 		// everything assigned across those nodes over everything allocatable
+ 		// across them. That is not the mean of the per-node scores once the
+ 		// nodes differ in size.
+-		allocatable := cpusInMaskSet.Difference(p.reservedCPUs).Size()
+-		free := freeCPUs.Intersection(cpusInMaskSet).Size()
+-		score := topologymanager.UtilizationScore(int64(allocatable), int64(allocatable-free))
++		var score int64
++		if scoreHints {
++			allocatable := cpusInMaskSet.Difference(p.reservedCPUs).Size()
++			free := freeCPUs.Intersection(cpusInMaskSet).Size()
++			score = topologymanager.UtilizationScore(int64(allocatable), int64(allocatable-free))
++		}
+ 
+ 		// Otherwise, create a new hint from the numa node bitmask and add it to the
+ 		// list of hints.  We set all hint preferences to 'false' on the first
+diff --git a/pkg/kubelet/cm/cpumanager/policy_static_test.go b/pkg/kubelet/cm/cpumanager/policy_static_test.go
+index 4e6838046c139..8bda6d95c806f 100644
+--- a/pkg/kubelet/cm/cpumanager/policy_static_test.go
++++ b/pkg/kubelet/cm/cpumanager/policy_static_test.go
+@@ -3341,6 +3341,16 @@ type expectedHintScore struct {
+ 	score int64
+ }
+ 
++// scoringTopologyStore returns a topology manager store whose policy reads
++// hint scores. Hint providers skip computing a score when the configured
++// policy selects no NUMA allocation strategy, which is the default, so a test
++// that asserts scores has to ask for one.
++func scoringTopologyStore(logger klog.Logger) topologymanager.Store {
++	return topologymanager.NewFakeManagerWithPolicy(logger, topologymanager.NewBestEffortPolicy(nil, topologymanager.PolicyOptions{
++		NUMAAllocationStrategy: topologymanager.NUMAAllocationStrategyMostAllocated,
++	}))
++}
++
+ func TestGenerateCPUTopologyHintsScore(t *testing.T) {
+ 	// topoDualSocketNoHT: 8 CPUs, 2 NUMA nodes, 4 CPUs each
+ 	// NUMA 0: CPUs {0,1,2,3}, NUMA 1: CPUs {4,5,6,7}
+@@ -3465,10 +3475,12 @@ func TestGenerateCPUTopologyHintsScore(t *testing.T) {
+ 
+ 	for _, tc := range testCases {
+ 		t.Run(tc.description, func(t *testing.T) {
++			logger, _ := ktesting.NewTestContext(t)
+ 			p := staticPolicy{
+ 				topology:     tc.topo,
+ 				reservedCPUs: tc.reservedCPUs,
+ 				numaNodes:    tc.topo.CPUDetails.NUMANodes().List(),
++				affinity:     scoringTopologyStore(logger),
+ 			}
+ 			hints := p.generateCPUTopologyHints(tc.usableCPUs, tc.reusableCPUs, tc.freeCPUs, tc.request)
+ 
+@@ -3545,7 +3557,7 @@ func TestRegeneratedCPUTopologyHintsScore(t *testing.T) {
+ 			tCtx := ktesting.Init(t)
+ 			logger := tCtx.Logger()
+ 
+-			policy, err := NewStaticPolicy(logger, topoDualSocketNoHT, 0, cpuset.New(), topologymanager.NewFakeManager(logger), nil)
++			policy, err := NewStaticPolicy(logger, topoDualSocketNoHT, 0, cpuset.New(), scoringTopologyStore(logger), nil)
+ 			if err != nil {
+ 				t.Fatalf("NewStaticPolicy() failed: %v", err)
+ 			}
+diff --git a/pkg/kubelet/cm/cpumanager/topology_hints_test.go b/pkg/kubelet/cm/cpumanager/topology_hints_test.go
+index cef4d41367944..55bc0cce8523d 100644
+--- a/pkg/kubelet/cm/cpumanager/topology_hints_test.go
++++ b/pkg/kubelet/cm/cpumanager/topology_hints_test.go
+@@ -254,6 +254,7 @@ func TestGetTopologyHints(t *testing.T) {
+ 			policy: &staticPolicy{
+ 				topology:  topology,
+ 				numaNodes: topology.CPUDetails.NUMANodes().List(),
++				affinity:  scoringTopologyStore(logger),
+ 			},
+ 			state: &mockState{
+ 				assignments:   tc.assignments,
+@@ -307,6 +308,7 @@ func TestGetPodTopologyHints(t *testing.T) {
+ 			policy: &staticPolicy{
+ 				topology:  topology,
+ 				numaNodes: topology.CPUDetails.NUMANodes().List(),
++				affinity:  scoringTopologyStore(logger),
+ 			},
+ 			state: &mockState{
+ 				assignments:   tc.assignments,
+@@ -509,6 +511,7 @@ func TestGetPodTopologyHintsWithPolicyOptions(t *testing.T) {
+ 					topology:  testCase.topology,
+ 					options:   policyOpt,
+ 					numaNodes: testCase.topology.CPUDetails.NUMANodes().List(),
++					affinity:  scoringTopologyStore(tCtx.Logger()),
+ 				},
+ 				state: &mockState{
+ 					assignments:   testCase.assignments,
+@@ -640,6 +643,7 @@ func TestTopologyHintsPodLevelResources(t *testing.T) {
+ 				policy: &staticPolicy{
+ 					topology:  topology,
+ 					numaNodes: topology.CPUDetails.NUMANodes().List(),
++					affinity:  scoringTopologyStore(logger),
+ 				},
+ 				state: &mockState{
+ 					assignments:   tc.assignments,
+diff --git a/pkg/kubelet/cm/devicemanager/topology_hints.go b/pkg/kubelet/cm/devicemanager/topology_hints.go
+index 4026f4d072748..5311a4caeb892 100644
+--- a/pkg/kubelet/cm/devicemanager/topology_hints.go
++++ b/pkg/kubelet/cm/devicemanager/topology_hints.go
+@@ -165,6 +165,12 @@ func (m *ManagerImpl) generateDeviceTopologyHints(logger klog.Logger, resource s
+ 	// consideration; it will be narrowed as satisfying masks are found.
+ 	minAffinitySize := len(numaNodes)
+ 
++	// Resolve once rather than per mask: the answer is a property of the
++	// topology manager policy, which does not change while we iterate.
++	// calculateDeviceScore walks every device of the resource, so skipping it
++	// when nothing reads the score matters most here.
++	scoreHints := topologymanager.HintScoresNeeded(m.topologyAffinityStore)
++
+ 	// Iterate through all combinations of NUMA Nodes and build hints from them.
+ 	hints := []topologymanager.TopologyHint{}
+ 	bitmask.IterateBitMasks(numaNodes, func(mask bitmask.BitMask) {
+@@ -210,7 +216,10 @@ func (m *ManagerImpl) generateDeviceTopologyHints(logger klog.Logger, resource s
+ 		// in this NUMA mask are already allocated.  This provides a packing signal
+ 		// for utilization-aware policies.  We use a simple count-based approach:
+ 		// all devices are treated equally regardless of capability differences.
+-		score := m.calculateDeviceScore(resource, mask)
++		var score int64
++		if scoreHints {
++			score = m.calculateDeviceScore(resource, mask)
++		}
+ 
+ 		// Otherwise, create a new hint from the NUMA mask and add it to the
+ 		// list of hints.  We set all hint preferences to 'false' on the first
+diff --git a/pkg/kubelet/cm/devicemanager/topology_hints_score_test.go b/pkg/kubelet/cm/devicemanager/topology_hints_score_test.go
+index 5d5c43ae2107a..6137458eb9bc4 100644
+--- a/pkg/kubelet/cm/devicemanager/topology_hints_score_test.go
++++ b/pkg/kubelet/cm/devicemanager/topology_hints_score_test.go
+@@ -22,6 +22,7 @@ import (
+ 	"k8s.io/apimachinery/pkg/util/sets"
+ 	"k8s.io/ktesting"
+ 	pluginapi "k8s.io/kubelet/pkg/apis/deviceplugin/v1beta1"
++	"k8s.io/kubernetes/pkg/kubelet/cm/topologymanager"
+ 	"k8s.io/kubernetes/pkg/kubelet/cm/topologymanager/bitmask"
+ )
+ 
+@@ -276,7 +277,8 @@ func TestGenerateDeviceTopologyHintsWithScore(t *testing.T) {
+ 			allocatedDevices: map[string]sets.Set[string]{
+ 				resource: sets.New[string]("gpu0", "gpu1"), // 2 allocated
+ 			},
+-			numaNodes: []int{0, 1},
++			numaNodes:             []int{0, 1},
++			topologyAffinityStore: &mockAffinityStore{},
+ 		}
+ 		m.allDevices[resource] = DeviceInstances{
+ 			"gpu0": {ID: "gpu0", Topology: &pluginapi.TopologyInfo{Nodes: []*pluginapi.NUMANode{{ID: 0}}}},
+@@ -320,3 +322,53 @@ func TestGenerateDeviceTopologyHintsWithScore(t *testing.T) {
+ 		}
+ 	})
+ }
++
++// TestGenerateDeviceTopologyHintsSkipsScoreWhenUnused checks that hint
++// generation leaves Score at 0 when the topology manager policy selects no
++// NUMA allocation strategy. Scoring walks every device of the resource once
++// per candidate NUMA mask, so skipping it when nothing reads it is the point;
++// the merge treats 0 as "no signal" and excludes it from aggregation.
++func TestGenerateDeviceTopologyHintsSkipsScoreWhenUnused(t *testing.T) {
++	logger, _ := ktesting.NewTestContext(t)
++	resource := "nvidia.com/gpu"
++
++	newManager := func(store topologymanager.Store) *ManagerImpl {
++		m := ManagerImpl{
++			allDevices: NewResourceDeviceInstances(),
++			allocatedDevices: map[string]sets.Set[string]{
++				resource: sets.New[string]("gpu0"),
++			},
++			numaNodes:             []int{0, 1},
++			topologyAffinityStore: store,
++		}
++		m.allDevices[resource] = DeviceInstances{
++			"gpu0": {ID: "gpu0", Topology: &pluginapi.TopologyInfo{Nodes: []*pluginapi.NUMANode{{ID: 0}}}},
++			"gpu1": {ID: "gpu1", Topology: &pluginapi.TopologyInfo{Nodes: []*pluginapi.NUMANode{{ID: 0}}}},
++		}
++		markAllDevicesHealthy(&m)
++		return &m
++	}
++
++	scoring := newManager(&mockAffinityStore{})
++	scored := scoring.generateDeviceTopologyHints(logger, resource, sets.New[string]("gpu1"), nil, 1)
++	if len(scored) == 0 {
++		t.Fatalf("expected at least one hint")
++	}
++	if scored[0].Score == 0 {
++		t.Fatalf("expected a score when the policy reads them, got %v", scored)
++	}
++
++	disabled := newManager(&scoringDisabledAffinityStore{})
++	unscored := disabled.generateDeviceTopologyHints(logger, resource, sets.New[string]("gpu1"), nil, 1)
++	if len(unscored) != len(scored) {
++		t.Fatalf("expected the same hints either way, got %v and %v", scored, unscored)
++	}
++	for i, hint := range unscored {
++		if hint.Score != 0 {
++			t.Errorf("hint %d: expected Score 0 when the policy ignores scores, got %d", i, hint.Score)
++		}
++		if !hint.NUMANodeAffinity.IsEqual(scored[i].NUMANodeAffinity) || hint.Preferred != scored[i].Preferred {
++			t.Errorf("hint %d: affinity and preference must not depend on scoring, got %v want %v", i, hint, scored[i])
++		}
++	}
++}
+diff --git a/pkg/kubelet/cm/devicemanager/topology_hints_test.go b/pkg/kubelet/cm/devicemanager/topology_hints_test.go
+index 9c9532b386ce1..b53124029d6fb 100644
+--- a/pkg/kubelet/cm/devicemanager/topology_hints_test.go
++++ b/pkg/kubelet/cm/devicemanager/topology_hints_test.go
+@@ -43,8 +43,24 @@ func (m *mockAffinityStore) GetAffinity(_ klog.Logger, _ string, _ string) topol
+ 	return m.hint
+ }
+ 
++// GetPolicy returns a policy which reads hint scores, so the hint generation
++// under test computes them. Providers skip scoring when the configured policy
++// has no NUMA allocation strategy; scoringDisabledAffinityStore covers that.
+ func (m *mockAffinityStore) GetPolicy() topologymanager.Policy {
+-	return nil
++	return topologymanager.NewBestEffortPolicy(nil, topologymanager.PolicyOptions{
++		NUMAAllocationStrategy: topologymanager.NUMAAllocationStrategyMostAllocated,
++	})
++}
++
++// scoringDisabledAffinityStore is a store whose policy selects no NUMA
++// allocation strategy, which is the default and means hint scores are never
++// read.
++type scoringDisabledAffinityStore struct {
++	mockAffinityStore
++}
++
++func (m *scoringDisabledAffinityStore) GetPolicy() topologymanager.Policy {
++	return topologymanager.NewBestEffortPolicy(nil, topologymanager.PolicyOptions{})
+ }
+ 
+ func (m *mockAffinityStore) Name() string {
+@@ -77,6 +93,8 @@ func TestGetTopologyHints(t *testing.T) {
+ 			sourcesReady:     &sourcesReadyStub{},
+ 			activePods:       func() []*v1.Pod { return []*v1.Pod{tc.pod} },
+ 			numaNodes:        []int{0, 1},
++
++			topologyAffinityStore: &mockAffinityStore{},
+ 		}
+ 
+ 		for r := range tc.devices {
+@@ -944,6 +962,8 @@ func TestGetPodTopologyHints(t *testing.T) {
+ 			sourcesReady:     &sourcesReadyStub{},
+ 			activePods:       func() []*v1.Pod { return []*v1.Pod{tc.pod, {ObjectMeta: metav1.ObjectMeta{UID: "fakeOtherPod"}}} },
+ 			numaNodes:        []int{0, 1},
++
++			topologyAffinityStore: &mockAffinityStore{},
+ 		}
+ 
+ 		for r := range tc.devices {
+@@ -998,8 +1018,9 @@ func TestDeviceNUMANodes(t *testing.T) {
+ 
+ 	t.Run("collects NUMA nodes from all devices", func(t *testing.T) {
+ 		m := ManagerImpl{
+-			allDevices: NewResourceDeviceInstances(),
+-			numaNodes:  []int{0, 3, 5, 7},
++			allDevices:            NewResourceDeviceInstances(),
++			topologyAffinityStore: &mockAffinityStore{},
++			numaNodes:             []int{0, 3, 5, 7},
+ 		}
+ 		m.allDevices[resource] = DeviceInstances{
+ 			"a": deviceOnNode("a", 3),
+@@ -1015,8 +1036,9 @@ func TestDeviceNUMANodes(t *testing.T) {
+ 
+ 	t.Run("device without topology is ignored", func(t *testing.T) {
+ 		m := ManagerImpl{
+-			allDevices: NewResourceDeviceInstances(),
+-			numaNodes:  []int{0, 4},
++			allDevices:            NewResourceDeviceInstances(),
++			topologyAffinityStore: &mockAffinityStore{},
++			numaNodes:             []int{0, 4},
+ 		}
+ 		m.allDevices[resource] = DeviceInstances{
+ 			"a": deviceOnNode("a", 4),
+@@ -1032,7 +1054,8 @@ func TestDeviceNUMANodes(t *testing.T) {
+ 
+ 	t.Run("returns empty when no device has topology", func(t *testing.T) {
+ 		m := ManagerImpl{
+-			allDevices: NewResourceDeviceInstances(),
++			allDevices:            NewResourceDeviceInstances(),
++			topologyAffinityStore: &mockAffinityStore{},
+ 		}
+ 		m.allDevices[resource] = DeviceInstances{
+ 			"a": {ID: "a", Topology: nil},
+@@ -1047,8 +1070,9 @@ func TestDeviceNUMANodes(t *testing.T) {
+ 
+ 	t.Run("unknown NUMA IDs from device plugin are dropped", func(t *testing.T) {
+ 		m := ManagerImpl{
+-			allDevices: NewResourceDeviceInstances(),
+-			numaNodes:  []int{0, 1},
++			allDevices:            NewResourceDeviceInstances(),
++			topologyAffinityStore: &mockAffinityStore{},
++			numaNodes:             []int{0, 1},
+ 		}
+ 		m.allDevices[resource] = DeviceInstances{
+ 			"a": deviceOnNode("a", 0),
+@@ -1069,8 +1093,9 @@ func TestGenerateDeviceTopologyHintsFiltersNUMANodes(t *testing.T) {
+ 
+ 	t.Run("two node machine, device on one node", func(t *testing.T) {
+ 		m := ManagerImpl{
+-			allDevices: NewResourceDeviceInstances(),
+-			numaNodes:  []int{0, 1},
++			allDevices:            NewResourceDeviceInstances(),
++			topologyAffinityStore: &mockAffinityStore{},
++			numaNodes:             []int{0, 1},
+ 		}
+ 		m.allDevices[resource] = DeviceInstances{
+ 			"a": {
+@@ -1099,8 +1124,9 @@ func TestGenerateDeviceTopologyHintsFiltersNUMANodes(t *testing.T) {
+ 		}
+ 
+ 		m := ManagerImpl{
+-			allDevices: NewResourceDeviceInstances(),
+-			numaNodes:  allNUMA,
++			allDevices:            NewResourceDeviceInstances(),
++			topologyAffinityStore: &mockAffinityStore{},
++			numaNodes:             allNUMA,
+ 		}
+ 		m.allDevices[resource] = DeviceInstances{
+ 			"gpu0": {
+@@ -1134,8 +1160,9 @@ func TestGenerateDeviceTopologyHintsFiltersNUMANodes(t *testing.T) {
+ 
+ 	t.Run("devices span all NUMA nodes", func(t *testing.T) {
+ 		m := ManagerImpl{
+-			allDevices: NewResourceDeviceInstances(),
+-			numaNodes:  []int{0, 1},
++			allDevices:            NewResourceDeviceInstances(),
++			topologyAffinityStore: &mockAffinityStore{},
++			numaNodes:             []int{0, 1},
+ 		}
+ 		m.allDevices[resource] = DeviceInstances{
+ 			"a": {
+@@ -1165,8 +1192,9 @@ func TestGenerateDeviceTopologyHintsFiltersNUMANodes(t *testing.T) {
+ 
+ 	t.Run("reusable device on filtered node", func(t *testing.T) {
+ 		m := ManagerImpl{
+-			allDevices: NewResourceDeviceInstances(),
+-			numaNodes:  []int{0, 1, 2, 3},
++			allDevices:            NewResourceDeviceInstances(),
++			topologyAffinityStore: &mockAffinityStore{},
++			numaNodes:             []int{0, 1, 2, 3},
+ 		}
+ 		m.allDevices[resource] = DeviceInstances{
+ 			"a": {
+@@ -1188,8 +1216,9 @@ func TestGenerateDeviceTopologyHintsFiltersNUMANodes(t *testing.T) {
+ 
+ 	t.Run("reusable and available on different nodes", func(t *testing.T) {
+ 		m := ManagerImpl{
+-			allDevices: NewResourceDeviceInstances(),
+-			numaNodes:  []int{0, 1, 2, 3},
++			allDevices:            NewResourceDeviceInstances(),
++			topologyAffinityStore: &mockAffinityStore{},
++			numaNodes:             []int{0, 1, 2, 3},
+ 		}
+ 		m.allDevices[resource] = DeviceInstances{
+ 			"a": {
+@@ -1227,8 +1256,9 @@ func TestFilteredDeviceHintsMergeWithOtherProviders(t *testing.T) {
+ 		}
+ 
+ 		m := ManagerImpl{
+-			allDevices: NewResourceDeviceInstances(),
+-			numaNodes:  numaNodes,
++			allDevices:            NewResourceDeviceInstances(),
++			topologyAffinityStore: &mockAffinityStore{},
++			numaNodes:             numaNodes,
+ 		}
+ 		m.allDevices["gpu"] = DeviceInstances{
+ 			"gpu0": {
+@@ -1262,8 +1292,9 @@ func TestFilteredDeviceHintsMergeWithOtherProviders(t *testing.T) {
+ 		}
+ 
+ 		m := ManagerImpl{
+-			allDevices: NewResourceDeviceInstances(),
+-			numaNodes:  numaNodes,
++			allDevices:            NewResourceDeviceInstances(),
++			topologyAffinityStore: &mockAffinityStore{},
++			numaNodes:             numaNodes,
+ 		}
+ 		m.allDevices["gpu"] = DeviceInstances{
+ 			"gpu0": {
+@@ -1297,8 +1328,9 @@ func TestFilteredDeviceHintsMergeWithOtherProviders(t *testing.T) {
+ 		}
+ 
+ 		m := ManagerImpl{
+-			allDevices: NewResourceDeviceInstances(),
+-			numaNodes:  numaNodes,
++			allDevices:            NewResourceDeviceInstances(),
++			topologyAffinityStore: &mockAffinityStore{},
++			numaNodes:             numaNodes,
+ 		}
+ 		m.allDevices["gpu"] = DeviceInstances{
+ 			"gpu0": {
+diff --git a/pkg/kubelet/cm/memorymanager/memory_manager_test.go b/pkg/kubelet/cm/memorymanager/memory_manager_test.go
+index a801907763008..17935657f20e8 100644
+--- a/pkg/kubelet/cm/memorymanager/memory_manager_test.go
++++ b/pkg/kubelet/cm/memorymanager/memory_manager_test.go
+@@ -81,7 +81,10 @@ func returnPolicyByName(logger klog.Logger, testCase testMemoryManager) Policy {
+ 			err: fmt.Errorf("fake reg error"),
+ 		}
+ 	case PolicyTypeStatic:
+-		policy, _ := NewPolicyStatic(logger, &testCase.machineInfo, testCase.reserved, topologymanager.NewFakeManager(logger))
++		// Wrap the store so the policy reads hint scores: providers skip
++		// computing them when no NUMA allocation strategy is selected, and
++		// TestGetTopologyHints asserts on the scores.
++		policy, _ := NewPolicyStatic(logger, &testCase.machineInfo, testCase.reserved, scoringStore{topologymanager.NewFakeManager(logger)})
+ 		return policy
+ 	case policyTypeNone:
+ 		return NewPolicyNone(logger)
+diff --git a/pkg/kubelet/cm/memorymanager/policy_static.go b/pkg/kubelet/cm/memorymanager/policy_static.go
+index 75b1d78240de8..6f9d3448e4e49 100644
+--- a/pkg/kubelet/cm/memorymanager/policy_static.go
++++ b/pkg/kubelet/cm/memorymanager/policy_static.go
+@@ -703,7 +703,7 @@ func (p *staticPolicy) releaseMemory(s state.State, blocks []state.Block) {
+ // allocation, which happens after a kubelet restart. The affinity comes from the
+ // stored blocks, but the Score describes the node and so is read off the machine
+ // state exactly as calculateHints does.
+-func regenerateHints(logger klog.Logger, machineState state.NUMANodeMap, pod *v1.Pod, blocks []state.Block, reqRsrc map[v1.ResourceName]uint64) map[string][]topologymanager.TopologyHint {
++func regenerateHints(logger klog.Logger, machineState state.NUMANodeMap, pod *v1.Pod, blocks []state.Block, reqRsrc map[v1.ResourceName]uint64, scoreHints bool) map[string][]topologymanager.TopologyHint {
+ 	hints := map[string][]topologymanager.TopologyHint{}
+ 	for resourceName := range reqRsrc {
+ 		hints[string(resourceName)] = []topologymanager.TopologyHint{}
+@@ -742,16 +742,19 @@ func regenerateHints(logger klog.Logger, machineState state.NUMANodeMap, pod *v1
+ 		// The container's own blocks are reserved in the machine state already,
+ 		// so they count as assigned here. A hint spanning several NUMA nodes
+ 		// scores the span as a whole.
+-		var allocatable, free int64
+-		for _, nodeID := range b.NUMAAffinity {
+-			allocatable += int64(machineState[nodeID].MemoryMap[b.Type].Allocatable)
+-			free += int64(machineState[nodeID].MemoryMap[b.Type].Free)
++		var score int64
++		if scoreHints {
++			var allocatable, free int64
++			for _, nodeID := range b.NUMAAffinity {
++				allocatable += int64(machineState[nodeID].MemoryMap[b.Type].Allocatable)
++				free += int64(machineState[nodeID].MemoryMap[b.Type].Free)
++			}
++			score = topologymanager.UtilizationScore(allocatable, allocatable-free)
+ 		}
+-		assigned := allocatable - free
+ 		hints[string(b.Type)] = append(hints[string(b.Type)], topologymanager.TopologyHint{
+ 			NUMANodeAffinity: numaAffinities[i],
+ 			Preferred:        true,
+-			Score:            topologymanager.UtilizationScore(allocatable, assigned),
++			Score:            score,
+ 		})
+ 	}
+ 	return hints
+@@ -889,7 +892,7 @@ func (p *staticPolicy) GetPodTopologyHints(logger klog.Logger, s state.State, po
+ 	if utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResourceManagers) && resourcehelper.IsPodLevelResourcesSet(pod) {
+ 		podBlocks := s.GetPodMemoryBlocks(string(pod.UID))
+ 		if podBlocks != nil {
+-			return regenerateHints(klog.LoggerWithValues(logger, "allocationScope", "pod"), s.GetMachineState(), pod, podBlocks, reqRsrcs)
++			return regenerateHints(klog.LoggerWithValues(logger, "allocationScope", "pod"), s.GetMachineState(), pod, podBlocks, reqRsrcs, topologymanager.HintScoresNeeded(p.affinity))
+ 		}
+ 	}
+ 
+@@ -904,7 +907,7 @@ func (p *staticPolicy) GetPodTopologyHints(logger klog.Logger, s state.State, po
+ 				logger.Error(err, "Failed to get container requested resources", "podUID", pod.UID, "containerName", ctn.Name)
+ 				return nil
+ 			}
+-			return regenerateHints(klog.LoggerWithValues(logger, "allocationScope", "container", "containerName", ctn.Name), s.GetMachineState(), pod, containerBlocks, containerRequestedResources)
++			return regenerateHints(klog.LoggerWithValues(logger, "allocationScope", "container", "containerName", ctn.Name), s.GetMachineState(), pod, containerBlocks, containerRequestedResources, topologymanager.HintScoresNeeded(p.affinity))
+ 		}
+ 	}
+ 
+@@ -947,7 +950,7 @@ func (p *staticPolicy) GetTopologyHints(logger klog.Logger, s state.State, pod *
+ 	// memory allocated for the container. This might happen after a
+ 	// kubelet restart, for example.
+ 	if containerBlocks != nil {
+-		return regenerateHints(klog.LoggerWithValues(logger, "allocationScope", "container", "containerName", container.Name), s.GetMachineState(), pod, containerBlocks, requestedResources)
++		return regenerateHints(klog.LoggerWithValues(logger, "allocationScope", "container", "containerName", container.Name), s.GetMachineState(), pod, containerBlocks, requestedResources, topologymanager.HintScoresNeeded(p.affinity))
+ 	}
+ 
+ 	return p.calculateHints(s.GetMachineState(), pod, requestedResources)
+@@ -987,6 +990,10 @@ func (p *staticPolicy) calculateHints(machineState state.NUMANodeMap, pod *v1.Po
+ 	// Initialize minAffinitySize to include all NUMA Cells.
+ 	minAffinitySize := len(numaNodes)
+ 
++	// Resolve once rather than per mask: the answer is a property of the
++	// topology manager policy, which does not change while we iterate.
++	scoreHints := topologymanager.HintScoresNeeded(p.affinity)
++
+ 	hints := map[string][]topologymanager.TopologyHint{}
+ 	bitmask.IterateBitMasks(numaNodes, func(mask bitmask.BitMask) {
+ 		maskBits := mask.GetBits()
+@@ -1063,13 +1070,16 @@ func (p *staticPolicy) calculateHints(machineState state.NUMANodeMap, pod *v1.Po
+ 			// Convert before subtracting: a free total larger than the
+ 			// allocatable one means the accounting is already wrong, and in
+ 			// uint64 that underflows into a plausible looking score.
+-			allocatable := int64(totalAllocatableSize[resourceName])
+-			free := int64(totalFreeSize[resourceName])
+-			assigned := allocatable - free
++			var score int64
++			if scoreHints {
++				allocatable := int64(totalAllocatableSize[resourceName])
++				free := int64(totalFreeSize[resourceName])
++				score = topologymanager.UtilizationScore(allocatable, allocatable-free)
++			}
+ 			hints[string(resourceName)] = append(hints[string(resourceName)], topologymanager.TopologyHint{
+ 				NUMANodeAffinity: mask,
+ 				Preferred:        false,
+-				Score:            topologymanager.UtilizationScore(allocatable, assigned),
++				Score:            score,
+ 			})
+ 		}
+ 	})
+diff --git a/pkg/kubelet/cm/memorymanager/policy_static_test.go b/pkg/kubelet/cm/memorymanager/policy_static_test.go
+index 2b95dbb6901a9..557877e9fcfc0 100644
+--- a/pkg/kubelet/cm/memorymanager/policy_static_test.go
++++ b/pkg/kubelet/cm/memorymanager/policy_static_test.go
+@@ -179,12 +179,27 @@ type requiredMetrics struct {
+ 	expPodSharedPoolAssignments int
+ }
+ 
++// scoringStore reports a policy which reads hint scores, leaving the rest of
++// the store it wraps alone. Hint providers skip computing a score when the
++// configured policy selects no NUMA allocation strategy, which is the
++// default, so a test that asserts scores has to ask for one.
++type scoringStore struct {
++	topologymanager.Store
++}
++
++func (s scoringStore) GetPolicy() topologymanager.Policy {
++	return topologymanager.NewBestEffortPolicy(nil, topologymanager.PolicyOptions{
++		NUMAAllocationStrategy: topologymanager.NUMAAllocationStrategyMostAllocated,
++	})
++}
++
+ func initTests(t *testing.T, testCase *testStaticPolicy, hint *topologymanager.TopologyHint, initContainersReusableMemory reusableMemory) (Policy, state.State, error) {
+ 	logger, _ := ktesting.NewTestContext(t)
+-	manager := topologymanager.NewFakeManager(logger)
++	var manager topologymanager.Store = topologymanager.NewFakeManager(logger)
+ 	if hint != nil {
+ 		manager = topologymanager.NewFakeManagerWithHint(logger, hint)
+ 	}
++	manager = scoringStore{manager}
+ 
+ 	p, err := NewPolicyStatic(logger, testCase.machineInfo, testCase.systemReserved, manager)
+ 	if err != nil {
+@@ -4664,7 +4679,8 @@ func TestCalculateHintsScore(t *testing.T) {
+ 
+ 	for _, tc := range testCases {
+ 		t.Run(tc.description, func(t *testing.T) {
+-			p := &staticPolicy{}
++			logger, _ := ktesting.NewTestContext(t)
++			p := &staticPolicy{affinity: scoringStore{topologymanager.NewFakeManager(logger)}}
+ 			hints := p.calculateHints(tc.machineState, pod, tc.requestedResources)
+ 
+ 			for resourceName, expectedMasks := range tc.expectedScores {
+diff --git a/pkg/kubelet/cm/topologymanager/numa_info.go b/pkg/kubelet/cm/topologymanager/numa_info.go
+index b342e65cb306c..291e1b1bdf962 100644
+--- a/pkg/kubelet/cm/topologymanager/numa_info.go
++++ b/pkg/kubelet/cm/topologymanager/numa_info.go
+@@ -58,14 +58,22 @@ func NewNUMAInfo(topology []cadvisorapi.Node, opts PolicyOptions) (*NUMAInfo, er
+ 	return numaInfo, nil
+ }
+ 
+-func (n *NUMAInfo) Narrowest(m1 bitmask.BitMask, m2 bitmask.BitMask) bitmask.BitMask {
++// Narrowest returns the narrower of two bitmasks. The second return value is
++// true when both masks have the same width (equally fit under the narrowest
++// criterion), and the result is chosen by an arbitrary tiebreaker.
++func (n *NUMAInfo) Narrowest(m1 bitmask.BitMask, m2 bitmask.BitMask) (bitmask.BitMask, bool) {
++	equal := m1.Count() == m2.Count()
+ 	if m1.IsNarrowerThan(m2) {
+-		return m1
++		return m1, equal
+ 	}
+-	return m2
++	return m2, equal
+ }
+ 
+-func (n *NUMAInfo) Closest(m1 bitmask.BitMask, m2 bitmask.BitMask) bitmask.BitMask {
++// Closest returns the mask with the shortest average distance between its NUMA
++// nodes. The second return value is true when both masks are equally fit under
++// the closest criterion (same width and same average distance), and the result
++// is chosen by an arbitrary tiebreaker.
++func (n *NUMAInfo) Closest(m1 bitmask.BitMask, m2 bitmask.BitMask) (bitmask.BitMask, bool) {
+ 	// If the length of both bitmasks aren't the same, choose the one that is narrowest.
+ 	if m1.Count() != m2.Count() {
+ 		return n.Narrowest(m1, m2)
+@@ -74,19 +82,21 @@ func (n *NUMAInfo) Closest(m1 bitmask.BitMask, m2 bitmask.BitMask) bitmask.BitMa
+ 	m1Distance := n.NUMADistances.CalculateAverageFor(m1)
+ 	m2Distance := n.NUMADistances.CalculateAverageFor(m2)
+ 	// If average distance is the same, take bitmask with more lower-number bits set.
++	// The masks are equally fit: same width, same distance.
+ 	if m1Distance == m2Distance {
+ 		if m1.IsLessThan(m2) {
+-			return m1
++			return m1, true
+ 		}
+-		return m2
++		return m2, true
+ 	}
+ 
+ 	// Otherwise, return the bitmask with the shortest average distance between NUMA nodes.
++	// Not equally fit: one has a better (shorter) distance.
+ 	if m1Distance < m2Distance {
+-		return m1
++		return m1, false
+ 	}
+ 
+-	return m2
++	return m2, false
+ }
+ 
+ func (n NUMAInfo) DefaultAffinityMask() bitmask.BitMask {
+diff --git a/pkg/kubelet/cm/topologymanager/numa_info_test.go b/pkg/kubelet/cm/topologymanager/numa_info_test.go
+index fa43c4d992ecb..d81fb1a876277 100644
+--- a/pkg/kubelet/cm/topologymanager/numa_info_test.go
++++ b/pkg/kubelet/cm/topologymanager/numa_info_test.go
+@@ -697,7 +697,7 @@ func TestClosest(t *testing.T) {
+ 	for _, tc := range tcases {
+ 		t.Run(tc.description, func(t *testing.T) {
+ 
+-			result := tc.numaInfo.Closest(tc.candidate, tc.current)
++			result, _ := tc.numaInfo.Closest(tc.candidate, tc.current)
+ 			if result != tc.current && result != tc.candidate {
+ 				t.Errorf("Expected result to be either 'current' or 'candidate' hint")
+ 			}
+@@ -710,3 +710,77 @@ func TestClosest(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestEquallyFit(t *testing.T) {
++	numaInfo := &NUMAInfo{
++		Nodes: []int{0, 1, 2, 3},
++		NUMADistances: NUMADistances{
++			0: {10, 11, 12, 12},
++			1: {11, 10, 12, 12},
++			2: {12, 12, 10, 11},
++			3: {12, 12, 11, 10},
++		},
++	}
++
++	tcases := []struct {
++		description   string
++		m1            bitmask.BitMask
++		m2            bitmask.BitMask
++		preferClosest bool
++		expected      bool
++	}{
++		{
++			description: "masks of the same width are equally narrow",
++			m1:          NewTestBitMask(0),
++			m2:          NewTestBitMask(1),
++			expected:    true,
++		},
++		{
++			description: "masks of different widths are not equally fit (m1 narrower)",
++			m1:          NewTestBitMask(0),
++			m2:          NewTestBitMask(0, 1),
++			expected:    false,
++		},
++		{
++			description: "masks of different widths are not equally fit (m1 wider)",
++			m1:          NewTestBitMask(0, 1),
++			m2:          NewTestBitMask(0),
++			expected:    false,
++		},
++		{
++			description:   "masks of the same width and distance are equally close",
++			m1:            NewTestBitMask(0, 1),
++			m2:            NewTestBitMask(2, 3),
++			preferClosest: true,
++			expected:      true,
++		},
++		{
++			description:   "the mask with the shorter average distance is a better fit",
++			m1:            NewTestBitMask(0, 1),
++			m2:            NewTestBitMask(1, 2),
++			preferClosest: true,
++			expected:      false,
++		},
++		{
++			description:   "a narrower mask is a better fit regardless of distance",
++			m1:            NewTestBitMask(0),
++			m2:            NewTestBitMask(1, 2),
++			preferClosest: true,
++			expected:      false,
++		},
++	}
++
++	for _, tc := range tcases {
++		t.Run(tc.description, func(t *testing.T) {
++			var equal bool
++			if tc.preferClosest {
++				_, equal = numaInfo.Closest(tc.m1, tc.m2)
++			} else {
++				_, equal = numaInfo.Narrowest(tc.m1, tc.m2)
++			}
++			if equal != tc.expected {
++				t.Errorf("expected equal to be %v, got %v", tc.expected, equal)
++			}
++		})
++	}
++}
+diff --git a/pkg/kubelet/cm/topologymanager/policy.go b/pkg/kubelet/cm/topologymanager/policy.go
+index 6f386e320ca15..d7b51d71d9397 100644
+--- a/pkg/kubelet/cm/topologymanager/policy.go
++++ b/pkg/kubelet/cm/topologymanager/policy.go
+@@ -28,6 +28,23 @@ type Policy interface {
+ 	// Returns a merged TopologyHint based on input from hint providers
+ 	// and a Pod Admit Handler Response based on hints and policy type
+ 	Merge(logger klog.Logger, providersHints []map[string][]TopologyHint) (TopologyHint, bool)
++	// UsesHintScores reports whether this policy reads the Score field of the
++	// hints it merges. Hint providers ask through HintScoresNeeded so they can
++	// skip computing a score nothing will read.
++	UsesHintScores() bool
++}
++
++// usesHintScores reports whether the given options select a NUMA allocation
++// strategy, which is the only thing that reads hint scores.
++//
++// The empty value is checked as well as the explicit "none" because policies
++// are handed their options rather than building them. NewPolicyOptions always
++// supplies a strategy, defaulting to NUMAAllocationStrategyNone and rejecting
++// an empty value outright, but a PolicyOptions assembled any other way leaves
++// the field zero, and an unconfigured policy must not score. NewHintMerger
++// guards the same two values for the same reason.
++func usesHintScores(opts PolicyOptions) bool {
++	return opts.NUMAAllocationStrategy != "" && opts.NUMAAllocationStrategy != NUMAAllocationStrategyNone
+ }
+ 
+ // IsAlignmentGuaranteed return true if the given policy guarantees that either
+@@ -38,37 +55,74 @@ func IsAlignmentGuaranteed(p Policy) bool {
+ 	return p.Name() == PolicySingleNumaNode
+ }
+ 
+-// aggregateHintScores returns the equal-weight average of the Score values in the
+-// permutation, and whether any contributor supplied one.
++// aggregateHintScores reduces the scores of the hints in a permutation to the
++// single score carried by the merged hint, as the weighted average
+ //
+-// Only hints with an affinity and a non-zero Score are counted: Score 0 means "no
+-// signal", not "zero utilization", so averaging it in would drag the result towards
+-// zero for every provider that simply has nothing to say. The current implementation
++//	sum(weight[r] * score[r]) / sum(weight[r])
++//
++// over the contributors which reported a score. Contributors with no affinity,
++// or an unscored (zero) Score, take no part in it: Score 0 means "no signal",
++// not "zero utilization", so averaging it in would drag the result towards zero
++// for every provider that simply has nothing to say. The current implementation
+ // means that a lone contributor scoring 1 sets the merged score to 1 however many
+ // unscored or affinity-less contributors sit beside it.
+ //
++// The weight lookup is keyed on the resource a hint came from, which the
++// permutation gives up by position: its i-th element is drawn from
++// m.Hints[i], so m.Hints[i].resource names it. Following the NodeResourcesFit
++// pattern, a resource not in the weights map is excluded from scoring (opt-in).
++// ScoreWeights already has defaults applied (cpu=1, memory=1 when unset), so
++// empty weights reduce the formula to CPU and memory only. A resource named
++// with weight 0 is dropped from the average entirely.
++//
++// Dividing by the total applicable weight keeps the result in the same [1,100]
++// range as the individual scores, and makes the weights self-normalizing: only
++// the ratios between them matter, so "cpu=30,memory=10" behaves exactly like
++// "cpu=3,memory=1".
++//
+ // Score is a coarse packing signal and does not drive hint selection. Because of this,
+-// we use integer division that truncates towards zero. For example, scores of 40 and 81
+-// aggregate to 60.
+-func aggregateHintScores(permutation []TopologyHint) (int64, bool) {
+-	var sum int64
+-	var count int64
+-	for _, hint := range permutation {
+-		if hint.NUMANodeAffinity != nil && hint.Score > 0 {
+-			sum += hint.Score
+-			count++
++// we use integer division that truncates towards zero. For example, equally weighted
++// scores of 40 and 81 aggregate to 60.
++//
++// The second return value is false when nothing contributed, that is when the
++// total applicable weight is 0. The merged hint is then left unscored and hint
++// selection falls back to the structural comparison alone.
++func (m HintMerger) aggregateHintScores(permutation []TopologyHint) (int64, bool) {
++	var weightedSum int64
++	var totalWeight int64
++	for i, hint := range permutation {
++		if hint.NUMANodeAffinity == nil || hint.Score <= 0 {
++			continue
+ 		}
++
++		// Look up weight; unlisted resources are excluded (weight 0).
++		// ScoreWeights already has defaults applied (cpu=1, memory=1 when unset).
++		weight, ok := m.ScoreWeights[m.Hints[i].resource]
++		if !ok {
++			// Resource not in map -> excluded (NodeResourcesFit opt-in pattern)
++			continue
++		}
++		if weight == 0 {
++			// Explicit exclusion
++			continue
++		}
++
++		weightedSum += hint.Score * int64(weight)
++		totalWeight += int64(weight)
+ 	}
+-	if count == 0 {
++	if totalWeight == 0 {
+ 		return 0, false
+ 	}
+-	return sum / count, true
++	return weightedSum / totalWeight, true
+ }
+ 
+ // Merge a TopologyHints permutation to a single hint by performing a bitwise-AND
+ // of their affinity masks. The hint shall be preferred if all hits in the permutation
+ // are preferred.
+-func mergePermutation(logger klog.Logger, defaultAffinity bitmask.BitMask, permutation []TopologyHint) TopologyHint {
++//
++// The permutation must be one produced from m.Hints, since the score
++// aggregation reads the resource of its i-th element from m.Hints[i].
++func (m HintMerger) mergePermutation(logger klog.Logger, defaultAffinity bitmask.BitMask, permutation []TopologyHint) TopologyHint {
+ 	// Get the NUMANodeAffinity from each hint in the permutation and see if any
+ 	// of them encode unpreferred allocations.
+ 	preferred := true
+@@ -91,7 +145,7 @@ func mergePermutation(logger klog.Logger, defaultAffinity bitmask.BitMask, permu
+ 	// Merge the affinities using a bitwise-and operation.
+ 	mergedAffinity := bitmask.And(defaultAffinity, numaAffinities...)
+ 
+-	score, hasScores := aggregateHintScores(permutation)
++	score, hasScores := m.aggregateHintScores(permutation)
+ 	if hasScores {
+ 		logger.V(4).Info("Merged hint includes aggregated score", "score", score)
+ 	}
+@@ -101,16 +155,40 @@ func mergePermutation(logger klog.Logger, defaultAffinity bitmask.BitMask, permu
+ 	return TopologyHint{NUMANodeAffinity: mergedAffinity, Preferred: preferred, Score: score}
+ }
+ 
+-func filterProvidersHints(logger klog.Logger, providersHints []map[string][]TopologyHint) [][]TopologyHint {
++// resourceHints are the hints one hint provider reported for one resource.
++//
++// Hint providers hand the Topology Manager a map[string][]TopologyHint, so the
++// resource a hint belongs to is known at the point the hints are collected.
++// Keeping the two together through the merge means nothing has to reconstruct
++// the association later, which is what per-resource score weights need.
++type resourceHints struct {
++	// resource is the name the hint provider filed these hints under, e.g.
++	// "cpu" or "nvidia.com/gpu". It is empty for a provider which expressed no
++	// preference at all, since such a provider named no resource.
++	resource string
++	hints    []TopologyHint
++}
++
++// filterProvidersHints flattens the per-provider hint maps into one entry per
++// resource, keeping each resource's name with its hints.
++//
++// The result is a slice rather than a map because the same name can legitimately
++// occur more than once: every provider with no preference at all contributes an
++// entry with an empty name, and nothing stops two providers naming the same
++// resource. Each entry is an independent axis of the merge permutation, so
++// collapsing duplicates would silently drop one.
++func filterProvidersHints(logger klog.Logger, providersHints []map[string][]TopologyHint) []resourceHints {
+ 	// Loop through all hint providers and save an accumulated list of the
+ 	// hints returned by each hint provider. If no hints are provided, assume
+ 	// that provider has no preference for topology-aware allocation.
+-	var allProviderHints [][]TopologyHint
++	var allProviderHints []resourceHints
+ 	for _, hints := range providersHints {
+ 		// If hints is nil, insert a single, preferred any-numa hint into allProviderHints.
+ 		if len(hints) == 0 {
+ 			logger.Info("Hint Provider has no preference for NUMA affinity with any resource")
+-			allProviderHints = append(allProviderHints, []TopologyHint{{NUMANodeAffinity: nil, Preferred: true}})
++			allProviderHints = append(allProviderHints, resourceHints{
++				hints: []TopologyHint{{NUMANodeAffinity: nil, Preferred: true}},
++			})
+ 			continue
+ 		}
+ 
+@@ -118,17 +196,26 @@ func filterProvidersHints(logger klog.Logger, providersHints []map[string][]Topo
+ 		for resource := range hints {
+ 			if hints[resource] == nil {
+ 				logger.Info("Hint Provider has no preference for NUMA affinity with resource", "resource", resource)
+-				allProviderHints = append(allProviderHints, []TopologyHint{{NUMANodeAffinity: nil, Preferred: true}})
++				allProviderHints = append(allProviderHints, resourceHints{
++					resource: resource,
++					hints:    []TopologyHint{{NUMANodeAffinity: nil, Preferred: true}},
++				})
+ 				continue
+ 			}
+ 
+ 			if len(hints[resource]) == 0 {
+ 				logger.Info("Hint Provider has no possible NUMA affinities for resource", "resource", resource)
+-				allProviderHints = append(allProviderHints, []TopologyHint{{NUMANodeAffinity: nil, Preferred: false}})
++				allProviderHints = append(allProviderHints, resourceHints{
++					resource: resource,
++					hints:    []TopologyHint{{NUMANodeAffinity: nil, Preferred: false}},
++				})
+ 				continue
+ 			}
+ 
+-			allProviderHints = append(allProviderHints, hints[resource])
++			allProviderHints = append(allProviderHints, resourceHints{
++				resource: resource,
++				hints:    hints[resource],
++			})
+ 		}
+ 	}
+ 	return allProviderHints
+@@ -153,10 +240,10 @@ func narrowestHint(hints []TopologyHint) *TopologyHint {
+ 	return narrowestHint
+ }
+ 
+-func maxOfMinAffinityCounts(filteredHints [][]TopologyHint) int {
++func maxOfMinAffinityCounts(filteredHints []resourceHints) int {
+ 	maxOfMinCount := 0
+-	for _, resourceHints := range filteredHints {
+-		narrowestHint := narrowestHint(resourceHints)
++	for _, oneResource := range filteredHints {
++		narrowestHint := narrowestHint(oneResource.hints)
+ 		if narrowestHint == nil {
+ 			continue
+ 		}
+@@ -169,7 +256,16 @@ func maxOfMinAffinityCounts(filteredHints [][]TopologyHint) int {
+ 
+ type HintMerger struct {
+ 	NUMAInfo *NUMAInfo
+-	Hints    [][]TopologyHint
++	// Hints holds one entry per resource, each carrying the name of the
++	// resource its hints came from. A permutation takes its i-th element from
++	// Hints[i], so Hints[i].resource also names the resource the i-th hint of
++	// a permutation belongs to.
++	Hints []resourceHints
++	// ScoreWeights maps a resource name to the weight its score carries when
++	// the scores of a permutation are aggregated. Following the opt-in pattern:
++	// when empty/unset, defaults to {cpu: 1, memory: 1}; when explicitly set,
++	// only listed resources participate (unlisted resources are excluded).
++	ScoreWeights map[string]int
+ 	// Set bestNonPreferredAffinityCount to help decide which affinity mask is
+ 	// preferred amongst all non-preferred hints. We calculate this value as
+ 	// the maximum of the minimum affinity counts supplied for any given hint
+@@ -180,20 +276,79 @@ type HintMerger struct {
+ 	CompareNUMAAffinityMasks      func(candidate *TopologyHint, current *TopologyHint) (best *TopologyHint)
+ }
+ 
+-func NewHintMerger(numaInfo *NUMAInfo, hints [][]TopologyHint, policyName string, opts PolicyOptions) HintMerger {
++// compareHintScores returns the hint preferred by the given NUMA allocation
++// strategy, or nil if the strategy expresses no preference between the two
++// hints. Callers are expected to fall back to the structural comparison in
++// that case.
++func compareHintScores(strategy string, current, candidate *TopologyHint) *TopologyHint {
++	// A Score of 0 means unscored: no provider reported a utilization signal
++	// for the hint. Scored hints sit in [1,100], so reading 0 as a value would
++	// rate an unscored hint as a completely empty NUMA node and hand it every
++	// least-allocated comparison. Leave those to the structural comparison.
++	if current.Score == 0 || candidate.Score == 0 {
++		return nil
++	}
++
++	if current.Score == candidate.Score {
++		return nil
++	}
++
++	switch strategy {
++	case NUMAAllocationStrategyMostAllocated:
++		// Packing: the NUMA nodes which are already the busiest score the
++		// highest, so the higher score wins.
++		if candidate.Score > current.Score {
++			return candidate
++		}
++		return current
++	case NUMAAllocationStrategyLeastAllocated:
++		// Spreading: the NUMA nodes which are the emptiest score the lowest,
++		// so the lower score wins.
++		if candidate.Score < current.Score {
++			return candidate
++		}
++		return current
++	}
++
++	return nil
++}
++
++func NewHintMerger(numaInfo *NUMAInfo, hints []resourceHints, policyName string, opts PolicyOptions) HintMerger {
++	preferClosest := (policyName != PolicySingleNumaNode) && opts.PreferClosestNUMA
++
++	allocationStrategy := opts.NUMAAllocationStrategy
++	if allocationStrategy == "" {
++		allocationStrategy = NUMAAllocationStrategyNone
++	}
++	scoreWeights := opts.NUMAScoreWeights
++
+ 	compareNumaAffinityMasks := func(current, candidate *TopologyHint) *TopologyHint {
+ 		// If current and candidate bitmasks are the same, prefer current hint.
+ 		if candidate.NUMANodeAffinity.IsEqual(current.NUMANodeAffinity) {
+ 			return current
+ 		}
+ 
+-		// Otherwise compare the hints, based on the policy options provided
++		// Compare the hints based on the policy options (Closest or Narrowest).
++		// The structural comparison comes first: the allocation strategy only
++		// gets to decide between masks which the structural comparison considers
++		// equally good and would otherwise separate with an arbitrary tiebreaker.
+ 		var best bitmask.BitMask
+-		if (policyName != PolicySingleNumaNode) && opts.PreferClosestNUMA {
+-			best = numaInfo.Closest(current.NUMANodeAffinity, candidate.NUMANodeAffinity)
++		var equal bool
++		if preferClosest {
++			best, equal = numaInfo.Closest(current.NUMANodeAffinity, candidate.NUMANodeAffinity)
+ 		} else {
+-			best = numaInfo.Narrowest(current.NUMANodeAffinity, candidate.NUMANodeAffinity)
++			best, equal = numaInfo.Narrowest(current.NUMANodeAffinity, candidate.NUMANodeAffinity)
+ 		}
++
++		// If the masks are equally fit and we have an allocation strategy,
++		// let the strategy decide based on scores.
++		if equal && allocationStrategy != NUMAAllocationStrategyNone {
++			if scoreBest := compareHintScores(allocationStrategy, current, candidate); scoreBest != nil {
++				return scoreBest
++			}
++		}
++
++		// Otherwise, use the result from the structural comparison.
+ 		if best.IsEqual(current.NUMANodeAffinity) {
+ 			return current
+ 		}
+@@ -203,6 +358,7 @@ func NewHintMerger(numaInfo *NUMAInfo, hints [][]TopologyHint, policyName string
+ 	merger := HintMerger{
+ 		NUMAInfo:                      numaInfo,
+ 		Hints:                         hints,
++		ScoreWeights:                  scoreWeights,
+ 		BestNonPreferredAffinityCount: maxOfMinAffinityCounts(hints),
+ 		CompareNUMAAffinityMasks:      compareNumaAffinityMasks,
+ 	}
+@@ -340,7 +496,11 @@ func (m HintMerger) Merge(logger klog.Logger) TopologyHint {
+ 	iterateAllProviderTopologyHints(m.Hints, func(permutation []TopologyHint) {
+ 		// Get the NUMANodeAffinity from each hint in the permutation and see if any
+ 		// of them encode unpreferred allocations.
+-		mergedHint := mergePermutation(logger, defaultAffinity, permutation)
++		//
++		// The permutation is built from m.Hints, so permutation[i] is drawn from
++		// m.Hints[i] and the aggregation can weight each hint by the resource it
++		// came from without the two ever being able to fall out of step.
++		mergedHint := m.mergePermutation(logger, defaultAffinity, permutation)
+ 
+ 		// Compare the current bestHint with the candidate mergedHint and
+ 		// update bestHint if appropriate.
+@@ -363,9 +523,9 @@ func (m HintMerger) Merge(logger klog.Logger) TopologyHint {
+ // full Merge() search to preserve existing behavior.
+ func (m HintMerger) mergePreferred(logger klog.Logger) (TopologyHint, bool) {
+ 	preferredHints := make([][]TopologyHint, len(m.Hints))
+-	for dim, hints := range m.Hints {
++	for dim, oneResource := range m.Hints {
+ 		// Collect preferred hints per dimension; empty means no preferred permutation exists.
+-		for _, hint := range hints {
++		for _, hint := range oneResource.hints {
+ 			if hint.Preferred {
+ 				preferredHints[dim] = append(preferredHints[dim], hint)
+ 			}
+@@ -386,7 +546,7 @@ func (m HintMerger) mergePreferred(logger klog.Logger) (TopologyHint, bool) {
+ 	iterate = func(dim int, baseAffinity bitmask.BitMask) {
+ 		if dim == len(preferredHints) {
+ 			// The candidate tuple is complete; evaluate it against the current best.
+-			mergedHint := mergePermutation(logger, defaultAffinity, permutation)
++			mergedHint := m.mergePermutation(logger, defaultAffinity, permutation)
+ 			bestHint = m.compare(bestHint, &mergedHint)
+ 			return
+ 		}
+@@ -421,27 +581,31 @@ func (m HintMerger) mergePreferred(logger klog.Logger) (TopologyHint, bool) {
+ 	return *bestHint, true
+ }
+ 
+-// Iterate over all permutations of hints in 'allProviderHints [][]TopologyHint'.
++// Iterate over all permutations of hints in 'allProviderHints []resourceHints'.
+ //
+ // This procedure is implemented as a recursive function over the set of hints
+-// in 'allproviderHints[i]'. It applies the function 'callback' to each
++// in 'allproviderHints[i].hints'. It applies the function 'callback' to each
+ // permutation as it is found. It is the equivalent of:
+ //
+-// for i := 0; i < len(providerHints[0]); i++
++// for i := 0; i < len(providerHints[0].hints); i++
+ //
+-//	for j := 0; j < len(providerHints[1]); j++
+-//	    for k := 0; k < len(providerHints[2]); k++
++//	for j := 0; j < len(providerHints[1].hints); j++
++//	    for k := 0; k < len(providerHints[2].hints); k++
+ //	        ...
+-//	        for z := 0; z < len(providerHints[-1]); z++
++//	        for z := 0; z < len(providerHints[-1].hints); z++
+ //	            permutation := []TopologyHint{
+-//	                providerHints[0][i],
+-//	                providerHints[1][j],
+-//	                providerHints[2][k],
++//	                providerHints[0].hints[i],
++//	                providerHints[1].hints[j],
++//	                providerHints[2].hints[k],
+ //	                ...
+-//	                providerHints[-1][z]
++//	                providerHints[-1].hints[z]
+ //	            }
+ //	            callback(permutation)
+-func iterateAllProviderTopologyHints(allProviderHints [][]TopologyHint, callback func([]TopologyHint)) {
++//
++// The permutation is positional: its i-th element is drawn from
++// allProviderHints[i], so the caller can name the resource a given element came
++// from without the names being carried in the permutation itself.
++func iterateAllProviderTopologyHints(allProviderHints []resourceHints, callback func([]TopologyHint)) {
+ 	// Internal helper function to accumulate the permutation before calling the callback.
+ 	var iterate func(i int, accum []TopologyHint)
+ 	iterate = func(i int, accum []TopologyHint) {
+@@ -453,8 +617,8 @@ func iterateAllProviderTopologyHints(allProviderHints [][]TopologyHint, callback
+ 
+ 		// Loop through all hints for provider 'i', and recurse to build the
+ 		// permutation of this hint with all hints from providers 'i++'.
+-		for j := range allProviderHints[i] {
+-			iterate(i+1, append(accum, allProviderHints[i][j]))
++		for j := range allProviderHints[i].hints {
++			iterate(i+1, append(accum, allProviderHints[i].hints[j]))
+ 		}
+ 	}
+ 	iterate(0, []TopologyHint{})
+diff --git a/pkg/kubelet/cm/topologymanager/policy_best_effort.go b/pkg/kubelet/cm/topologymanager/policy_best_effort.go
+index 15e58238d4be8..076a497c52ebd 100644
+--- a/pkg/kubelet/cm/topologymanager/policy_best_effort.go
++++ b/pkg/kubelet/cm/topologymanager/policy_best_effort.go
+@@ -38,6 +38,10 @@ func (p *bestEffortPolicy) Name() string {
+ 	return PolicyBestEffort
+ }
+ 
++func (p *bestEffortPolicy) UsesHintScores() bool {
++	return usesHintScores(p.opts)
++}
++
+ func (p *bestEffortPolicy) canAdmitPodResult(_ *TopologyHint) bool {
+ 	return true
+ }
+diff --git a/pkg/kubelet/cm/topologymanager/policy_merge_preferred_test.go b/pkg/kubelet/cm/topologymanager/policy_merge_preferred_test.go
+index 7b9b7aeb5beaf..e5893ee69dbe5 100644
+--- a/pkg/kubelet/cm/topologymanager/policy_merge_preferred_test.go
++++ b/pkg/kubelet/cm/topologymanager/policy_merge_preferred_test.go
+@@ -26,14 +26,18 @@ import (
+ 
+ func TestHintMergerMergePreferredFound(t *testing.T) {
+ 	numaInfo := commonNUMAInfoTwoNodes()
+-	hints := [][]TopologyHint{
++	hints := []resourceHints{
+ 		{
+-			{NUMANodeAffinity: NewTestBitMask(0), Preferred: true},
++			hints: []TopologyHint{
++				{NUMANodeAffinity: NewTestBitMask(0), Preferred: true},
++			},
+ 		},
+ 		{
+-			{NUMANodeAffinity: NewTestBitMask(1), Preferred: true},
+-			{NUMANodeAffinity: nil, Preferred: true},
+-			{NUMANodeAffinity: NewTestBitMask(0), Preferred: true},
++			hints: []TopologyHint{
++				{NUMANodeAffinity: NewTestBitMask(1), Preferred: true},
++				{NUMANodeAffinity: nil, Preferred: true},
++				{NUMANodeAffinity: NewTestBitMask(0), Preferred: true},
++			},
+ 		},
+ 	}
+ 
+@@ -52,12 +56,16 @@ func TestHintMergerMergePreferredFound(t *testing.T) {
+ 
+ func TestHintMergerMergePreferredNotFound(t *testing.T) {
+ 	numaInfo := commonNUMAInfoTwoNodes()
+-	hints := [][]TopologyHint{
++	hints := []resourceHints{
+ 		{
+-			{NUMANodeAffinity: NewTestBitMask(0, 1), Preferred: true},
++			hints: []TopologyHint{
++				{NUMANodeAffinity: NewTestBitMask(0, 1), Preferred: true},
++			},
+ 		},
+ 		{
+-			{NUMANodeAffinity: NewTestBitMask(1), Preferred: true},
++			hints: []TopologyHint{
++				{NUMANodeAffinity: NewTestBitMask(1), Preferred: true},
++			},
+ 		},
+ 	}
+ 
+@@ -70,12 +78,16 @@ func TestHintMergerMergePreferredNotFound(t *testing.T) {
+ 
+ func TestHintMergerMergePreferredNoPreferredDimension(t *testing.T) {
+ 	numaInfo := commonNUMAInfoTwoNodes()
+-	hints := [][]TopologyHint{
++	hints := []resourceHints{
+ 		{
+-			{NUMANodeAffinity: NewTestBitMask(0), Preferred: false},
++			hints: []TopologyHint{
++				{NUMANodeAffinity: NewTestBitMask(0), Preferred: false},
++			},
+ 		},
+ 		{
+-			{NUMANodeAffinity: NewTestBitMask(0), Preferred: true},
++			hints: []TopologyHint{
++				{NUMANodeAffinity: NewTestBitMask(0), Preferred: true},
++			},
+ 		},
+ 	}
+ 
+@@ -88,12 +100,16 @@ func TestHintMergerMergePreferredNoPreferredDimension(t *testing.T) {
+ 
+ func TestHintMergerMergePreferredEmptyMergedAffinity(t *testing.T) {
+ 	numaInfo := commonNUMAInfoTwoNodes()
+-	hints := [][]TopologyHint{
++	hints := []resourceHints{
+ 		{
+-			{NUMANodeAffinity: NewTestBitMask(2), Preferred: true},
++			hints: []TopologyHint{
++				{NUMANodeAffinity: NewTestBitMask(2), Preferred: true},
++			},
+ 		},
+ 		{
+-			{NUMANodeAffinity: nil, Preferred: true},
++			hints: []TopologyHint{
++				{NUMANodeAffinity: nil, Preferred: true},
++			},
+ 		},
+ 	}
+ 
+@@ -106,12 +122,16 @@ func TestHintMergerMergePreferredEmptyMergedAffinity(t *testing.T) {
+ 
+ func TestHintMergerMergePreferredAllNilPreferred(t *testing.T) {
+ 	numaInfo := commonNUMAInfoTwoNodes()
+-	hints := [][]TopologyHint{
++	hints := []resourceHints{
+ 		{
+-			{NUMANodeAffinity: nil, Preferred: true},
++			hints: []TopologyHint{
++				{NUMANodeAffinity: nil, Preferred: true},
++			},
+ 		},
+ 		{
+-			{NUMANodeAffinity: nil, Preferred: true},
++			hints: []TopologyHint{
++				{NUMANodeAffinity: nil, Preferred: true},
++			},
+ 		},
+ 	}
+ 
+@@ -127,15 +147,21 @@ func TestHintMergerMergePreferredAllNilPreferred(t *testing.T) {
+ 
+ func TestHintMergerMergePreferredMixedNilAndMask(t *testing.T) {
+ 	numaInfo := commonNUMAInfoTwoNodes()
+-	hints := [][]TopologyHint{
++	hints := []resourceHints{
+ 		{
+-			{NUMANodeAffinity: nil, Preferred: true},
++			hints: []TopologyHint{
++				{NUMANodeAffinity: nil, Preferred: true},
++			},
+ 		},
+ 		{
+-			{NUMANodeAffinity: NewTestBitMask(0), Preferred: true},
++			hints: []TopologyHint{
++				{NUMANodeAffinity: NewTestBitMask(0), Preferred: true},
++			},
+ 		},
+ 		{
+-			{NUMANodeAffinity: nil, Preferred: true},
++			hints: []TopologyHint{
++				{NUMANodeAffinity: nil, Preferred: true},
++			},
+ 		},
+ 	}
+ 
+@@ -151,16 +177,22 @@ func TestHintMergerMergePreferredMixedNilAndMask(t *testing.T) {
+ 
+ func TestHintMergerMergePreferredComplexPreferredHints(t *testing.T) {
+ 	numaInfo := commonNUMAInfoTwoNodes()
+-	hints := [][]TopologyHint{
++	hints := []resourceHints{
+ 		{
+-			{NUMANodeAffinity: NewTestBitMask(0), Preferred: true},
+-			{NUMANodeAffinity: NewTestBitMask(1), Preferred: true},
++			hints: []TopologyHint{
++				{NUMANodeAffinity: NewTestBitMask(0), Preferred: true},
++				{NUMANodeAffinity: NewTestBitMask(1), Preferred: true},
++			},
+ 		},
+ 		{
+-			{NUMANodeAffinity: NewTestBitMask(0), Preferred: true},
++			hints: []TopologyHint{
++				{NUMANodeAffinity: NewTestBitMask(0), Preferred: true},
++			},
+ 		},
+ 		{
+-			{NUMANodeAffinity: nil, Preferred: true},
++			hints: []TopologyHint{
++				{NUMANodeAffinity: nil, Preferred: true},
++			},
+ 		},
+ 	}
+ 
+@@ -176,19 +208,29 @@ func TestHintMergerMergePreferredComplexPreferredHints(t *testing.T) {
+ 
+ func TestHintMergerMergePreferredAggregatesScore(t *testing.T) {
+ 	numaInfo := commonNUMAInfoTwoNodes()
+-	hints := [][]TopologyHint{
++	hints := []resourceHints{
+ 		{
+-			{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 40},
++			resource: "cpu",
++			hints: []TopologyHint{
++				{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 40},
++			},
+ 		},
+ 		{
+-			{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 80},
++			resource: "memory",
++			hints: []TopologyHint{
++				{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 80},
++			},
+ 		},
+ 		{
+-			{NUMANodeAffinity: nil, Preferred: true, Score: 100},
++			resource: "devices",
++			hints: []TopologyHint{
++				{NUMANodeAffinity: nil, Preferred: true, Score: 100},
++			},
+ 		},
+ 	}
+ 
+-	merger := NewHintMerger(numaInfo, hints, PolicyRestricted, PolicyOptions{})
++	opts := PolicyOptions{NUMAScoreWeights: map[string]int{"cpu": 1, "memory": 1}}
++	merger := NewHintMerger(numaInfo, hints, PolicyRestricted, opts)
+ 	best, ok := merger.mergePreferred(klog.Background())
+ 	if !ok {
+ 		t.Fatalf("expected a preferred hint, got nil")
+@@ -239,7 +281,7 @@ func TestHintMergerMergePreferredEquivalentToMerge(t *testing.T) {
+ 
+ 				for range iterations {
+ 					numDimensions := r.Intn(maxDimensions) + 1
+-					hints := make([][]TopologyHint, 0, numDimensions)
++					hints := make([]resourceHints, 0, numDimensions)
+ 					for range numDimensions {
+ 						numHints := r.Intn(maxHintsPerDimension) + 1
+ 						hintsForDim := make([]TopologyHint, 0, numHints)
+@@ -260,7 +302,7 @@ func TestHintMergerMergePreferredEquivalentToMerge(t *testing.T) {
+ 								Score:            int64(r.Intn(scoreValueCount)),
+ 							})
+ 						}
+-						hints = append(hints, hintsForDim)
++						hints = append(hints, resourceHints{hints: hintsForDim})
+ 					}
+ 
+ 					merger := NewHintMerger(numaInfo, hints, policyName, optionSet.opts)
+@@ -283,7 +325,7 @@ func TestHintMergerMergePreferredEquivalentToMerge(t *testing.T) {
+ 
+ func TestHintMergerMergePreferredEmptyHints(t *testing.T) {
+ 	numaInfo := commonNUMAInfoTwoNodes()
+-	hints := [][]TopologyHint{}
++	hints := []resourceHints{}
+ 
+ 	merger := NewHintMerger(numaInfo, hints, PolicyBestEffort, PolicyOptions{})
+ 	preferred, ok := merger.mergePreferred(klog.Background())
+diff --git a/pkg/kubelet/cm/topologymanager/policy_none.go b/pkg/kubelet/cm/topologymanager/policy_none.go
+index 0dd86037b1495..5ceb3319e79bb 100644
+--- a/pkg/kubelet/cm/topologymanager/policy_none.go
++++ b/pkg/kubelet/cm/topologymanager/policy_none.go
+@@ -34,6 +34,12 @@ func (p *nonePolicy) Name() string {
+ 	return PolicyNone
+ }
+ 
++// UsesHintScores is always false: the none policy does not select between
++// hints, so nothing would read a score.
++func (p *nonePolicy) UsesHintScores() bool {
++	return false
++}
++
+ func (p *nonePolicy) canAdmitPodResult(_ *TopologyHint) bool {
+ 	return true
+ }
+diff --git a/pkg/kubelet/cm/topologymanager/policy_options.go b/pkg/kubelet/cm/topologymanager/policy_options.go
+index dd90824014b4b..c9dedaa244ce7 100644
+--- a/pkg/kubelet/cm/topologymanager/policy_options.go
++++ b/pkg/kubelet/cm/topologymanager/policy_options.go
+@@ -19,25 +19,77 @@ package topologymanager
+ import (
+ 	"fmt"
+ 	"strconv"
++	"strings"
+ 
++	v1 "k8s.io/api/core/v1"
+ 	"k8s.io/apimachinery/pkg/util/sets"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	"k8s.io/klog/v2"
++	"k8s.io/kubernetes/pkg/apis/core"
++	"k8s.io/kubernetes/pkg/apis/core/helper"
+ 	kubefeatures "k8s.io/kubernetes/pkg/features"
+ )
+ 
+ const (
+ 	PreferClosestNUMANodes string = "prefer-closest-numa-nodes"
+ 	MaxAllowableNUMANodes  string = "max-allowable-numa-nodes"
++	NUMAAllocationStrategy string = "numa-allocation-strategy"
++	NUMAScoreWeights       string = "numa-score-weights"
++)
++
++// Bounds for the per-resource weights accepted by the NUMAScoreWeights policy
++// option, matching the range kube-scheduler's NodeResourcesFit plugin uses for
++// its own per-resource weights.
++const (
++	minNUMAScoreWeight = 0
++	maxNUMAScoreWeight = 100
++)
++
++// defaultNUMAScoreWeights returns the weights applied when numa-score-weights
++// is empty or unset. Following kube-scheduler's NodeResourcesFit pattern, this
++// defaults to CPU and memory with equal weight, allowing the strategy to do
++// something useful out of the box while excluding device plugins unless
++// explicitly included.
++//
++// When numa-score-weights is explicitly set to a non-empty value, only the
++// listed resources participate in scoring (opt-in pattern).
++func defaultNUMAScoreWeights() map[string]int {
++	return map[string]int{
++		string(v1.ResourceCPU):    1,
++		string(v1.ResourceMemory): 1,
++	}
++}
++
++// Values accepted by the NUMAAllocationStrategy policy option.
++const (
++	// NUMAAllocationStrategyNone keeps the pre-existing hint selection, which
++	// disregards how much of each NUMA node is already allocated. This is the
++	// default.
++	NUMAAllocationStrategyNone string = "none"
++	// NUMAAllocationStrategyMostAllocated prefers the NUMA nodes which are
++	// already the most allocated, packing workloads together.
++	NUMAAllocationStrategyMostAllocated string = "most-allocated"
++	// NUMAAllocationStrategyLeastAllocated prefers the NUMA nodes which are
++	// the least allocated, spreading workloads apart.
++	NUMAAllocationStrategyLeastAllocated string = "least-allocated"
+ )
+ 
+ var (
+-	alphaOptions  = sets.New[string]()
++	alphaOptions = sets.New[string](
++		NUMAAllocationStrategy,
++		NUMAScoreWeights,
++	)
+ 	betaOptions   = sets.New[string]()
+ 	stableOptions = sets.New[string](
+ 		PreferClosestNUMANodes,
+ 		MaxAllowableNUMANodes,
+ 	)
++
++	numaAllocationStrategies = sets.New[string](
++		NUMAAllocationStrategyNone,
++		NUMAAllocationStrategyMostAllocated,
++		NUMAAllocationStrategyLeastAllocated,
++	)
+ )
+ 
+ func CheckPolicyOptionAvailable(option string) error {
+@@ -57,8 +109,118 @@ func CheckPolicyOptionAvailable(option string) error {
+ }
+ 
+ type PolicyOptions struct {
+-	PreferClosestNUMA     bool
+-	MaxAllowableNUMANodes int
++	PreferClosestNUMA      bool
++	MaxAllowableNUMANodes  int
++	NUMAAllocationStrategy string
++	// NUMAScoreWeights maps a resource name to the weight its score carries
++	// when hint scores are aggregated. Following the NodeResourcesFit pattern:
++	// when empty/unset, defaults to {cpu: 1, memory: 1}; when explicitly set,
++	// only listed resources participate (unlisted resources are excluded).
++	NUMAScoreWeights map[string]int
++}
++
++// isValidResourceName validates that a name could be a native or extended
++// resource. Native resources are checked against an exact list of known
++// scoring resources (cpu, memory, hugepages-*). Extended resources are
++// validated by format only, allowing any domain-prefixed name that satisfies
++// the extended resource validation rules.
++func isValidResourceName(name string) error {
++	resourceName := core.ResourceName(name)
++
++	// Reject names with "requests." prefix - that's quota notation, not a resource name
++	if strings.HasPrefix(name, core.DefaultResourceRequestsPrefix) {
++		return fmt.Errorf("must not use the %q prefix (reserved for quota notation)", core.DefaultResourceRequestsPrefix)
++	}
++
++	// Extended resources (e.g., nvidia.com/gpu): validate by format only
++	if helper.IsExtendedResourceName(resourceName) {
++		return nil
++	}
++
++	// Native resources: check against known scoring resources (cpu, memory, hugepages-*)
++	// to catch typos early rather than silently ignoring them.
++	if name == string(core.ResourceCPU) || name == string(core.ResourceMemory) {
++		return nil
++	}
++	if helper.IsHugePageResourceName(resourceName) {
++		return nil
++	}
++
++	return fmt.Errorf("must be a known native resource (cpu, memory, hugepages-<size>) or a valid extended resource (e.g., nvidia.com/gpu)")
++}
++
++// parseNUMAScoreWeights turns the comma-separated resource=weight form of the
++// NUMAScoreWeights policy option into the map the aggregation consumes, e.g.
++// "cpu=3,memory=1,nvidia.com/gpu=6" into
++// map[string]int{"cpu": 3, "memory": 1, "nvidia.com/gpu": 6}.
++//
++// Following kube-scheduler's NodeResourcesFit pattern:
++//   - Empty/unset weights → defaults to cpu=1, memory=1 (applied in NewPolicyOptions)
++//   - Explicitly set weights → only listed resources participate (unlisted excluded)
++//
++// Resource names are matched case-sensitively against the names the hint
++// providers report, so they are stored exactly as written. Native resources
++// (cpu, memory, hugepages-*) are validated as label keys (which allows case-
++// sensitive names like "hugepages-2Mi"), though standard resources like cpu
++// and memory are lowercase by convention. Extended resources must have a
++// lowercase domain prefix, but the part after the slash may carry upper case
++// (e.g., "nvidia.com/GPU").
++//
++// Resource names are validated for correct format (native like "cpu" or
++// extended like "nvidia.com/gpu"), but not checked against the providers
++// present on the node. The set of providers that can contribute a score is a
++// property of the pod being admitted rather than of the node, so a name
++// matching nothing on the node is indistinguishable from one a given pod
++// simply does not request.
++//
++// Weights outside [minNUMAScoreWeight, maxNUMAScoreWeight] are rejected rather
++// than pinned to the nearest bound, because the bound is unlikely to be what
++// the operator meant: weights only matter relative to each other, so pinning
++// "cpu=150,memory=100" to "cpu=100,memory=100" would quietly turn "cpu counts
++// 1.5x memory" into "cpu and memory count equally". A weight of 0 is valid and
++// excludes the resource from scoring altogether.
++//
++// There is deliberately no check on the sum: the aggregation divides by the
++// total applicable weight, so only the ratios between weights matter and
++// "cpu=30,memory=10" behaves exactly like "cpu=3,memory=1".
++func parseNUMAScoreWeights(raw string) (map[string]int, error) {
++	weights := make(map[string]int)
++	for pair := range strings.SplitSeq(raw, ",") {
++		pair = strings.TrimSpace(pair)
++		// Tolerate empty entries so a trailing comma, or the empty string
++		// itself, means "no weights" rather than a startup failure.
++		if pair == "" {
++			continue
++		}
++		resource, rawWeight, found := strings.Cut(pair, "=")
++		if !found {
++			return nil, fmt.Errorf("invalid weight entry %q: expected resource=weight", pair)
++		}
++		resource = strings.TrimSpace(resource)
++		if resource == "" {
++			return nil, fmt.Errorf("empty resource name in weight entry %q", pair)
++		}
++		if err := isValidResourceName(resource); err != nil {
++			return nil, fmt.Errorf("invalid resource name %q in weight entry %q: %w", resource, pair, err)
++		}
++		weight, err := strconv.Atoi(strings.TrimSpace(rawWeight))
++		if err != nil {
++			return nil, fmt.Errorf("invalid weight value for %q: %w", resource, err)
++		}
++		// Range-check here rather than in a second pass over the map, so a
++		// weights map cannot be built without being validated, and so the
++		// error can quote the entry as the operator wrote it. Walking the
++		// input in order also makes "the first bad entry wins" deterministic,
++		// which iterating the map would not be.
++		if weight < minNUMAScoreWeight || weight > maxNUMAScoreWeight {
++			return nil, fmt.Errorf("invalid weight entry %q: weight must be in range [%d, %d], got %d", pair, minNUMAScoreWeight, maxNUMAScoreWeight, weight)
++		}
++		if _, exists := weights[resource]; exists {
++			return nil, fmt.Errorf("duplicate resource %q in weight entries", resource)
++		}
++		weights[resource] = weight
++	}
++	return weights, nil
+ }
+ 
+ func NewPolicyOptions(logger klog.Logger, policyOptions map[string]string) (PolicyOptions, error) {
+@@ -66,6 +228,9 @@ func NewPolicyOptions(logger klog.Logger, policyOptions map[string]string) (Poli
+ 		// Set MaxAllowableNUMANodes to the default. This will be overwritten
+ 		// if the user has specified a policy option for MaxAllowableNUMANodes.
+ 		MaxAllowableNUMANodes: defaultMaxAllowableNUMANodes,
++		// Likewise, allocation state does not take part in hint selection
++		// unless the user asks for it.
++		NUMAAllocationStrategy: NUMAAllocationStrategyNone,
+ 	}
+ 
+ 	for name, value := range policyOptions {
+@@ -94,11 +259,32 @@ func NewPolicyOptions(logger klog.Logger, policyOptions map[string]string) (Poli
+ 				logger.Info("WARNING: the value of max-allowable-numa-nodes is more than the default recommended value", "max-allowable-numa-nodes", optValue, "defaultMaxAllowableNUMANodes", defaultMaxAllowableNUMANodes)
+ 			}
+ 			opts.MaxAllowableNUMANodes = optValue
++		case NUMAAllocationStrategy:
++			if !numaAllocationStrategies.Has(value) {
++				return opts, fmt.Errorf("bad value for option %q: %q must be one of %q", name, value, sets.List(numaAllocationStrategies))
++			}
++			opts.NUMAAllocationStrategy = value
++		case NUMAScoreWeights:
++			weights, err := parseNUMAScoreWeights(value)
++			if err != nil {
++				return opts, fmt.Errorf("bad value for option %q: %w", name, err)
++			}
++			opts.NUMAScoreWeights = weights
+ 		default:
+-			// this should never be reached, we already detect unknown options,
+-			// but we keep it as further safety.
+-			return opts, fmt.Errorf("unsupported topologymanager option: %q (%s)", name, value)
++			// Recognized options added to alpha/betaOptions sets (by tests or future
++			// features) that don't have implementation yet are silently ignored rather
++			// than failing. This allows feature-gate tests to register dummy options.
++			if alphaOptions.Has(name) || betaOptions.Has(name) {
++				// No-op: option was recognized but has no behavior yet
++			} else {
++				return opts, fmt.Errorf("unsupported topologymanager option: %q (%s)", name, value)
++			}
+ 		}
+ 	}
++	// Apply defaults when numa-score-weights is empty or unset, following
++	// the NodeResourcesFit pattern: cpu and memory with equal weight.
++	if len(opts.NUMAScoreWeights) == 0 {
++		opts.NUMAScoreWeights = defaultNUMAScoreWeights()
++	}
+ 	return opts, nil
+ }
+diff --git a/pkg/kubelet/cm/topologymanager/policy_options_test.go b/pkg/kubelet/cm/topologymanager/policy_options_test.go
+index b93ee8805b12c..c8987c6b51481 100644
+--- a/pkg/kubelet/cm/topologymanager/policy_options_test.go
++++ b/pkg/kubelet/cm/topologymanager/policy_options_test.go
+@@ -18,6 +18,7 @@ package topologymanager
+ 
+ import (
+ 	"fmt"
++	"reflect"
+ 	"strings"
+ 	"testing"
+ 
+@@ -51,8 +52,10 @@ func TestNewTopologyManagerOptions(t *testing.T) {
+ 		{
+ 			description: "return TopologyManagerOptions with PreferClosestNUMA set to true",
+ 			expectedOptions: PolicyOptions{
+-				PreferClosestNUMA:     true,
+-				MaxAllowableNUMANodes: 8,
++				PreferClosestNUMA:      true,
++				MaxAllowableNUMANodes:  8,
++				NUMAAllocationStrategy: NUMAAllocationStrategyNone,
++				NUMAScoreWeights:       map[string]int{"cpu": 1, "memory": 1},
+ 			},
+ 			policyOptions: map[string]string{
+ 				PreferClosestNUMANodes: "true",
+@@ -62,7 +65,9 @@ func TestNewTopologyManagerOptions(t *testing.T) {
+ 		{
+ 			description: "return TopologyManagerOptions with MaxAllowableNUMANodes set to 12",
+ 			expectedOptions: PolicyOptions{
+-				MaxAllowableNUMANodes: 12,
++				MaxAllowableNUMANodes:  12,
++				NUMAAllocationStrategy: NUMAAllocationStrategyNone,
++				NUMAScoreWeights:       map[string]int{"cpu": 1, "memory": 1},
+ 			},
+ 			policyOptions: map[string]string{
+ 				MaxAllowableNUMANodes: "12",
+@@ -71,7 +76,9 @@ func TestNewTopologyManagerOptions(t *testing.T) {
+ 		{
+ 			description: "return empty TopologyManagerOptions",
+ 			expectedOptions: PolicyOptions{
+-				MaxAllowableNUMANodes: 8,
++				MaxAllowableNUMANodes:  8,
++				NUMAAllocationStrategy: NUMAAllocationStrategyNone,
++				NUMAScoreWeights:       map[string]int{"cpu": 1, "memory": 1},
+ 			},
+ 		},
+ 		{
+@@ -97,8 +104,10 @@ func TestNewTopologyManagerOptions(t *testing.T) {
+ 				fancyBetaOption: "true",
+ 			},
+ 			expectedOptions: PolicyOptions{
+-				PreferClosestNUMA:     false,
+-				MaxAllowableNUMANodes: 8,
++				PreferClosestNUMA:      false,
++				MaxAllowableNUMANodes:  8,
++				NUMAAllocationStrategy: NUMAAllocationStrategyNone,
++				NUMAScoreWeights:       map[string]int{"cpu": 1, "memory": 1},
+ 			},
+ 		},
+ 		{
+@@ -117,8 +126,10 @@ func TestNewTopologyManagerOptions(t *testing.T) {
+ 				fancyAlphaOption: "true",
+ 			},
+ 			expectedOptions: PolicyOptions{
+-				PreferClosestNUMA:     false,
+-				MaxAllowableNUMANodes: 8,
++				PreferClosestNUMA:      false,
++				MaxAllowableNUMANodes:  8,
++				NUMAAllocationStrategy: NUMAAllocationStrategyNone,
++				NUMAScoreWeights:       map[string]int{"cpu": 1, "memory": 1},
+ 			},
+ 		},
+ 		{
+@@ -128,6 +139,146 @@ func TestNewTopologyManagerOptions(t *testing.T) {
+ 			},
+ 			expectedErr: fmt.Errorf("topology manager policy alpha-level options not enabled,"),
+ 		},
++		{
++			description:       "return TopologyManagerOptions with NUMAAllocationStrategy set to most-allocated",
++			featureGate:       pkgfeatures.TopologyManagerPolicyAlphaOptions,
++			featureGateEnable: true,
++			policyOptions: map[string]string{
++				NUMAAllocationStrategy: NUMAAllocationStrategyMostAllocated,
++			},
++			expectedOptions: PolicyOptions{
++				MaxAllowableNUMANodes:  8,
++				NUMAAllocationStrategy: NUMAAllocationStrategyMostAllocated,
++				NUMAScoreWeights:       map[string]int{"cpu": 1, "memory": 1},
++			},
++		},
++		{
++			description:       "return TopologyManagerOptions with NUMAAllocationStrategy set to least-allocated",
++			featureGate:       pkgfeatures.TopologyManagerPolicyAlphaOptions,
++			featureGateEnable: true,
++			policyOptions: map[string]string{
++				NUMAAllocationStrategy: NUMAAllocationStrategyLeastAllocated,
++			},
++			expectedOptions: PolicyOptions{
++				MaxAllowableNUMANodes:  8,
++				NUMAAllocationStrategy: NUMAAllocationStrategyLeastAllocated,
++				NUMAScoreWeights:       map[string]int{"cpu": 1, "memory": 1},
++			},
++		},
++		{
++			description:       "return TopologyManagerOptions with NUMAAllocationStrategy set to none",
++			featureGate:       pkgfeatures.TopologyManagerPolicyAlphaOptions,
++			featureGateEnable: true,
++			policyOptions: map[string]string{
++				NUMAAllocationStrategy: NUMAAllocationStrategyNone,
++			},
++			expectedOptions: PolicyOptions{
++				MaxAllowableNUMANodes:  8,
++				NUMAAllocationStrategy: NUMAAllocationStrategyNone,
++				NUMAScoreWeights:       map[string]int{"cpu": 1, "memory": 1},
++			},
++		},
++		{
++			description:       "fail to parse options with an empty NUMAAllocationStrategy",
++			featureGate:       pkgfeatures.TopologyManagerPolicyAlphaOptions,
++			featureGateEnable: true,
++			policyOptions: map[string]string{
++				NUMAAllocationStrategy: "",
++			},
++			expectedErr: fmt.Errorf("bad value for option"),
++		},
++		{
++			description:       "fail to parse options with unknown NUMAAllocationStrategy",
++			featureGate:       pkgfeatures.TopologyManagerPolicyAlphaOptions,
++			featureGateEnable: true,
++			policyOptions: map[string]string{
++				NUMAAllocationStrategy: "most-allocated-ish",
++			},
++			expectedErr: fmt.Errorf("bad value for option"),
++		},
++		{
++			description:       "fail to parse options with a NUMAAllocationStrategy differing only in case",
++			featureGate:       pkgfeatures.TopologyManagerPolicyAlphaOptions,
++			featureGateEnable: true,
++			policyOptions: map[string]string{
++				NUMAAllocationStrategy: "Most-Allocated",
++			},
++			expectedErr: fmt.Errorf("bad value for option"),
++		},
++		{
++			description: "NUMAAllocationStrategy is rejected unless the alpha options gate is on",
++			featureGate: pkgfeatures.TopologyManagerPolicyAlphaOptions,
++			policyOptions: map[string]string{
++				NUMAAllocationStrategy: NUMAAllocationStrategyMostAllocated,
++			},
++			expectedErr: fmt.Errorf("topology manager policy alpha-level options not enabled,"),
++		},
++		{
++			description:       "return TopologyManagerOptions with NUMAScoreWeights parsed",
++			featureGate:       pkgfeatures.TopologyManagerPolicyAlphaOptions,
++			featureGateEnable: true,
++			policyOptions: map[string]string{
++				NUMAScoreWeights: "cpu=3,memory=1,nvidia.com/gpu=6",
++			},
++			expectedOptions: PolicyOptions{
++				MaxAllowableNUMANodes:  8,
++				NUMAAllocationStrategy: NUMAAllocationStrategyNone,
++				NUMAScoreWeights:       map[string]int{"cpu": 3, "memory": 1, "nvidia.com/gpu": 6},
++			},
++		},
++		{
++			description:       "NUMAScoreWeights alongside NUMAAllocationStrategy",
++			featureGate:       pkgfeatures.TopologyManagerPolicyAlphaOptions,
++			featureGateEnable: true,
++			policyOptions: map[string]string{
++				NUMAAllocationStrategy: NUMAAllocationStrategyLeastAllocated,
++				NUMAScoreWeights:       "cpu=0,memory=0",
++			},
++			expectedOptions: PolicyOptions{
++				MaxAllowableNUMANodes:  8,
++				NUMAAllocationStrategy: NUMAAllocationStrategyLeastAllocated,
++				NUMAScoreWeights:       map[string]int{"cpu": 0, "memory": 0},
++			},
++		},
++		{
++			description:       "an empty NUMAScoreWeights gets defaults (NodeResourcesFit pattern)",
++			featureGate:       pkgfeatures.TopologyManagerPolicyAlphaOptions,
++			featureGateEnable: true,
++			policyOptions: map[string]string{
++				NUMAScoreWeights: "",
++			},
++			expectedOptions: PolicyOptions{
++				MaxAllowableNUMANodes:  8,
++				NUMAAllocationStrategy: NUMAAllocationStrategyNone,
++				NUMAScoreWeights:       map[string]int{"cpu": 1, "memory": 1},
++			},
++		},
++		{
++			description:       "fail to parse options with a malformed NUMAScoreWeights",
++			featureGate:       pkgfeatures.TopologyManagerPolicyAlphaOptions,
++			featureGateEnable: true,
++			policyOptions: map[string]string{
++				NUMAScoreWeights: "cpu:3",
++			},
++			expectedErr: fmt.Errorf("bad value for option"),
++		},
++		{
++			description:       "fail to parse options with an out-of-range NUMAScoreWeights",
++			featureGate:       pkgfeatures.TopologyManagerPolicyAlphaOptions,
++			featureGateEnable: true,
++			policyOptions: map[string]string{
++				NUMAScoreWeights: "cpu=101",
++			},
++			expectedErr: fmt.Errorf("must be in range [0, 100]"),
++		},
++		{
++			description: "NUMAScoreWeights is rejected unless the alpha options gate is on",
++			featureGate: pkgfeatures.TopologyManagerPolicyAlphaOptions,
++			policyOptions: map[string]string{
++				NUMAScoreWeights: "cpu=3,memory=1",
++			},
++			expectedErr: fmt.Errorf("topology manager policy alpha-level options not enabled,"),
++		},
+ 	}
+ 
+ 	setTopologyManagerOptionsDuringTest(t, betaOptions, fancyBetaOption)
+@@ -150,13 +301,191 @@ func TestNewTopologyManagerOptions(t *testing.T) {
+ 				return
+ 			}
+ 
+-			if opts != tcase.expectedOptions {
++			if !reflect.DeepEqual(opts, tcase.expectedOptions) {
+ 				t.Errorf("Expected TopologyManagerOptions to equal %v, not %v", tcase.expectedOptions, opts)
+ 			}
+ 		})
+ 	}
+ }
+ 
++// TestParseAndValidateNUMAScoreWeights covers every row of the validation
++// table in the KEP: the accepted forms of the weight string, and each way one
++// can be malformed. Parsing and validation are exercised as a pair because
++// that is how NewPolicyOptions uses them — a string is only accepted when both
++// succeed.
++func TestParseAndValidateNUMAScoreWeights(t *testing.T) {
++	testCases := []struct {
++		description     string
++		raw             string
++		expectedWeights map[string]int
++		expectedErr     string
++	}{
++		{
++			description:     "simple ratios",
++			raw:             "cpu=3,memory=1",
++			expectedWeights: map[string]int{"cpu": 3, "memory": 1},
++		},
++		{
++			description:     "larger ratios are equivalent, only the proportions matter",
++			raw:             "cpu=30,memory=10,nvidia.com/gpu=60",
++			expectedWeights: map[string]int{"cpu": 30, "memory": 10, "nvidia.com/gpu": 60},
++		},
++		{
++			description:     "device resource names survive the slash and the dots",
++			raw:             "nvidia.com/gpu=6,intel.com/sriov-nic=2,cpu=3",
++			expectedWeights: map[string]int{"nvidia.com/gpu": 6, "intel.com/sriov-nic": 2, "cpu": 3},
++		},
++		{
++			description:     "a single resource, the rest left at the default weight",
++			raw:             "nvidia.com/gpu=10",
++			expectedWeights: map[string]int{"nvidia.com/gpu": 10},
++		},
++		{
++			// Resource names reach the weight lookup exactly as the providers
++			// report them, so the parser must not fold the case it is given.
++			// Lower-casing would break hugepages, whose names carry the page
++			// size (e.g., "hugepages-2Mi"), and extended resources may have
++			// uppercase in the name part (e.g., "example.com/GPU"). Native
++			// resources like cpu must be lowercase.
++			description:     "resource names keep the case they were written in",
++			raw:             "cpu=5,hugepages-2Mi=7,example.com/GPU=3",
++			expectedWeights: map[string]int{"cpu": 5, "hugepages-2Mi": 7, "example.com/GPU": 3},
++		},
++		{
++			description:     "weight 0 is accepted as an explicit exclusion",
++			raw:             "nvidia.com/gpu=10,cpu=0",
++			expectedWeights: map[string]int{"nvidia.com/gpu": 10, "cpu": 0},
++		},
++		{
++			description:     "the bounds of the accepted range are inclusive",
++			raw:             "cpu=0,memory=100",
++			expectedWeights: map[string]int{"cpu": 0, "memory": 100},
++		},
++		{
++			description:     "an empty value means no weights",
++			raw:             "",
++			expectedWeights: map[string]int{},
++		},
++		{
++			description:     "surrounding whitespace is tolerated",
++			raw:             " cpu = 3 , memory = 1 ",
++			expectedWeights: map[string]int{"cpu": 3, "memory": 1},
++		},
++		{
++			description:     "a trailing comma is tolerated",
++			raw:             "cpu=3,",
++			expectedWeights: map[string]int{"cpu": 3},
++		},
++		{
++			description: "reject a negative weight",
++			raw:         "cpu=-5",
++			expectedErr: `invalid weight entry "cpu=-5": weight must be in range [0, 100]`,
++		},
++		{
++			description: "reject a weight above the range",
++			raw:         "cpu=150",
++			expectedErr: `invalid weight entry "cpu=150": weight must be in range [0, 100]`,
++		},
++		{
++			description: "reject a fractional weight",
++			raw:         "cpu=3.5",
++			expectedErr: "invalid weight value",
++		},
++		{
++			description: "reject a non-numeric weight",
++			raw:         "cpu=abc",
++			expectedErr: "invalid weight value",
++		},
++		{
++			description: "reject an entry with no separator",
++			raw:         "cpu:5",
++			expectedErr: "expected resource=weight",
++		},
++		{
++			description: "reject an empty resource name",
++			raw:         "=5",
++			expectedErr: "empty resource name",
++		},
++		{
++			description: "reject a malformed entry alongside a valid one",
++			raw:         "cpu=3,memory",
++			expectedErr: "expected resource=weight",
++		},
++		{
++			description: "reject duplicate resource entries",
++			raw:         "cpu=3,memory=1,cpu=5",
++			expectedErr: `duplicate resource "cpu"`,
++		},
++		{
++			description: "reject typo in native resource name",
++			raw:         "cpuu=3",
++			expectedErr: "must be a known native resource",
++		},
++		{
++			description: "reject invalid native resource name with special characters",
++			raw:         "cpu%invalid=3",
++			expectedErr: "must be a known native resource",
++		},
++		{
++			description: "reject invalid native resource name starting with dash",
++			raw:         "-cpu=3",
++			expectedErr: "must be a known native resource",
++		},
++		{
++			description: "reject invalid extended resource name with double dots",
++			raw:         "nvidia..com/gpu=3",
++			expectedErr: "invalid resource name",
++		},
++		{
++			description: "reject invalid extended resource name with multiple slashes",
++			raw:         "nvidia.com/gpu/extra=3",
++			expectedErr: "invalid resource name",
++		},
++		{
++			description: "reject resource name with requests. prefix",
++			raw:         "requests.cpu=3",
++			expectedErr: "invalid resource name",
++		},
++	}
++
++	for _, tcase := range testCases {
++		t.Run(tcase.description, func(t *testing.T) {
++			weights, err := parseNUMAScoreWeights(tcase.raw)
++
++			if tcase.expectedErr != "" {
++				if err == nil {
++					t.Fatalf("expected an error containing %q, got none (weights=%v)", tcase.expectedErr, weights)
++				}
++				if !strings.Contains(err.Error(), tcase.expectedErr) {
++					t.Errorf("Unexpected error message. Have: %s, wants %s", err.Error(), tcase.expectedErr)
++				}
++				return
++			}
++
++			if err != nil {
++				t.Fatalf("unexpected error: %v", err)
++			}
++			if !reflect.DeepEqual(weights, tcase.expectedWeights) {
++				t.Errorf("Expected weights to equal %v, not %v", tcase.expectedWeights, weights)
++			}
++		})
++	}
++}
++
++// TestNUMAScoreWeightsScaleInvariance pins the property the option
++// documentation rests on: weights are not validated against their sum, so
++// proportionally equivalent strings are equally acceptable however large the
++// numbers get.
++func TestNUMAScoreWeightsScaleInvariance(t *testing.T) {
++	for _, raw := range []string{"cpu=3,memory=1", "cpu=30,memory=10", "cpu=90,memory=30"} {
++		t.Run(raw, func(t *testing.T) {
++			if _, err := parseNUMAScoreWeights(raw); err != nil {
++				t.Errorf("unexpected error: %v", err)
++			}
++		})
++	}
++}
++
+ func setTopologyManagerOptionsDuringTest(t *testing.T, optionGroup sets.Set[string], opts ...string) {
+ 	t.Helper()
+ 	t.Cleanup(func() {
+@@ -179,6 +508,14 @@ func TestPolicyDefaultsAvailable(t *testing.T) {
+ 			option:            MaxAllowableNUMANodes,
+ 			expectedAvailable: true,
+ 		},
++		{
++			option:            NUMAAllocationStrategy,
++			expectedAvailable: false,
++		},
++		{
++			option:            NUMAScoreWeights,
++			expectedAvailable: false,
++		},
+ 	}
+ 	for _, testCase := range testCases {
+ 		t.Run(testCase.option, func(t *testing.T) {
+@@ -253,6 +590,30 @@ func TestPolicyOptionsAvailable(t *testing.T) {
+ 			featureGateEnable: false,
+ 			expectedAvailable: false,
+ 		},
++		{
++			option:            NUMAAllocationStrategy,
++			featureGate:       pkgfeatures.TopologyManagerPolicyAlphaOptions,
++			featureGateEnable: true,
++			expectedAvailable: true,
++		},
++		{
++			option:            NUMAAllocationStrategy,
++			featureGate:       pkgfeatures.TopologyManagerPolicyAlphaOptions,
++			featureGateEnable: false,
++			expectedAvailable: false,
++		},
++		{
++			option:            NUMAScoreWeights,
++			featureGate:       pkgfeatures.TopologyManagerPolicyAlphaOptions,
++			featureGateEnable: true,
++			expectedAvailable: true,
++		},
++		{
++			option:            NUMAScoreWeights,
++			featureGate:       pkgfeatures.TopologyManagerPolicyAlphaOptions,
++			featureGateEnable: false,
++			expectedAvailable: false,
++		},
+ 	}
+ 	setTopologyManagerOptionsDuringTest(t, betaOptions, fancyBetaOption)
+ 	setTopologyManagerOptionsDuringTest(t, alphaOptions, fancyAlphaOption)
+diff --git a/pkg/kubelet/cm/topologymanager/policy_restricted.go b/pkg/kubelet/cm/topologymanager/policy_restricted.go
+index 8ec5de8b8d956..2d643dab3ed91 100644
+--- a/pkg/kubelet/cm/topologymanager/policy_restricted.go
++++ b/pkg/kubelet/cm/topologymanager/policy_restricted.go
+@@ -36,6 +36,10 @@ func (p *restrictedPolicy) Name() string {
+ 	return PolicyRestricted
+ }
+ 
++func (p *restrictedPolicy) UsesHintScores() bool {
++	return usesHintScores(p.opts)
++}
++
+ func (p *restrictedPolicy) canAdmitPodResult(hint *TopologyHint) bool {
+ 	return hint.Preferred
+ }
+diff --git a/pkg/kubelet/cm/topologymanager/policy_single_numa_node.go b/pkg/kubelet/cm/topologymanager/policy_single_numa_node.go
+index 1c3be1abc99c6..c256ffa19424e 100644
+--- a/pkg/kubelet/cm/topologymanager/policy_single_numa_node.go
++++ b/pkg/kubelet/cm/topologymanager/policy_single_numa_node.go
+@@ -38,16 +38,22 @@ func (p *singleNumaNodePolicy) Name() string {
+ 	return PolicySingleNumaNode
+ }
+ 
++func (p *singleNumaNodePolicy) UsesHintScores() bool {
++	return usesHintScores(p.opts)
++}
++
+ func (p *singleNumaNodePolicy) canAdmitPodResult(hint *TopologyHint) bool {
+ 	return hint.Preferred
+ }
+ 
+-// Return hints that have valid bitmasks with exactly one bit set.
+-func filterSingleNumaHints(allResourcesHints [][]TopologyHint) [][]TopologyHint {
+-	var filteredResourcesHints [][]TopologyHint
+-	for _, oneResourceHints := range allResourcesHints {
++// Return hints that have valid bitmasks with exactly one bit set. One entry is
++// returned per entry of allResourcesHints, keeping each resource's name with
++// the hints that survive the filter.
++func filterSingleNumaHints(allResourcesHints []resourceHints) []resourceHints {
++	var filteredResourcesHints []resourceHints
++	for _, oneResource := range allResourcesHints {
+ 		var filtered []TopologyHint
+-		for _, hint := range oneResourceHints {
++		for _, hint := range oneResource.hints {
+ 			if hint.NUMANodeAffinity == nil && hint.Preferred {
+ 				filtered = append(filtered, hint)
+ 			}
+@@ -55,7 +61,10 @@ func filterSingleNumaHints(allResourcesHints [][]TopologyHint) [][]TopologyHint
+ 				filtered = append(filtered, hint)
+ 			}
+ 		}
+-		filteredResourcesHints = append(filteredResourcesHints, filtered)
++		filteredResourcesHints = append(filteredResourcesHints, resourceHints{
++			resource: oneResource.resource,
++			hints:    filtered,
++		})
+ 	}
+ 	return filteredResourcesHints
+ }
+diff --git a/pkg/kubelet/cm/topologymanager/policy_single_numa_node_test.go b/pkg/kubelet/cm/topologymanager/policy_single_numa_node_test.go
+index 1be8243dc7d8b..d3c04a250b4bc 100644
+--- a/pkg/kubelet/cm/topologymanager/policy_single_numa_node_test.go
++++ b/pkg/kubelet/cm/topologymanager/policy_single_numa_node_test.go
+@@ -147,14 +147,66 @@ func TestPolicySingleNumaNodeFilterHints(t *testing.T) {
+ 	}
+ 
+ 	for _, tc := range tcases {
+-		actual := filterSingleNumaHints(tc.allResources)
+-		if !reflect.DeepEqual(tc.expectedResources, actual) {
++		actual := filterSingleNumaHints(unnamedHintLists(tc.allResources))
++		expected := unnamedHintLists(tc.expectedResources)
++		if !reflect.DeepEqual(expected, actual) {
+ 			t.Errorf("Test Case: %s", tc.name)
+-			t.Errorf("Expected result to be %v, got %v", tc.expectedResources, actual)
++			t.Errorf("Expected result to be %v, got %v", expected, actual)
+ 		}
+ 	}
+ }
+ 
++// TestPolicySingleNumaNodeFilterHintsKeepsResourceNames checks that the filter
++// returns one entry per input entry, in order, still carrying the name of the
++// resource the hints came from. The merge relies on that to attribute a hint
++// in a permutation back to its resource.
++func TestPolicySingleNumaNodeFilterHintsKeepsResourceNames(t *testing.T) {
++	input := []resourceHints{
++		{
++			resource: "cpu",
++			hints: []TopologyHint{
++				{NUMANodeAffinity: NewTestBitMask(0), Preferred: true},
++				{NUMANodeAffinity: NewTestBitMask(0, 1), Preferred: false},
++			},
++		},
++		{
++			// Everything is filtered out, but the entry and its name stay.
++			resource: "nvidia.com/gpu",
++			hints: []TopologyHint{
++				{NUMANodeAffinity: NewTestBitMask(0, 1), Preferred: false},
++			},
++		},
++		{
++			// A provider with no preference at all names no resource.
++			hints: []TopologyHint{
++				{NUMANodeAffinity: nil, Preferred: true},
++			},
++		},
++	}
++
++	expected := []resourceHints{
++		{
++			resource: "cpu",
++			hints: []TopologyHint{
++				{NUMANodeAffinity: NewTestBitMask(0), Preferred: true},
++			},
++		},
++		{
++			resource: "nvidia.com/gpu",
++		},
++		{
++			hints: []TopologyHint{
++				{NUMANodeAffinity: nil, Preferred: true},
++			},
++		},
++	}
++
++	actual := filterSingleNumaHints(input)
++	if !reflect.DeepEqual(expected, actual) {
++		t.Errorf("Expected result to be %v, got %v", expected, actual)
++	}
++}
++
+ func TestPolicySingleNumaNodeMerge(t *testing.T) {
+ 	numaInfo := commonNUMAInfoFourNodes()
+ 	policy := singleNumaNodePolicy{numaInfo: numaInfo, opts: PolicyOptions{}}
+diff --git a/pkg/kubelet/cm/topologymanager/policy_test.go b/pkg/kubelet/cm/topologymanager/policy_test.go
+index 39484c6a784e3..78a70ca93ea80 100644
+--- a/pkg/kubelet/cm/topologymanager/policy_test.go
++++ b/pkg/kubelet/cm/topologymanager/policy_test.go
+@@ -17,11 +17,15 @@ limitations under the License.
+ package topologymanager
+ 
+ import (
++	"fmt"
+ 	"reflect"
+ 	"testing"
+ 
+ 	"k8s.io/api/core/v1"
++	utilfeature "k8s.io/apiserver/pkg/util/feature"
++	featuregatetesting "k8s.io/component-base/featuregate/testing"
+ 	"k8s.io/ktesting"
++	pkgfeatures "k8s.io/kubernetes/pkg/features"
+ 	"k8s.io/kubernetes/pkg/kubelet/cm/topologymanager/bitmask"
+ 	"k8s.io/kubernetes/pkg/kubelet/lifecycle"
+ )
+@@ -32,6 +36,53 @@ type policyMergeTestCase struct {
+ 	expected TopologyHint
+ }
+ 
++// unnamedHintLists turns bare hint lists into resourceHints with no resource
++// names attached, for the tests which exercise the merge arithmetic and do not
++// care which resource a hint came from.
++func unnamedHintLists(hintLists [][]TopologyHint) []resourceHints {
++	if hintLists == nil {
++		return nil
++	}
++	all := make([]resourceHints, 0, len(hintLists))
++	for _, hints := range hintLists {
++		all = append(all, resourceHints{hints: hints})
++	}
++	return all
++}
++
++// namedHintLists pairs each hint list with the resource it came from.
++// resources[i] names hintLists[i]; a name missing from resources is left empty,
++// which is what a provider with no preference at all contributes.
++func namedHintLists(resources []string, hintLists [][]TopologyHint) []resourceHints {
++	all := unnamedHintLists(hintLists)
++	for i := range all {
++		if i < len(resources) {
++			all[i].resource = resources[i]
++		}
++	}
++	return all
++}
++
++// mergerForPermutation builds a HintMerger which can score the given
++// permutation directly, without going through Merge. The permutation's i-th
++// element is attributed to resources[i], mirroring what iterating over
++// m.Hints would have produced; a name missing from resources is left empty,
++// which is what a provider with no preference at all contributes.
++func mergerForPermutation(resources []string, permutation []TopologyHint, weights map[string]int) HintMerger {
++	hints := make([]resourceHints, len(permutation))
++	for i := range permutation {
++		if i < len(resources) {
++			hints[i].resource = resources[i]
++		}
++		hints[i].hints = []TopologyHint{permutation[i]}
++	}
++	// Apply defaults if weights is nil, matching NewPolicyOptions behavior
++	if weights == nil {
++		weights = defaultNUMAScoreWeights()
++	}
++	return HintMerger{Hints: hints, ScoreWeights: weights}
++}
++
+ func commonPolicyMergeTestCases(_ []int) []policyMergeTestCase {
+ 	return []policyMergeTestCase{
+ 		{
+@@ -1362,7 +1413,7 @@ func TestMaxOfMinAffinityCounts(t *testing.T) {
+ 
+ 	for _, tc := range tcases {
+ 		t.Run("", func(t *testing.T) {
+-			result := maxOfMinAffinityCounts(tc.hints)
++			result := maxOfMinAffinityCounts(unnamedHintLists(tc.hints))
+ 			if result != tc.expected {
+ 				t.Errorf("Expected result to be %v, got %v", tc.expected, result)
+ 			}
+@@ -1558,7 +1609,7 @@ func TestCompareHintsNarrowest(t *testing.T) {
+ 	for _, tc := range tcases {
+ 		t.Run(tc.description, func(t *testing.T) {
+ 			numaInfo := &NUMAInfo{}
+-			merger := NewHintMerger(numaInfo, [][]TopologyHint{}, PolicyBestEffort, PolicyOptions{})
++			merger := NewHintMerger(numaInfo, nil, PolicyBestEffort, PolicyOptions{})
+ 			merger.BestNonPreferredAffinityCount = tc.bestNonPreferredAffinityCount
+ 
+ 			result := merger.compare(tc.current, tc.candidate)
+@@ -1613,6 +1664,115 @@ func commonNUMAInfoEightNodes() *NUMAInfo {
+ 	}
+ }
+ 
++// TestFilterProvidersHints checks that each entry filterProvidersHints returns
++// carries the hints together with the name of the resource they came from.
++// Providers are iterated as maps, so the order of the entries is not fixed and
++// the expectations are keyed by resource name rather than by position. A name
++// maps to a list of hint lists because the same name can occur more than once.
++func TestFilterProvidersHints(t *testing.T) {
++	tcases := []struct {
++		name          string
++		providersHint []map[string][]TopologyHint
++		expected      map[string][][]TopologyHint
++	}{
++		{
++			name:          "no providers",
++			providersHint: nil,
++			expected:      map[string][][]TopologyHint{},
++		},
++		{
++			name:          "provider with no preference for any resource",
++			providersHint: []map[string][]TopologyHint{nil},
++			expected: map[string][][]TopologyHint{
++				"": {{{NUMANodeAffinity: nil, Preferred: true}}},
++			},
++		},
++		{
++			// Every provider with nothing to say contributes an entry under
++			// the empty name, so a pod which pins neither CPUs nor memory nor
++			// devices produces several of them. Each is an independent axis of
++			// the merge permutation and all of them have to survive, which is
++			// why the result is a slice and not a map keyed by resource name.
++			name:          "several providers with no preference for any resource",
++			providersHint: []map[string][]TopologyHint{nil, nil, nil},
++			expected: map[string][][]TopologyHint{
++				"": {
++					{{NUMANodeAffinity: nil, Preferred: true}},
++					{{NUMANodeAffinity: nil, Preferred: true}},
++					{{NUMANodeAffinity: nil, Preferred: true}},
++				},
++			},
++		},
++		{
++			name: "provider with no preference for a resource",
++			providersHint: []map[string][]TopologyHint{
++				{"cpu": nil},
++			},
++			expected: map[string][][]TopologyHint{
++				"cpu": {{{NUMANodeAffinity: nil, Preferred: true}}},
++			},
++		},
++		{
++			name: "provider with no possible affinity for a resource",
++			providersHint: []map[string][]TopologyHint{
++				{"cpu": {}},
++			},
++			expected: map[string][][]TopologyHint{
++				"cpu": {{{NUMANodeAffinity: nil, Preferred: false}}},
++			},
++		},
++		{
++			name: "several resources from several providers",
++			providersHint: []map[string][]TopologyHint{
++				{
++					"cpu": {
++						{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 20},
++						{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 40},
++					},
++				},
++				{
++					"memory": {
++						{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 60},
++					},
++					"nvidia.com/gpu": {
++						{NUMANodeAffinity: NewTestBitMask(0), Preferred: false, Score: 80},
++					},
++				},
++				nil,
++			},
++			expected: map[string][][]TopologyHint{
++				"cpu": {{
++					{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 20},
++					{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 40},
++				}},
++				"memory": {{
++					{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 60},
++				}},
++				"nvidia.com/gpu": {{
++					{NUMANodeAffinity: NewTestBitMask(0), Preferred: false, Score: 80},
++				}},
++				"": {{{NUMANodeAffinity: nil, Preferred: true}}},
++			},
++		},
++	}
++
++	logger, _ := ktesting.NewTestContext(t)
++
++	for _, tc := range tcases {
++		t.Run(tc.name, func(t *testing.T) {
++			filtered := filterProvidersHints(logger, tc.providersHint)
++
++			got := map[string][][]TopologyHint{}
++			for _, oneResource := range filtered {
++				got[oneResource.resource] = append(got[oneResource.resource], oneResource.hints)
++			}
++			if !reflect.DeepEqual(got, tc.expected) {
++				t.Errorf("Expected hints per resource to be %v, got %v", tc.expected, got)
++			}
++		})
++	}
++}
++
+ func TestAggregateHintScores(t *testing.T) {
+ 	tcases := []struct {
+ 		name          string
+@@ -1722,7 +1882,16 @@ func TestAggregateHintScores(t *testing.T) {
+ 
+ 	for _, tc := range tcases {
+ 		t.Run(tc.name, func(t *testing.T) {
+-			score, ok := aggregateHintScores(tc.permutation)
++			// Provide resource names matching the default weights so hints participate in scoring
++			resources := make([]string, len(tc.permutation))
++			for i := range resources {
++				if i%2 == 0 {
++					resources[i] = "cpu"
++				} else {
++					resources[i] = "memory"
++				}
++			}
++			score, ok := mergerForPermutation(resources, tc.permutation, nil).aggregateHintScores(tc.permutation)
+ 			if score != tc.expectedScore {
+ 				t.Errorf("expected score %d, got %d", tc.expectedScore, score)
+ 			}
+@@ -1778,7 +1947,16 @@ func TestMergePermutationCarriesScore(t *testing.T) {
+ 	for _, tc := range tcases {
+ 		t.Run(tc.name, func(t *testing.T) {
+ 			logger, _ := ktesting.NewTestContext(t)
+-			merged := mergePermutation(logger, defaultAffinity, tc.permutation)
++			// Provide resource names matching the default weights
++			resources := make([]string, len(tc.permutation))
++			for i := range resources {
++				if i%2 == 0 {
++					resources[i] = "cpu"
++				} else {
++					resources[i] = "memory"
++				}
++			}
++			merged := mergerForPermutation(resources, tc.permutation, nil).mergePermutation(logger, defaultAffinity, tc.permutation)
+ 			if merged.Score != tc.expectedScore {
+ 				t.Errorf("expected merged Score %d, got %d", tc.expectedScore, merged.Score)
+ 			}
+@@ -1792,7 +1970,7 @@ func TestMergePermutationCarriesScore(t *testing.T) {
+ func TestCompareWinnerUnchangedByScore(t *testing.T) {
+ 	numaInfo := commonNUMAInfoTwoNodes()
+ 	hints := [][]TopologyHint{}
+-	merger := NewHintMerger(numaInfo, hints, PolicyBestEffort, PolicyOptions{})
++	merger := NewHintMerger(numaInfo, unnamedHintLists(hints), PolicyBestEffort, PolicyOptions{})
+ 
+ 	tcases := []struct {
+ 		name          string
+@@ -1848,3 +2026,1037 @@ func TestCompareWinnerUnchangedByScore(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestCompareNUMAAffinityMasksWithAllocationStrategy(t *testing.T) {
++	numaInfo := commonNUMAInfoTwoNodes()
++
++	// Both masks are a single node, so the structural comparison rates them
++	// equally and the allocation strategy decides. Narrowest resolves such a
++	// tie in favour of the mask with the lower-numbered bits set, which is
++	// what the strategy has to override to be observable here.
++	current := &TopologyHint{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 20}
++	candidate := &TopologyHint{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 80}
++
++	tcases := []struct {
++		description string
++		strategy    string
++		gateEnabled bool
++		expected    string
++	}{
++		{
++			description: "most-allocated packs onto the higher scoring hint",
++			strategy:    NUMAAllocationStrategyMostAllocated,
++			gateEnabled: true,
++			expected:    "candidate",
++		},
++		{
++			description: "the none strategy leaves the structural comparison alone",
++			strategy:    NUMAAllocationStrategyNone,
++			gateEnabled: true,
++			expected:    "current",
++		},
++		{
++			description: "an unset strategy leaves the structural comparison alone",
++			gateEnabled: true,
++			expected:    "current",
++		},
++	}
++
++	for _, tc := range tcases {
++		t.Run(tc.description, func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.TopologyManagerPolicyAlphaOptions, tc.gateEnabled)
++
++			opts := PolicyOptions{NUMAAllocationStrategy: tc.strategy}
++			merger := NewHintMerger(numaInfo, nil, PolicySingleNumaNode, opts)
++
++			result := merger.CompareNUMAAffinityMasks(current, candidate)
++			if tc.expected == "current" && result != current {
++				t.Errorf("Expected result to be %v, got %v", current, result)
++			}
++			if tc.expected == "candidate" && result != candidate {
++				t.Errorf("Expected result to be %v, got %v", candidate, result)
++			}
++		})
++	}
++}
++
++func TestCompareHintScores(t *testing.T) {
++	tcases := []struct {
++		description string
++		strategy    string
++		current     int64
++		candidate   int64
++		expected    string
++	}{
++		{
++			description: "most-allocated prefers the higher score",
++			strategy:    NUMAAllocationStrategyMostAllocated,
++			current:     40,
++			candidate:   80,
++			expected:    "candidate",
++		},
++		{
++			description: "most-allocated keeps the higher scoring incumbent",
++			strategy:    NUMAAllocationStrategyMostAllocated,
++			current:     80,
++			candidate:   40,
++			expected:    "current",
++		},
++		{
++			description: "least-allocated prefers the lower score",
++			strategy:    NUMAAllocationStrategyLeastAllocated,
++			current:     80,
++			candidate:   40,
++			expected:    "candidate",
++		},
++		{
++			description: "least-allocated keeps the lower scoring incumbent",
++			strategy:    NUMAAllocationStrategyLeastAllocated,
++			current:     40,
++			candidate:   80,
++			expected:    "current",
++		},
++		{
++			description: "equal scores express no preference",
++			strategy:    NUMAAllocationStrategyMostAllocated,
++			current:     50,
++			candidate:   50,
++			expected:    "none",
++		},
++		{
++			description: "an unscored candidate expresses no preference",
++			strategy:    NUMAAllocationStrategyLeastAllocated,
++			current:     50,
++			candidate:   0,
++			expected:    "none",
++		},
++		{
++			description: "an unscored current expresses no preference",
++			strategy:    NUMAAllocationStrategyLeastAllocated,
++			current:     0,
++			candidate:   50,
++			expected:    "none",
++		},
++		{
++			description: "the none strategy expresses no preference",
++			strategy:    NUMAAllocationStrategyNone,
++			current:     40,
++			candidate:   80,
++			expected:    "none",
++		},
++	}
++
++	for _, tc := range tcases {
++		t.Run(tc.description, func(t *testing.T) {
++			current := &TopologyHint{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: tc.current}
++			candidate := &TopologyHint{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: tc.candidate}
++
++			result := compareHintScores(tc.strategy, current, candidate)
++			switch tc.expected {
++			case "current":
++				if result != current {
++					t.Errorf("Expected result to be %v, got %v", current, result)
++				}
++			case "candidate":
++				if result != candidate {
++					t.Errorf("Expected result to be %v, got %v", candidate, result)
++				}
++			case "none":
++				if result != nil {
++					t.Errorf("Expected no preference, got %v", result)
++				}
++			}
++		})
++	}
++}
++
++func TestCompareNUMAAffinityMasksStrategyDoesNotBeatStructure(t *testing.T) {
++	numaInfo := commonNUMAInfoTwoNodes()
++
++	// The wider mask scores higher, but most-allocated must not widen the
++	// affinity: the structural comparison keeps the last word.
++	current := &TopologyHint{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 20}
++	candidate := &TopologyHint{NUMANodeAffinity: NewTestBitMask(0, 1), Preferred: true, Score: 90}
++
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.TopologyManagerPolicyAlphaOptions, true)
++
++	opts := PolicyOptions{NUMAAllocationStrategy: NUMAAllocationStrategyMostAllocated}
++	merger := NewHintMerger(numaInfo, nil, PolicyBestEffort, opts)
++
++	if result := merger.CompareNUMAAffinityMasks(current, candidate); result != current {
++		t.Errorf("Expected the narrowest hint %v to win, got %v", current, result)
++	}
++}
++
++// TestHintMergerWithAllocationStrategy exercises the allocation strategy
++// through a whole merge rather than through CompareNUMAAffinityMasks directly,
++// so that what drives the selection is the aggregated score of a permutation
++// rather than the score of an individual provider hint.
++//
++// Each fixture below deliberately makes the strategy pull against the
++// structural tiebreak. Both Narrowest and Closest resolve equally wide,
++// equally distant masks in favour of the one with the lower-numbered bits set,
++// so a case whose expected winner is also the lower-numbered mask would come
++// out the same with and without the strategy applied and would prove nothing.
++func TestHintMergerWithAllocationStrategy(t *testing.T) {
++	tcases := []struct {
++		description string
++		// numaInfo defaults to commonNUMAInfoTwoNodes, policyName to
++		// PolicySingleNumaNode.
++		numaInfo         *NUMAInfo
++		policyName       string
++		preferClosest    bool
++		strategy         string
++		gateEnabled      bool
++		hints            [][]TopologyHint
++		expectedAffinity bitmask.BitMask
++	}{
++		{
++			description: "most-allocated packs onto the higher scoring node",
++			strategy:    NUMAAllocationStrategyMostAllocated,
++			gateEnabled: true,
++			hints: [][]TopologyHint{
++				{
++					{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 20},
++					{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 80},
++				},
++			},
++			expectedAffinity: NewTestBitMask(1),
++		},
++		{
++			description: "least-allocated spreads onto the lower scoring node",
++			strategy:    NUMAAllocationStrategyLeastAllocated,
++			gateEnabled: true,
++			hints: [][]TopologyHint{
++				{
++					{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 80},
++					{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 20},
++				},
++			},
++			expectedAffinity: NewTestBitMask(1),
++		},
++		{
++			description: "the aggregate across all providers decides the merged hint",
++			strategy:    NUMAAllocationStrategyMostAllocated,
++			gateEnabled: true,
++			// The first provider rates node0 above node1, but the average over
++			// both providers rates node1 higher, and that is what has to win.
++			hints: [][]TopologyHint{
++				{
++					{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 50},
++					{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 90},
++				},
++				{
++					{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 10},
++					{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 70},
++				},
++			},
++			expectedAffinity: NewTestBitMask(1),
++		},
++		{
++			description: "equal scores leave the structural tiebreak in charge",
++			strategy:    NUMAAllocationStrategyMostAllocated,
++			gateEnabled: true,
++			hints: [][]TopologyHint{
++				{
++					{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 50},
++					{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 50},
++				},
++			},
++			expectedAffinity: NewTestBitMask(0),
++		},
++		{
++			description: "an unscored hint does not win least-allocated by default",
++			strategy:    NUMAAllocationStrategyLeastAllocated,
++			gateEnabled: true,
++			// Score 0 means unscored. Were it read as a value, node1 would
++			// look like the emptiest node and take every least-allocated
++			// comparison.
++			hints: [][]TopologyHint{
++				{
++					{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 50},
++					{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 0},
++				},
++			},
++			expectedAffinity: NewTestBitMask(0),
++		},
++		{
++			description: "the strategy never widens the affinity mask",
++			strategy:    NUMAAllocationStrategyMostAllocated,
++			gateEnabled: true,
++			hints: [][]TopologyHint{
++				{
++					{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 20},
++					{NUMANodeAffinity: NewTestBitMask(0, 1), Preferred: true, Score: 90},
++				},
++			},
++			expectedAffinity: NewTestBitMask(0),
++		},
++		{
++			description: "a preferred hint beats a higher scoring non-preferred one",
++			strategy:    NUMAAllocationStrategyMostAllocated,
++			gateEnabled: true,
++			hints: [][]TopologyHint{
++				{
++					{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 20},
++					{NUMANodeAffinity: NewTestBitMask(1), Preferred: false, Score: 90},
++				},
++			},
++			expectedAffinity: NewTestBitMask(0),
++		},
++		{
++			description: "the none strategy is inert",
++			strategy:    NUMAAllocationStrategyNone,
++			gateEnabled: true,
++			hints: [][]TopologyHint{
++				{
++					{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 20},
++					{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 80},
++				},
++			},
++			expectedAffinity: NewTestBitMask(0),
++		},
++		{
++			description: "an unset strategy is inert",
++			gateEnabled: true,
++			hints: [][]TopologyHint{
++				{
++					{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 20},
++					{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 80},
++				},
++			},
++			expectedAffinity: NewTestBitMask(0),
++		},
++		{
++			description:   "most-allocated decides between equally distant masks under prefer-closest",
++			numaInfo:      commonNUMAInfoFourNodes(),
++			policyName:    PolicyBestEffort,
++			preferClosest: true,
++			strategy:      NUMAAllocationStrategyMostAllocated,
++			gateEnabled:   true,
++			// Both masks pair two nodes at distance 11, so Closest rates them
++			// equally and falls back to the lower-numbered mask.
++			hints: [][]TopologyHint{
++				{
++					{NUMANodeAffinity: NewTestBitMask(0, 1), Preferred: true, Score: 20},
++					{NUMANodeAffinity: NewTestBitMask(2, 3), Preferred: true, Score: 80},
++				},
++			},
++			expectedAffinity: NewTestBitMask(2, 3),
++		},
++		{
++			description:   "prefer-closest keeps the last word over the strategy",
++			numaInfo:      commonNUMAInfoFourNodes(),
++			policyName:    PolicyBestEffort,
++			preferClosest: true,
++			strategy:      NUMAAllocationStrategyMostAllocated,
++			gateEnabled:   true,
++			// Nodes 1 and 2 sit further apart (average 11) than nodes 0 and 1
++			// (average 10.5), so Closest separates the two masks on its own and
++			// the higher score must not override it.
++			hints: [][]TopologyHint{
++				{
++					{NUMANodeAffinity: NewTestBitMask(0, 1), Preferred: true, Score: 20},
++					{NUMANodeAffinity: NewTestBitMask(1, 2), Preferred: true, Score: 80},
++				},
++			},
++			expectedAffinity: NewTestBitMask(0, 1),
++		},
++	}
++
++	for _, tc := range tcases {
++		t.Run(tc.description, func(t *testing.T) {
++			logger, _ := ktesting.NewTestContext(t)
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.TopologyManagerPolicyAlphaOptions, tc.gateEnabled)
++
++			numaInfo := tc.numaInfo
++			if numaInfo == nil {
++				numaInfo = commonNUMAInfoTwoNodes()
++			}
++			policyName := tc.policyName
++			if policyName == "" {
++				policyName = PolicySingleNumaNode
++			}
++
++			opts := PolicyOptions{
++				NUMAAllocationStrategy: tc.strategy,
++				PreferClosestNUMA:      tc.preferClosest,
++				NUMAScoreWeights:       defaultNUMAScoreWeights(),
++			}
++			// Give each hint list a resource name from the defaults so the
++			// opt-in pattern includes them. "cpu" for all is sufficient since
++			// these tests verify the allocation strategy, not the weights.
++			resources := make([]string, len(tc.hints))
++			for i := range resources {
++				resources[i] = "cpu"
++			}
++			merger := NewHintMerger(numaInfo, namedHintLists(resources, tc.hints), policyName, opts)
++
++			result := merger.Merge(logger)
++			if !result.NUMANodeAffinity.IsEqual(tc.expectedAffinity) {
++				t.Errorf("Expected affinity %v, got %v", tc.expectedAffinity, result.NUMANodeAffinity)
++			}
++		})
++	}
++}
++
++func TestAggregateHintScoresWithWeights(t *testing.T) {
++	maskNode0 := NewTestBitMask(0)
++
++	tcases := []struct {
++		description   string
++		permutation   []TopologyHint
++		resourceNames []string
++		weights       map[string]int
++		expectedScore int64
++		expectedOk    bool
++	}{
++		{
++			description: "nil weights give the equal-weight average",
++			permutation: []TopologyHint{
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 80},
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 60},
++			},
++			resourceNames: []string{"cpu", "memory"},
++			weights:       nil,
++			expectedScore: 70,
++			expectedOk:    true,
++		},
++		{
++			description: "empty weights exclude all resources (opt-in pattern)",
++			permutation: []TopologyHint{
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 80},
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 60},
++			},
++			resourceNames: []string{"cpu", "memory"},
++			weights:       map[string]int{},
++			expectedScore: 0,
++			expectedOk:    false,
++		},
++		{
++			// The lookup is case-sensitive, so a weight whose case does not
++			// match the name the provider reported simply never applies. With
++			// the opt-in pattern, this excludes all resources, with no error
++			// anywhere: a name matching nothing is indistinguishable from one
++			// the pod does not request.
++			description: "a weight whose case does not match excludes the resource (opt-in)",
++			permutation: []TopologyHint{
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 80},
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 60},
++			},
++			resourceNames: []string{"cpu", "memory"},
++			weights:       map[string]int{"CPU": 100},
++			expectedScore: 0,
++			expectedOk:    false,
++		},
++		{
++			// Conversely, a name that does match exactly is applied, including
++			// the mixed case hugepages resources carry. With opt-in pattern, cpu
++			// is excluded since it's not in the weights map.
++			description: "a mixed-case resource name matches when the case is exact",
++			permutation: []TopologyHint{
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 80},
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 60},
++			},
++			resourceNames: []string{"cpu", "hugepages-2Mi"},
++			weights:       map[string]int{"hugepages-2Mi": 3},
++			// cpu not in weights → excluded. Only hugepages: (60*3) / 3
++			expectedScore: 60,
++			expectedOk:    true,
++		},
++		{
++			description: "explicit weights tilt the average towards the heavier resource",
++			permutation: []TopologyHint{
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 80},
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 60},
++			},
++			resourceNames: []string{"cpu", "memory"},
++			weights:       map[string]int{"cpu": 7, "memory": 3},
++			// (80*7 + 60*3) / 10
++			expectedScore: 74,
++			expectedOk:    true,
++		},
++		{
++			description: "only the ratios between weights matter",
++			permutation: []TopologyHint{
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 80},
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 60},
++			},
++			resourceNames: []string{"cpu", "memory"},
++			// Ten times the weights of the previous case, for the same result.
++			weights:       map[string]int{"cpu": 70, "memory": 30},
++			expectedScore: 74,
++			expectedOk:    true,
++		},
++		{
++			description: "a single amplified resource dominates the rest",
++			permutation: []TopologyHint{
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 60},
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 40},
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 90},
++			},
++			resourceNames: []string{"cpu", "memory", "nvidia.com/gpu"},
++			weights:       map[string]int{"cpu": 2, "memory": 2, "nvidia.com/gpu": 6},
++			// (60*2 + 40*2 + 90*6) / 10
++			expectedScore: 74,
++			expectedOk:    true,
++		},
++		{
++			description: "a resource the weights do not name is excluded (opt-in pattern)",
++			permutation: []TopologyHint{
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 80},
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 40},
++			},
++			resourceNames: []string{"cpu", "intel.com/nic"},
++			weights:       map[string]int{"cpu": 8},
++			// nic not in weights → excluded. Only CPU: (80*8) / 8
++			expectedScore: 80,
++			expectedOk:    true,
++		},
++		{
++			description: "naming only resources the pod does not request excludes all contributors",
++			permutation: []TopologyHint{
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 80},
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 60},
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 40},
++			},
++			resourceNames: []string{"cpu", "memory", "intel.com/nic"},
++			weights:       map[string]int{"nvidia.com/gpu": 10},
++			// All three not in weights → all excluded → no score
++			expectedScore: 0,
++			expectedOk:    false,
++		},
++		{
++			description: "a weight of 0 drops the resource from the average",
++			permutation: []TopologyHint{
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 80},
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 40},
++			},
++			resourceNames: []string{"cpu", "memory"},
++			weights:       map[string]int{"cpu": 10, "memory": 0},
++			expectedScore: 80,
++			expectedOk:    true,
++		},
++		{
++			description: "the hint is unscored once every contributor is weighted 0",
++			permutation: []TopologyHint{
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 80},
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 40},
++			},
++			resourceNames: []string{"cpu", "memory"},
++			weights:       map[string]int{"cpu": 0, "memory": 0},
++			expectedScore: 0,
++			expectedOk:    false,
++		},
++		{
++			description: "an unscored contributor takes no part, whatever its weight",
++			permutation: []TopologyHint{
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 80},
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 0},
++			},
++			resourceNames: []string{"cpu", "memory"},
++			// Were the unscored contributor weighted in, its 0 would drag the
++			// average down to (80*5) / 10 = 40.
++			weights:       map[string]int{"cpu": 5, "memory": 5},
++			expectedScore: 80,
++			expectedOk:    true,
++		},
++		{
++			description: "a contributor with no affinity takes no part, whatever its weight",
++			permutation: []TopologyHint{
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 80},
++				{NUMANodeAffinity: nil, Preferred: true, Score: 40},
++			},
++			resourceNames: []string{"cpu", "memory"},
++			weights:       map[string]int{"cpu": 5, "memory": 5},
++			expectedScore: 80,
++			expectedOk:    true,
++		},
++		{
++			description: "weights follow the resource name when the order differs",
++			permutation: []TopologyHint{
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 50},
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 90},
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 30},
++			},
++			// The names are deliberately out of the order the weights are
++			// written in, so weighting by index would pick the wrong ones.
++			resourceNames: []string{"memory", "nvidia.com/gpu", "cpu"},
++			weights:       map[string]int{"cpu": 2, "memory": 2, "nvidia.com/gpu": 6},
++			// (50*2 + 90*6 + 30*2) / 10
++			expectedScore: 70,
++			expectedOk:    true,
++		},
++		{
++			description: "a contributor with no name is excluded (opt-in pattern)",
++			permutation: []TopologyHint{
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 80},
++				{NUMANodeAffinity: maskNode0, Preferred: true, Score: 40},
++			},
++			// A hint provider which expressed no preference at all has no
++			// resource to name. With opt-in pattern, unnamed resources are
++			// excluded from scoring.
++			resourceNames: []string{"cpu"},
++			weights:       map[string]int{"cpu": 3},
++			// Second hint has no name → excluded. Only first: (80*3) / 3
++			expectedScore: 80,
++			expectedOk:    true,
++		},
++		{
++			description:   "an empty permutation leaves the hint unscored",
++			permutation:   []TopologyHint{},
++			resourceNames: []string{},
++			weights:       map[string]int{"cpu": 5},
++			expectedScore: 0,
++			expectedOk:    false,
++		},
++	}
++
++	for _, tc := range tcases {
++		t.Run(tc.description, func(t *testing.T) {
++			score, ok := mergerForPermutation(tc.resourceNames, tc.permutation, tc.weights).aggregateHintScores(tc.permutation)
++			if score != tc.expectedScore {
++				t.Errorf("expected score %d, got %d", tc.expectedScore, score)
++			}
++			if ok != tc.expectedOk {
++				t.Errorf("expected ok %v, got %v", tc.expectedOk, ok)
++			}
++		})
++	}
++}
++
++// bestScoringHint folds compareHintScores over a set of hints the way the merger
++// folds it over the permutations of a pod's hints, so that a test can assert
++// which NUMA node a strategy ends up selecting rather than eyeballing the
++// aggregated scores. Hints the strategy cannot separate leave the incumbent in
++// place.
++func bestScoringHint(strategy string, hints []TopologyHint) *TopologyHint {
++	var best *TopologyHint
++	for i := range hints {
++		if best == nil {
++			best = &hints[i]
++			continue
++		}
++		if winner := compareHintScores(strategy, best, &hints[i]); winner != nil {
++			best = winner
++		}
++	}
++	return best
++}
++
++// TestAggregateHintScoresKEPWorkedExamples pins the worked examples the KEP
++// publishes as the user-facing documentation of numa-score-weights. The weight
++// strings are the literal ones from the KEP and go through the same parser the
++// kubelet uses, so each example is verified end to end from the string an
++// operator writes to the NUMA node it selects.
++func TestAggregateHintScoresKEPWorkedExamples(t *testing.T) {
++	t.Run("prioritizing GPU consolidation", func(t *testing.T) {
++		// A two-NUMA-node machine, each node with 64 exclusively allocatable
++		// CPUs, 128Gi of memory and 4 GPUs, in the allocation state
++		//
++		//   NUMA node | CPUs     | memory      | GPUs | cpu | memory | gpu
++		//   numa0     | 48 / 64  |  64 / 128Gi | 1/4  |  75 |     50 |  25
++		//   numa1     | 16 / 64  |  32 / 128Gi | 3/4  |  25 |     25 |  75
++		//
++		// A pod requests 8 exclusive CPUs, 16Gi of memory and 1 GPU. Both nodes
++		// can satisfy it with a single-node affinity, so the two hints are
++		// structurally identical and the aggregated score decides. The operator
++		// runs most-allocated to consolidate GPU usage: filling numa1's last GPU
++		// keeps a block of 3 free GPUs on numa0 for a later multi-GPU pod.
++		resourceNames := []string{"cpu", "memory", "nvidia.com/gpu"}
++		numa0 := []TopologyHint{
++			{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 75},
++			{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 50},
++			{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 25},
++		}
++		numa1 := []TopologyHint{
++			{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 25},
++			{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 25},
++			{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 75},
++		}
++
++		tcases := []struct {
++			weights          string
++			expectedNUMA0    int64
++			expectedNUMA1    int64
++			strategy         string
++			expectedSelected bitmask.BitMask
++		}{
++			{
++				// Empty weights → defaults {cpu:1, memory:1}, GPU excluded.
++				// numa0: (75+50)/2=62, numa1: (25+25)/2=25
++				weights:          "",
++				expectedNUMA0:    62,
++				expectedNUMA1:    25,
++				strategy:         NUMAAllocationStrategyMostAllocated,
++				expectedSelected: NewTestBitMask(0),
++			},
++			{
++				// Only GPU participates: numa0=25, numa1=75
++				weights:          "nvidia.com/gpu=10",
++				expectedNUMA0:    25,
++				expectedNUMA1:    75,
++				strategy:         NUMAAllocationStrategyMostAllocated,
++				expectedSelected: NewTestBitMask(1),
++			},
++			{
++				// GPU still leads, CPU moderates it.
++				weights:          "cpu=3,memory=1,nvidia.com/gpu=6",
++				expectedNUMA0:    42,
++				expectedNUMA1:    55,
++				strategy:         NUMAAllocationStrategyMostAllocated,
++				expectedSelected: NewTestBitMask(1),
++			},
++			{
++				// cpu and gpu (memory excluded): numa0=(75*5+25*5)/10=50, numa1=(25*5+75*5)/10=50
++				// Equal scores, structural tiebreak picks numa0
++				weights:          "cpu=5,nvidia.com/gpu=5",
++				expectedNUMA0:    50,
++				expectedNUMA1:    50,
++				strategy:         NUMAAllocationStrategyMostAllocated,
++				expectedSelected: NewTestBitMask(0),
++			},
++			{
++				// cpu=0 excludes it, only gpu participates: numa0=25, numa1=75
++				weights:          "nvidia.com/gpu=10,cpu=0",
++				expectedNUMA0:    25,
++				expectedNUMA1:    75,
++				strategy:         NUMAAllocationStrategyMostAllocated,
++				expectedSelected: NewTestBitMask(1),
++			},
++			{
++				// Uniform weights are equivalent to leaving the option unset.
++				weights:          "cpu=100,memory=100,nvidia.com/gpu=100",
++				expectedNUMA0:    50,
++				expectedNUMA1:    41,
++				strategy:         NUMAAllocationStrategyMostAllocated,
++				expectedSelected: NewTestBitMask(0),
++			},
++			{
++				// Only gpu: numa0=25, numa1=75
++				// least-allocated picks lower score (numa0)
++				weights:          "nvidia.com/gpu=10",
++				expectedNUMA0:    25,
++				expectedNUMA1:    75,
++				strategy:         NUMAAllocationStrategyLeastAllocated,
++				expectedSelected: NewTestBitMask(0),
++			},
++		}
++
++		for _, tc := range tcases {
++			t.Run(fmt.Sprintf("%s/%q", tc.strategy, tc.weights), func(t *testing.T) {
++				weights, err := parseNUMAScoreWeights(tc.weights)
++				if err != nil {
++					t.Fatalf("unexpected error parsing %q: %v", tc.weights, err)
++				}
++				// Apply defaults if empty, matching NewPolicyOptions behavior
++				if len(weights) == 0 {
++					weights = defaultNUMAScoreWeights()
++				}
++
++				score0, ok0 := mergerForPermutation(resourceNames, numa0, weights).aggregateHintScores(numa0)
++				score1, ok1 := mergerForPermutation(resourceNames, numa1, weights).aggregateHintScores(numa1)
++				if !ok0 || !ok1 {
++					t.Fatalf("expected both nodes to be scored, got ok %v and %v", ok0, ok1)
++				}
++				if score0 != tc.expectedNUMA0 {
++					t.Errorf("expected numa0 aggregate %d, got %d", tc.expectedNUMA0, score0)
++				}
++				if score1 != tc.expectedNUMA1 {
++					t.Errorf("expected numa1 aggregate %d, got %d", tc.expectedNUMA1, score1)
++				}
++
++				selected := bestScoringHint(tc.strategy, []TopologyHint{
++					{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: score0},
++					{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: score1},
++				})
++				if !selected.NUMANodeAffinity.IsEqual(tc.expectedSelected) {
++					t.Errorf("expected %v to be selected, got %v", tc.expectedSelected, selected.NUMANodeAffinity)
++				}
++			})
++		}
++	})
++
++	t.Run("excluding a resource from scoring", func(t *testing.T) {
++		// An NFV node with four NUMA nodes, each with 32 exclusively allocatable
++		// CPUs, 128Gi of memory and 8 SR-IOV VFs. The operator runs
++		// least-allocated and cares only about VF availability, because a NUMA
++		// node with no free VF cannot host the pod at all while CPU and memory
++		// pressure is already handled by the scheduler.
++		//
++		//   NUMA node | cpu | memory | VF | free VFs
++		//   numa0     |  25 |     25 | 75 |        2
++		//   numa1     |  75 |     75 | 25 |        6
++		//   numa2     |  50 |     50 | 50 |        4
++		//   numa3     |  50 |     50 | 50 |        4
++		resourceNames := []string{"cpu", "memory", "intel.com/sriov-nic"}
++		perNode := [][]int64{
++			{25, 25, 75},
++			{75, 75, 25},
++			{50, 50, 50},
++			{50, 50, 50},
++		}
++
++		tcases := []struct {
++			weights           string
++			expectedAggregate []int64
++			expectedSelected  bitmask.BitMask
++		}{
++			{
++				// Empty weights → defaults {cpu:1, memory:1}, NIC excluded.
++				// numa0: (25+25)/2=25, numa1: (75+75)/2=75, numa2/3: 50
++				// least-allocated picks lowest (numa0)
++				weights:           "",
++				expectedAggregate: []int64{25, 75, 50, 50},
++				expectedSelected:  NewTestBitMask(0),
++			},
++			{
++				// Zeroing CPU and memory, including NIC explicitly (opt-in pattern).
++				// Only NIC participates: scores are 75, 25, 50, 50
++				weights:           "cpu=0,memory=0,intel.com/sriov-nic=1",
++				expectedAggregate: []int64{75, 25, 50, 50},
++				expectedSelected:  NewTestBitMask(1),
++			},
++		}
++
++		for _, tc := range tcases {
++			t.Run(fmt.Sprintf("%q", tc.weights), func(t *testing.T) {
++				weights, err := parseNUMAScoreWeights(tc.weights)
++				if err != nil {
++					t.Fatalf("unexpected error parsing %q: %v", tc.weights, err)
++				}
++				// Apply defaults if empty, matching NewPolicyOptions behavior
++				if len(weights) == 0 {
++					weights = defaultNUMAScoreWeights()
++				}
++
++				var scored []TopologyHint
++				for node, scores := range perNode {
++					permutation := make([]TopologyHint, 0, len(scores))
++					for _, score := range scores {
++						permutation = append(permutation, TopologyHint{
++							NUMANodeAffinity: NewTestBitMask(node),
++							Preferred:        true,
++							Score:            score,
++						})
++					}
++
++					aggregate, ok := mergerForPermutation(resourceNames, permutation, weights).aggregateHintScores(permutation)
++					if !ok {
++						t.Fatalf("expected numa%d to be scored", node)
++					}
++					if aggregate != tc.expectedAggregate[node] {
++						t.Errorf("expected numa%d aggregate %d, got %d", node, tc.expectedAggregate[node], aggregate)
++					}
++					scored = append(scored, TopologyHint{
++						NUMANodeAffinity: NewTestBitMask(node),
++						Preferred:        true,
++						Score:            aggregate,
++					})
++				}
++
++				selected := bestScoringHint(NUMAAllocationStrategyLeastAllocated, scored)
++				if !selected.NUMANodeAffinity.IsEqual(tc.expectedSelected) {
++					t.Errorf("expected %v to be selected, got %v", tc.expectedSelected, selected.NUMANodeAffinity)
++				}
++			})
++		}
++	})
++}
++
++// TestHintMergerWithScoreWeights drives the weights through merger.Merge, to
++// cover what aggregateHintScores on its own cannot: that the weights reach the
++// aggregation and that they compose with numa-allocation-strategy.
++//
++// Every case runs the same allocation state, the one from the KEP's GPU
++// consolidation example: cpu and memory rate numa0 as the busier node, the GPU
++// rates numa1 as the busier one. Which node wins therefore says which resource
++// the weights put in charge, and the cases come in pairs which differ only in
++// the weights so that neither half can pass by accident.
++//
++// Note that a case expecting numa0 proves less on its own than one expecting
++// numa1: IsNarrowerThan tie-breaks equal-width masks with IsLessThan, so numa0
++// is what the structural comparison falls back to anyway. Each such case is
++// paired with the one that pulls the other way.
++func TestHintMergerWithScoreWeights(t *testing.T) {
++	resourceNames := []string{"cpu", "memory", "nvidia.com/gpu"}
++	hints := [][]TopologyHint{
++		{
++			{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 75},
++			{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 25},
++		},
++		{
++			{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 50},
++			{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 25},
++		},
++		{
++			{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 25},
++			{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 75},
++		},
++	}
++
++	tcases := []struct {
++		description      string
++		strategy         string
++		weights          map[string]int
++		gateEnabled      bool
++		expectedAffinity bitmask.BitMask
++		expectedScore    int64
++	}{
++		{
++			// weights=nil gets defaults {cpu:1, memory:1}. With opt-in, only
++			// cpu and memory participate (gpu excluded).
++			// numa0: (75+50)/2=62, numa1: (25+25)/2=25
++			description:      "without weights most-allocated follows the CPU and memory majority",
++			strategy:         NUMAAllocationStrategyMostAllocated,
++			weights:          defaultNUMAScoreWeights(),
++			gateEnabled:      true,
++			expectedAffinity: NewTestBitMask(0),
++			expectedScore:    62,
++		},
++		{
++			// weights={gpu:10}: only gpu participates (cpu/memory excluded).
++			// numa0: 25, numa1: 75
++			description:      "amplifying the GPU makes most-allocated follow it instead",
++			strategy:         NUMAAllocationStrategyMostAllocated,
++			weights:          map[string]int{"nvidia.com/gpu": 10},
++			gateEnabled:      true,
++			expectedAffinity: NewTestBitMask(1),
++			expectedScore:    75,
++		},
++		{
++			// Defaults {cpu:1, memory:1}: numa0=62, numa1=25
++			// least-allocated picks lower score
++			description:      "without weights least-allocated follows the CPU and memory majority",
++			strategy:         NUMAAllocationStrategyLeastAllocated,
++			weights:          defaultNUMAScoreWeights(),
++			gateEnabled:      true,
++			expectedAffinity: NewTestBitMask(1),
++			expectedScore:    25,
++		},
++		{
++			description:      "amplifying the GPU makes least-allocated follow it instead",
++			strategy:         NUMAAllocationStrategyLeastAllocated,
++			weights:          map[string]int{"nvidia.com/gpu": 10},
++			gateEnabled:      true,
++			expectedAffinity: NewTestBitMask(0),
++			expectedScore:    25,
++		},
++		{
++			// cpu and memory excluded, gpu explicitly included (opt-in pattern)
++			description: "excluding the CPU and memory leaves the GPU deciding on its own",
++			strategy:    NUMAAllocationStrategyMostAllocated,
++			weights:     map[string]int{"cpu": 0, "memory": 0, "nvidia.com/gpu": 1},
++			gateEnabled: true,
++			// The GPU is the only resource left with a weight, so the merged
++			// score is its own.
++			expectedAffinity: NewTestBitMask(1),
++			expectedScore:    75,
++		},
++		{
++			description: "weights do nothing without an allocation strategy",
++			strategy:    NUMAAllocationStrategyNone,
++			weights:     map[string]int{"nvidia.com/gpu": 10},
++			gateEnabled: true,
++			// The merged hint still carries the weighted score, but with no
++			// strategy to consult it the structural tiebreak decides.
++			expectedAffinity: NewTestBitMask(0),
++			expectedScore:    25,
++		},
++	}
++
++	for _, tc := range tcases {
++		t.Run(tc.description, func(t *testing.T) {
++			logger, _ := ktesting.NewTestContext(t)
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.TopologyManagerPolicyAlphaOptions, tc.gateEnabled)
++
++			opts := PolicyOptions{
++				NUMAAllocationStrategy: tc.strategy,
++				NUMAScoreWeights:       tc.weights,
++			}
++			merger := NewHintMerger(commonNUMAInfoTwoNodes(), namedHintLists(resourceNames, hints), PolicySingleNumaNode, opts)
++
++			result := merger.Merge(logger)
++			if !result.NUMANodeAffinity.IsEqual(tc.expectedAffinity) {
++				t.Errorf("expected affinity %v, got %v", tc.expectedAffinity, result.NUMANodeAffinity)
++			}
++			if result.Score != tc.expectedScore {
++				t.Errorf("expected merged Score %d, got %d", tc.expectedScore, result.Score)
++			}
++		})
++	}
++}
++
++// TestPolicyMergeAppliesScoreWeights closes the loop from a provider's
++// map[string][]TopologyHint to the weighted aggregate, which the merger-level
++// tests cannot: they hand the resource names to NewHintMerger themselves,
++// whereas here the names have to survive filterProvidersHints and stay lined up
++// with the hints they came from.
++//
++// All three resources come from a single provider, so Go randomizes the order
++// filterProvidersHints reads them in. Weighting by position rather than by name
++// would therefore pick the wrong weights for most of the orderings, and show up
++// as an intermittent failure rather than a green run.
++func TestPolicyMergeAppliesScoreWeights(t *testing.T) {
++	providersHints := []map[string][]TopologyHint{
++		{
++			"cpu": {
++				{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 75},
++				{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 25},
++			},
++			"memory": {
++				{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 50},
++				{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 25},
++			},
++			"nvidia.com/gpu": {
++				{NUMANodeAffinity: NewTestBitMask(0), Preferred: true, Score: 25},
++				{NUMANodeAffinity: NewTestBitMask(1), Preferred: true, Score: 75},
++			},
++		},
++	}
++
++	tcases := []struct {
++		description      string
++		weights          map[string]int
++		expectedAffinity bitmask.BitMask
++		expectedScore    int64
++	}{
++		{
++			// weights=nil gets defaults {cpu:1, memory:1}, only cpu/memory participate.
++			// numa0: (75+50)/2=62, numa1: (25+25)/2=25
++			description:      "equal weights consolidate onto the node the CPU and memory rate busiest",
++			weights:          defaultNUMAScoreWeights(),
++			expectedAffinity: NewTestBitMask(0),
++			expectedScore:    62,
++		},
++		{
++			description:      "amplifying the GPU consolidates onto the node it rates busiest",
++			weights:          map[string]int{"nvidia.com/gpu": 10},
++			expectedAffinity: NewTestBitMask(1),
++			expectedScore:    75,
++		},
++	}
++
++	for _, tc := range tcases {
++		t.Run(tc.description, func(t *testing.T) {
++			logger, _ := ktesting.NewTestContext(t)
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.TopologyManagerPolicyAlphaOptions, true)
++
++			policy := NewBestEffortPolicy(commonNUMAInfoTwoNodes(), PolicyOptions{
++				NUMAAllocationStrategy: NUMAAllocationStrategyMostAllocated,
++				NUMAScoreWeights:       tc.weights,
++			})
++
++			result, admit := policy.Merge(logger, providersHints)
++			if !admit {
++				t.Fatal("expected the best-effort policy to admit")
++			}
++			if !result.NUMANodeAffinity.IsEqual(tc.expectedAffinity) {
++				t.Errorf("expected affinity %v, got %v", tc.expectedAffinity, result.NUMANodeAffinity)
++			}
++			if result.Score != tc.expectedScore {
++				t.Errorf("expected merged Score %d, got %d", tc.expectedScore, result.Score)
++			}
++		})
++	}
++}
+diff --git a/pkg/kubelet/cm/topologymanager/score.go b/pkg/kubelet/cm/topologymanager/score.go
+index c417b1ebde0b7..fb25eb3e0168a 100644
+--- a/pkg/kubelet/cm/topologymanager/score.go
++++ b/pkg/kubelet/cm/topologymanager/score.go
+@@ -16,6 +16,22 @@ limitations under the License.
+ 
+ package topologymanager
+ 
++// HintScoresNeeded reports whether the policy behind the given store reads
++// hint scores. Providers call it to skip the work of computing a score when
++// no allocation strategy is selected, which is the default.
++//
++// Skipping leaves the hint at Score 0, which the merge already treats as "no
++// signal", so the outcome is the same as computing a score nothing reads.
++//
++// A store without a policy reads nothing: the fakes the resource managers test
++// against have no policy at all.
++func HintScoresNeeded(store Store) bool {
++	if store == nil || store.GetPolicy() == nil {
++		return false
++	}
++	return store.GetPolicy().UsesHintScores()
++}
++
+ // UtilizationScore turns a pair of resource counts into the Score of a
+ // TopologyHint: the share of the allocatable resources on the hint's NUMA
+ // node(s) that is already assigned, as a percentage.
+diff --git a/pkg/kubelet/cm/topologymanager/score_test.go b/pkg/kubelet/cm/topologymanager/score_test.go
+index ca752844969e7..3ae14bbf99fc3 100644
+--- a/pkg/kubelet/cm/topologymanager/score_test.go
++++ b/pkg/kubelet/cm/topologymanager/score_test.go
+@@ -93,3 +93,70 @@ func TestUtilizationScore(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestHintScoresNeeded(t *testing.T) {
++	numaInfo := commonNUMAInfoTwoNodes()
++
++	tcases := []struct {
++		description string
++		store       Store
++		expected    bool
++	}{
++		{
++			description: "a nil store reads nothing",
++			store:       nil,
++			expected:    false,
++		},
++		{
++			description: "a store with no policy reads nothing",
++			store:       &fakeManager{},
++			expected:    false,
++		},
++		{
++			description: "the none policy never selects between hints",
++			store:       &fakeManager{policy: NewNonePolicy()},
++			expected:    false,
++		},
++		{
++			description: "no allocation strategy means scores are unused",
++			store:       &fakeManager{policy: NewBestEffortPolicy(numaInfo, PolicyOptions{})},
++			expected:    false,
++		},
++		{
++			description: "an explicit none strategy means scores are unused",
++			store: &fakeManager{policy: NewBestEffortPolicy(numaInfo, PolicyOptions{
++				NUMAAllocationStrategy: NUMAAllocationStrategyNone,
++			})},
++			expected: false,
++		},
++		{
++			description: "most-allocated reads scores",
++			store: &fakeManager{policy: NewBestEffortPolicy(numaInfo, PolicyOptions{
++				NUMAAllocationStrategy: NUMAAllocationStrategyMostAllocated,
++			})},
++			expected: true,
++		},
++		{
++			description: "least-allocated reads scores",
++			store: &fakeManager{policy: NewSingleNumaNodePolicy(numaInfo, PolicyOptions{
++				NUMAAllocationStrategy: NUMAAllocationStrategyLeastAllocated,
++			})},
++			expected: true,
++		},
++		{
++			description: "weights alone do not turn scoring on",
++			store: &fakeManager{policy: NewRestrictedPolicy(numaInfo, PolicyOptions{
++				NUMAScoreWeights: map[string]int{"cpu": 5},
++			})},
++			expected: false,
++		},
++	}
++
++	for _, tc := range tcases {
++		t.Run(tc.description, func(t *testing.T) {
++			if got := HintScoresNeeded(tc.store); got != tc.expected {
++				t.Errorf("expected %v, got %v", tc.expected, got)
++			}
++		})
++	}
++}
+diff --git a/test/e2e_node/topology_manager_test.go b/test/e2e_node/topology_manager_test.go
+index efbe030a15856..2cee0cc0e3aca 100644
+--- a/test/e2e_node/topology_manager_test.go
++++ b/test/e2e_node/topology_manager_test.go
+@@ -36,6 +36,7 @@ import (
+ 	"k8s.io/apimachinery/pkg/util/sets"
+ 	"k8s.io/apimachinery/pkg/util/wait"
+ 	resourcehelper "k8s.io/component-helpers/resource"
++	"k8s.io/kubernetes/pkg/features"
+ 	kubeletconfig "k8s.io/kubernetes/pkg/kubelet/apis/config"
+ 	"k8s.io/kubernetes/pkg/kubelet/cm/cpumanager"
+ 	"k8s.io/kubernetes/pkg/kubelet/cm/topologymanager"
+@@ -64,6 +65,13 @@ const (
+ 	minNumaNodesPreferClosestNUMA = 4
+ 	minCoreCount                  = 4
+ 	minSriovResource              = 7 // This is the min number of SRIOV VFs needed on the system under test.
++
++	// The numa-allocation-strategy fixtures need a NUMA node to hold a filler
++	// pod of cpusPerNUMA-1 cpus, and then, once the filler is gone, a busy pod
++	// of cpusPerNUMA/2 cpus and a probe pod of 2 cpus side by side, with one cpu
++	// to spare for the kubelet reserved cpus. 8 cpus per NUMA node is the
++	// smallest count which satisfies that.
++	minCPUsPerNUMAAllocationStrategy = 8
+ )
+ 
+ // Helper for makeTopologyManagerPod().
+@@ -1259,6 +1267,28 @@ func runTopologyManagerNodeAlignmentSuiteTests(ctx context.Context, f *framework
+ 	}
+ }
+ 
++// getNUMANodesForContainer returns the set of NUMA nodes the CPUs assigned to
++// cnt of pod belong to, as reported by the container itself.
++func getNUMANodesForContainer(ctx context.Context, f *framework.Framework, pod *v1.Pod, cnt *v1.Container, numaNodes int) sets.Set[int] {
++	ginkgo.GinkgoHelper()
++
++	logs, err := e2epod.GetPodLogs(ctx, f.ClientSet, f.Namespace.Name, pod.Name, cnt.Name)
++	framework.ExpectNoError(err, "expected log not found in container [%s] of pod [%s]", cnt.Name, pod.Name)
++
++	framework.Logf("got pod logs: %v", logs)
++	podEnv, err := makeEnvMap(logs)
++	framework.ExpectNoError(err, "expected log not found in container [%s] of pod [%s]", cnt.Name, pod.Name)
++
++	CPUToNUMANode, err := getCPUToNUMANodeMapFromEnv(f, pod, cnt, podEnv, numaNodes)
++	framework.ExpectNoError(err, "expected log not found in container [%s] of pod [%s]", cnt.Name, pod.Name)
++
++	numaUsed := sets.New[int]()
++	for _, numa := range CPUToNUMANode {
++		numaUsed.Insert(numa)
++	}
++	return numaUsed
++}
++
+ func runPreferClosestNUMATestSuite(ctx context.Context, f *framework.Framework, numaNodes int, distances map[int][]int) {
+ 	runPreferClosestNUMAOptimalAllocationTest(ctx, f, numaNodes, distances)
+ 	runPreferClosestNUMASubOptimalAllocationTest(ctx, f, numaNodes, distances)
+@@ -1353,20 +1383,7 @@ func runPreferClosestNUMASubOptimalAllocationTest(ctx context.Context, f *framew
+ 
+ 	ginkgo.By(fmt.Sprintf("validating the container %s on Gu pod %s", cntName, pod.Name))
+ 
+-	logs, err := e2epod.GetPodLogs(ctx, f.ClientSet, f.Namespace.Name, pod.Name, cntName)
+-	framework.ExpectNoError(err, "expected log not found in container [%s] of pod [%s]", cntName, pod.Name)
+-
+-	framework.Logf("got pod logs: %v", logs)
+-	podEnv, err := makeEnvMap(logs)
+-	framework.ExpectNoError(err, "expected log not found in container [%s] of pod [%s]", cntName, pod.Name)
+-
+-	CPUToNUMANode, err := getCPUToNUMANodeMapFromEnv(f, pod, &pod.Spec.Containers[0], podEnv, numaNodes)
+-	framework.ExpectNoError(err, "expected log not found in container [%s] of pod [%s]", cntName, pod.Name)
+-
+-	numaUsed := sets.New[int]()
+-	for _, numa := range CPUToNUMANode {
+-		numaUsed.Insert(numa)
+-	}
++	numaUsed := getNUMANodesForContainer(ctx, f, pod, &pod.Spec.Containers[0], numaNodes)
+ 
+ 	numaList := numaUsed.UnsortedList()
+ 	gomega.Expect(numaList).To(gomega.HaveLen(2))
+@@ -1382,20 +1399,7 @@ func valiidatePreferClosestNUMAOptimalAllocation(ctx context.Context, f *framewo
+ 		for _, cnt := range pod.Spec.Containers {
+ 			ginkgo.By(fmt.Sprintf("validating the container %s on Gu pod %s", cnt.Name, pod.Name))
+ 
+-			logs, err := e2epod.GetPodLogs(ctx, f.ClientSet, f.Namespace.Name, pod.Name, cnt.Name)
+-			framework.ExpectNoError(err, "expected log not found in container [%s] of pod [%s]", cnt.Name, pod.Name)
+-
+-			framework.Logf("got pod logs: %v", logs)
+-			podEnv, err := makeEnvMap(logs)
+-			framework.ExpectNoError(err, "expected log not found in container [%s] of pod [%s]", cnt.Name, pod.Name)
+-
+-			CPUToNUMANode, err := getCPUToNUMANodeMapFromEnv(f, pod, &cnt, podEnv, numaNodes)
+-			framework.ExpectNoError(err, "expected log not found in container [%s] of pod [%s]", cnt.Name, pod.Name)
+-
+-			numaUsed := sets.New[int]()
+-			for _, numa := range CPUToNUMANode {
+-				numaUsed.Insert(numa)
+-			}
++			numaUsed := getNUMANodesForContainer(ctx, f, pod, &cnt, numaNodes)
+ 
+ 			numaList := numaUsed.UnsortedList()
+ 			gomega.Expect(numaList).To(gomega.HaveLen(2))
+@@ -1516,6 +1520,355 @@ func runPreferClosestNUMATests(f *framework.Framework) {
+ 	})
+ }
+ 
++// numaAllocationTestEnv describes the host the numa-allocation-strategy tests
++// size their pods against.
++type numaAllocationTestEnv struct {
++	numaNodes   int
++	cpusPerNUMA int
++}
++
++func numaAllocationStrategyPrecheck() numaAllocationTestEnv {
++	ginkgo.GinkgoHelper()
++
++	numaNodes := detectNUMANodes()
++	if numaNodes < minNumaNodes {
++		e2eskipper.Skipf("this test is intended to be run on a multi-node NUMA system")
++	}
++
++	cpus, err := getCPUsPerNUMANode(0)
++	framework.ExpectNoError(err)
++	cpusPerNUMA := len(cpus)
++	if cpusPerNUMA < minCPUsPerNUMAAllocationStrategy {
++		e2eskipper.Skipf("this test is intended to be run on a system with at least %d cpus per NUMA node", minCPUsPerNUMAAllocationStrategy)
++	}
++
++	// The pod sizes are derived from a single NUMA node's CPU count, so on an
++	// asymmetric machine they would be wrong for every node but the first.
++	for nodeNum := 1; nodeNum < numaNodes; nodeNum++ {
++		otherCPUs, err := getCPUsPerNUMANode(nodeNum)
++		framework.ExpectNoError(err)
++		if len(otherCPUs) != cpusPerNUMA {
++			e2eskipper.Skipf("this test is intended to be run on a system with a uniform cpu count per NUMA node, found %d on node 0 and %d on node %d", cpusPerNUMA, len(otherCPUs), nodeNum)
++		}
++	}
++
++	return numaAllocationTestEnv{
++		numaNodes:   numaNodes,
++		cpusPerNUMA: cpusPerNUMA,
++	}
++}
++
++// configureNUMAAllocationInKubelet returns a kubelet configuration running the
++// single-numa-node topology manager policy in the given scope. The alpha policy
++// options feature gate is set explicitly because numa-allocation-strategy and
++// numa-score-weights are alpha options: with the gate off the kubelet refuses to
++// start rather than ignoring them, so the gate-off baseline has to be run with
++// no options at all.
++//
++// The single-numa-node policy is used throughout so that every pod is aligned to
++// exactly one NUMA node and the node the topology manager picked can be read
++// straight off the container's cpuset.
++func configureNUMAAllocationInKubelet(oldCfg *kubeletconfig.KubeletConfiguration, scope string, topologyOptions map[string]string, alphaOptionsEnabled bool) *kubeletconfig.KubeletConfiguration {
++	newCfg, _ := configureTopologyManagerInKubelet(oldCfg, topologymanager.PolicySingleNumaNode, scope, topologyOptions, nil, 0)
++	newCfg.FeatureGates[string(features.TopologyManagerPolicyAlphaOptions)] = alphaOptionsEnabled
++	return newCfg
++}
++
++func numaAllocationStrategyOptions(strategy string) map[string]string {
++	return map[string]string{topologymanager.NUMAAllocationStrategy: strategy}
++}
++
++func numaScoreWeightsOptions(strategy, weights string) map[string]string {
++	return map[string]string{
++		topologymanager.NUMAAllocationStrategy: strategy,
++		topologymanager.NUMAScoreWeights:       weights,
++	}
++}
++
++// createGuPodAndGetNUMANodes admits a guaranteed pod with one container per entry
++// of cpuCounts, each asking for that many exclusive CPUs, and returns it together
++// with the NUMA node the topology manager aligned each container to.
++func createGuPodAndGetNUMANodes(ctx context.Context, f *framework.Framework, podName string, cpuCounts []int, numaNodes int) (*v1.Pod, []int) {
++	ginkgo.GinkgoHelper()
++
++	var ctnAttrs []tmCtnAttribute
++	for i, cpuCount := range cpuCounts {
++		coresReq := fmt.Sprintf("%dm", cpuCount*1000)
++		ctnAttrs = append(ctnAttrs, tmCtnAttribute{
++			ctnName:    fmt.Sprintf("%s-cnt-%d", podName, i),
++			cpuRequest: coresReq,
++			cpuLimit:   coresReq,
++		})
++	}
++
++	framework.Logf("creating pod %s asking for %v cpus", podName, cpuCounts)
++	pod := e2epod.NewPodClient(f).CreateSync(ctx, makeTopologyManagerTestPod(podName, ctnAttrs, nil))
++
++	numaNodePerCtn := make([]int, 0, len(pod.Spec.Containers))
++	for i := range pod.Spec.Containers {
++		cnt := &pod.Spec.Containers[i]
++		numaList := getNUMANodesForContainer(ctx, f, pod, cnt, numaNodes).UnsortedList()
++		gomega.Expect(numaList).To(gomega.HaveLen(1), "container %s of pod %s was expected to be aligned to a single NUMA node, got %v", cnt.Name, podName, numaList)
++
++		framework.Logf("container %s of pod %s was aligned to NUMA node %d", cnt.Name, podName, numaList[0])
++		numaNodePerCtn = append(numaNodePerCtn, numaList[0])
++	}
++	return pod, numaNodePerCtn
++}
++
++// createGuPodAndGetNUMANode admits a guaranteed pod with a single container
++// asking for cpuCount exclusive CPUs, and returns it together with the NUMA node
++// the topology manager aligned it to.
++func createGuPodAndGetNUMANode(ctx context.Context, f *framework.Framework, podName string, cpuCount, numaNodes int) (*v1.Pod, int) {
++	ginkgo.GinkgoHelper()
++
++	pod, numaNodePerCtn := createGuPodAndGetNUMANodes(ctx, f, podName, []int{cpuCount}, numaNodes)
++	return pod, numaNodePerCtn[0]
++}
++
++// runNUMASpreadingTest checks whether numa-allocation-strategy=least-allocated
++// steers a pod away from the NUMA node an earlier pod is already using.
++//
++// The first pod takes half a NUMA node, which is enough to lift that node's
++// score clear of the floor score of 1 that every idle node reports. The second
++// pod is small enough to fit either next to it or on an idle node. Without the
++// option the topology manager keeps it on the first pod's node, because
++// Narrowest settles the tie between two equally wide masks in favour of the
++// lowest-numbered NUMA node; with least-allocated it has to move elsewhere.
++func runNUMASpreadingTest(ctx context.Context, f *framework.Framework, env numaAllocationTestEnv, spreadingExpected bool) {
++	busyCPUs := env.cpusPerNUMA / 2
++
++	ginkgo.By(fmt.Sprintf("admitting a guaranteed pod asking for %d cpus, allocating half of one NUMA node", busyCPUs))
++	busyPod, busyNode := createGuPodAndGetNUMANode(ctx, f, "gu-pod-busy", busyCPUs, env.numaNodes)
++
++	ginkgo.By("admitting a guaranteed pod asking for 1 cpu, which fits both the allocated NUMA node and an idle one")
++	probePod, probeNode := createGuPodAndGetNUMANode(ctx, f, "gu-pod-probe", 1, env.numaNodes)
++
++	if spreadingExpected {
++		gomega.Expect(probeNode).ToNot(gomega.Equal(busyNode), "least-allocated should have spread the second pod away from the already allocated NUMA node %d", busyNode)
++	} else {
++		gomega.Expect(probeNode).To(gomega.Equal(busyNode), "without least-allocated the second pod should have stayed on NUMA node %d, the lowest-numbered node with room for it", busyNode)
++	}
++
++	deletePodsAsync(ctx, f, map[string]*v1.Pod{busyPod.Name: busyPod, probePod.Name: probePod})
++}
++
++// makeOneNUMANodeBusy leaves the machine with exactly one NUMA node allocated
++// above the score floor, and arranges for that node *not* to be the one the
++// default tie-break would pick, which is what makes the most-allocated
++// assertions built on top of it meaningful.
++//
++// Narrowest settles a tie between two equally wide masks in favour of the
++// lowest-numbered NUMA node, and pods naturally fill the low-numbered nodes
++// first, so in a naive fixture the most allocated node is also the default
++// choice and most-allocated cannot be told apart from the baseline. Instead:
++//
++//   - a filler pod takes all but one cpu of the first NUMA node;
++//   - a busy pod, too big for what the filler left behind, is pushed onto
++//     another node and becomes the only allocation on the machine that scores
++//     above the floor;
++//   - the filler is deleted, so the first node is idle again and is once more
++//     the node the default tie-break picks.
++//
++// It returns the busy pod, for the caller to delete, along with the busy node
++// and the now idle node the default tie-break prefers.
++func makeOneNUMANodeBusy(ctx context.Context, f *framework.Framework, env numaAllocationTestEnv) (*v1.Pod, int, int) {
++	ginkgo.GinkgoHelper()
++
++	// One cpu per node can be taken by the kubelet reserved cpus, so the filler
++	// asks for one less than the node holds and leaves at most one cpu behind.
++	// The busy pod asks for more than that, so it cannot fit alongside the
++	// filler; minCPUsPerNUMAAllocationStrategy keeps it, and the pods the
++	// callers place next to it, within what one node can hold.
++	fillerCPUs := env.cpusPerNUMA - 1
++	busyCPUs := env.cpusPerNUMA / 2
++
++	ginkgo.By(fmt.Sprintf("admitting a guaranteed filler pod asking for %d cpus, taking up all but one cpu of one NUMA node", fillerCPUs))
++	fillerPod, fillerNode := createGuPodAndGetNUMANode(ctx, f, "gu-pod-filler", fillerCPUs, env.numaNodes)
++
++	ginkgo.By(fmt.Sprintf("admitting a guaranteed pod asking for %d cpus, too many to fit beside the filler", busyCPUs))
++	busyPod, busyNode := createGuPodAndGetNUMANode(ctx, f, "gu-pod-busy", busyCPUs, env.numaNodes)
++	gomega.Expect(busyNode).ToNot(gomega.Equal(fillerNode), "the busy pod was expected to be pushed off NUMA node %d by the filler; had it landed there the most allocated node would also be the default choice and the checks built on this fixture would prove nothing", fillerNode)
++
++	ginkgo.By(fmt.Sprintf("deleting the filler pod, leaving NUMA node %d idle and NUMA node %d the most allocated", fillerNode, busyNode))
++	deletePodSyncAndWait(ctx, f, fillerPod.Namespace, fillerPod.Name)
++
++	return busyPod, busyNode, fillerNode
++}
++
++// runNUMAPackingTest checks whether numa-allocation-strategy=most-allocated
++// steers a pod towards the NUMA node which is already the most allocated.
++//
++// A small probe pod fits on either the busy node makeOneNUMANodeBusy left behind
++// or the idle one. With most-allocated it has to land on the busy node; without
++// it, on the idle lowest-numbered one.
++func runNUMAPackingTest(ctx context.Context, f *framework.Framework, env numaAllocationTestEnv, packingExpected bool) {
++	probeCPUs := 2
++
++	busyPod, busyNode, idleNode := makeOneNUMANodeBusy(ctx, f, env)
++
++	ginkgo.By(fmt.Sprintf("admitting a guaranteed pod asking for %d cpus, which fits both NUMA nodes", probeCPUs))
++	probePod, probeNode := createGuPodAndGetNUMANode(ctx, f, "gu-pod-probe", probeCPUs, env.numaNodes)
++
++	if packingExpected {
++		gomega.Expect(probeNode).To(gomega.Equal(busyNode), "most-allocated should have packed the last pod onto the most allocated NUMA node %d", busyNode)
++	} else {
++		gomega.Expect(probeNode).To(gomega.Equal(idleNode), "without most-allocated the last pod should have landed on NUMA node %d, the lowest-numbered node with room for it", idleNode)
++	}
++
++	deletePodsAsync(ctx, f, map[string]*v1.Pod{busyPod.Name: busyPod, probePod.Name: probePod})
++}
++
++// runNUMAScopeSpreadingTest checks the documented interaction between
++// least-allocated and the topology manager scope. Hints are merged once per
++// container under the container scope but once per pod under the pod scope, so
++// the containers of a two-container pod are spread across NUMA nodes by the
++// former and kept together by the latter. See the "Interaction with Topology
++// Manager Scope" section of the KEP.
++//
++// Under the container scope the first container lands on the lowest-numbered
++// NUMA node, every node being idle and tied at the score floor, and lifts that
++// node above the floor, so least-allocated has to put the second container
++// somewhere else. Under the pod scope there is a single merge for the pod as a
++// whole, against a machine whose nodes are all still idle, so both containers
++// end up on whichever node the default tie-break picks.
++func runNUMAScopeSpreadingTest(ctx context.Context, f *framework.Framework, env numaAllocationTestEnv, scope string) {
++	// Both containers have to fit on one NUMA node together, otherwise the pod
++	// scope case is not admitted at all.
++	cpusPerCtn := env.cpusPerNUMA / 4
++
++	ginkgo.By(fmt.Sprintf("admitting a guaranteed pod with two containers asking for %d cpus each", cpusPerCtn))
++	pod, numaNodePerCtn := createGuPodAndGetNUMANodes(ctx, f, "gu-pod-two-cnt", []int{cpusPerCtn, cpusPerCtn}, env.numaNodes)
++
++	if scope == containerScopeTopology {
++		gomega.Expect(numaNodePerCtn[0]).ToNot(gomega.Equal(numaNodePerCtn[1]), "under the container scope least-allocated should have spread the two containers across NUMA nodes, both landed on %d", numaNodePerCtn[0])
++	} else {
++		gomega.Expect(numaNodePerCtn[0]).To(gomega.Equal(numaNodePerCtn[1]), "under the pod scope both containers should have shared one NUMA node, got %v", numaNodePerCtn)
++	}
++
++	deletePodsAsync(ctx, f, map[string]*v1.Pod{pod.Name: pod})
++}
++
++// runNUMAScopePackingTest checks that most-allocated co-locates the containers of
++// a pod on the NUMA node which is already the most allocated, under either
++// scope. Unlike spreading, packing does not pull the two scopes apart: the
++// container scope keeps sending containers to the busiest node, which is where
++// the pod scope places the pod as a whole anyway.
++func runNUMAScopePackingTest(ctx context.Context, f *framework.Framework, env numaAllocationTestEnv) {
++	cpusPerCtn := 1
++
++	busyPod, busyNode, idleNode := makeOneNUMANodeBusy(ctx, f, env)
++
++	ginkgo.By(fmt.Sprintf("admitting a guaranteed pod with two containers asking for %d cpu each", cpusPerCtn))
++	pod, numaNodePerCtn := createGuPodAndGetNUMANodes(ctx, f, "gu-pod-two-cnt", []int{cpusPerCtn, cpusPerCtn}, env.numaNodes)
++
++	for i, numaNode := range numaNodePerCtn {
++		gomega.Expect(numaNode).To(gomega.Equal(busyNode), "most-allocated should have packed container %d onto the most allocated NUMA node %d rather than the idle node %d", i, busyNode, idleNode)
++	}
++
++	deletePodsAsync(ctx, f, map[string]*v1.Pod{busyPod.Name: busyPod, pod.Name: pod})
++}
++
++func runNUMAAllocationStrategyTests(f *framework.Framework) {
++	var oldCfg *kubeletconfig.KubeletConfiguration
++	var err error
++
++	ginkgo.It("run the Topology Manager numa-allocation-strategy policy option test suite", func(ctx context.Context) {
++		env := numaAllocationStrategyPrecheck()
++
++		oldCfg, err = getCurrentKubeletConfig(ctx)
++		framework.ExpectNoError(err)
++
++		for _, scope := range []string{containerScopeTopology, podScopeTopology} {
++			ginkgo.By(fmt.Sprintf("running the numa-allocation-strategy tests with the %s topology manager scope", scope))
++
++			updateKubeletConfig(ctx, f, configureNUMAAllocationInKubelet(oldCfg, scope, numaAllocationStrategyOptions(topologymanager.NUMAAllocationStrategyLeastAllocated), true), true)
++			runNUMASpreadingTest(ctx, f, env, true)
++			runNUMAScopeSpreadingTest(ctx, f, env, scope)
++
++			updateKubeletConfig(ctx, f, configureNUMAAllocationInKubelet(oldCfg, scope, numaAllocationStrategyOptions(topologymanager.NUMAAllocationStrategyMostAllocated), true), true)
++			runNUMAPackingTest(ctx, f, env, true)
++			runNUMAScopePackingTest(ctx, f, env)
++
++			// Both fixtures must fall back to the default placement when the
++			// strategy is none, and when the alpha policy options are gated off.
++			updateKubeletConfig(ctx, f, configureNUMAAllocationInKubelet(oldCfg, scope, numaAllocationStrategyOptions(topologymanager.NUMAAllocationStrategyNone), true), true)
++			runNUMASpreadingTest(ctx, f, env, false)
++			runNUMAPackingTest(ctx, f, env, false)
++
++			updateKubeletConfig(ctx, f, configureNUMAAllocationInKubelet(oldCfg, scope, map[string]string{}, false), true)
++			runNUMASpreadingTest(ctx, f, env, false)
++			runNUMAPackingTest(ctx, f, env, false)
++		}
++	})
++
++	ginkgo.AfterEach(func(ctx context.Context) {
++		if oldCfg != nil {
++			// restore kubelet config
++			updateKubeletConfig(ctx, f, oldCfg, true)
++		}
++	})
++}
++
++func runNUMAScoreWeightsTests(f *framework.Framework) {
++	var oldCfg *kubeletconfig.KubeletConfiguration
++	var err error
++
++	ginkgo.It("run the Topology Manager numa-score-weights policy option test suite", func(ctx context.Context) {
++		env := numaAllocationStrategyPrecheck()
++
++		oldCfg, err = getCurrentKubeletConfig(ctx)
++		framework.ExpectNoError(err)
++
++		// The CPU Manager is the only hint provider scoring anything here: the
++		// Memory Manager runs the none policy and none of these pods ask for a
++		// device. Weighting cpu at 0 therefore drops the only contributor, the
++		// merged hints come back unscored and the allocation strategy has
++		// nothing to act on, so both fixtures fall back to the default
++		// placement. That is the same outcome as leaving the strategy off, but
++		// reached through the weights rather than through the strategy, which
++		// is what makes it worth asserting: it is the selected NUMA node
++		// changing in response to numa-score-weights alone.
++		//
++		// The weights are scope-independent, they are applied while the hints
++		// are merged and both scopes share that path, so the container scope is
++		// enough here. The scope coverage lives with the strategy tests.
++		scope := containerScopeTopology
++
++		ginkgo.By("checking that weighting cpu at 0 leaves least-allocated with nothing to spread on")
++		updateKubeletConfig(ctx, f, configureNUMAAllocationInKubelet(oldCfg, scope, numaScoreWeightsOptions(topologymanager.NUMAAllocationStrategyLeastAllocated, "cpu=0"), true), true)
++		runNUMASpreadingTest(ctx, f, env, false)
++
++		ginkgo.By("checking that weighting cpu at 0 leaves most-allocated with nothing to pack on")
++		updateKubeletConfig(ctx, f, configureNUMAAllocationInKubelet(oldCfg, scope, numaScoreWeightsOptions(topologymanager.NUMAAllocationStrategyMostAllocated, "cpu=0"), true), true)
++		runNUMAPackingTest(ctx, f, env, false)
++
++		// Empty weights should apply defaults {cpu:1, memory:1}, following the
++		// NodeResourcesFit opt-in pattern. With only CPU scoring (Memory Manager
++		// on none policy), this behaves like a single contributor normalized
++		// against itself. The strategy should work normally.
++		ginkgo.By("checking that empty weights apply defaults and least-allocated spreads")
++		updateKubeletConfig(ctx, f, configureNUMAAllocationInKubelet(oldCfg, scope, numaScoreWeightsOptions(topologymanager.NUMAAllocationStrategyLeastAllocated, ""), true), true)
++		runNUMASpreadingTest(ctx, f, env, true)
++
++		// A weight which does not exclude cpu leaves a single contributor
++		// normalized against itself, which is the equal-weight average the
++		// strategy tests already run against. Only the ratios matter, so the
++		// value itself is irrelevant, and spreading has to behave exactly as it
++		// does with no weights configured at all.
++		ginkgo.By("checking that weights which do not exclude cpu leave least-allocated alone")
++		updateKubeletConfig(ctx, f, configureNUMAAllocationInKubelet(oldCfg, scope, numaScoreWeightsOptions(topologymanager.NUMAAllocationStrategyLeastAllocated, "cpu=50,memory=50"), true), true)
++		runNUMASpreadingTest(ctx, f, env, true)
++	})
++
++	ginkgo.AfterEach(func(ctx context.Context) {
++		if oldCfg != nil {
++			// restore kubelet config
++			updateKubeletConfig(ctx, f, oldCfg, true)
++		}
++	})
++}
++
+ func hostPrecheck() (int, int) {
+ 	// this is a very rough check. We just want to rule out system that does NOT have
+ 	// any SRIOV device. A more proper check will be done in runTopologyManagerPositiveTest
+@@ -1553,6 +1906,12 @@ var _ = SIGDescribe("Topology Manager", framework.WithSerial(), feature.Topology
+ 	ginkgo.Context("With kubeconfig's prefer-closes-numa-nodes topologyOptions enabled run the Topology Manager tests", ginkgo.Label("PreferClosestNUMANodes"), func() {
+ 		runPreferClosestNUMATests(f)
+ 	})
++	ginkgo.Context("With kubeconfig's numa-allocation-strategy topologyOptions enabled run the Topology Manager tests", ginkgo.Label("NUMAAllocationStrategy"), func() {
++		runNUMAAllocationStrategyTests(f)
++	})
++	ginkgo.Context("With kubeconfig's numa-score-weights topologyOptions enabled run the Topology Manager tests", ginkgo.Label("NUMAScoreWeights"), func() {
++		runNUMAScoreWeightsTests(f)
++	})
+ })
+ 
+ func runGuPodTest(ctx context.Context, f *framework.Framework, cpuCount int, strictReservedCPUs cpuset.CPUSet) {

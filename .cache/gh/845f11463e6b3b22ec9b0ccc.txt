@@ -1,0 +1,49 @@
+diff --git a/pkg/features/kube_features.go b/pkg/features/kube_features.go
+index 704113933f335..a65132cdb176c 100644
+--- a/pkg/features/kube_features.go
++++ b/pkg/features/kube_features.go
+@@ -1276,8 +1276,8 @@ const (
+ 	// owner: @helayoty @mm4tt @wojtek-t
+ 	// kep: https://kep.k8s.io/5547
+ 	//
+-	// Enables the Job controller to automatically create Workload and PodGroup
+-	// objects for Jobs that qualify for gang scheduling.
++	// Enables the Job controller to compile Workload and PodGroup objects from
++	// Job.spec.scheduling.
+ 	WorkloadWithJob featuregate.Feature = "WorkloadWithJob"
+ )
+ 
+@@ -2194,6 +2194,8 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 
+ 	WorkloadWithJob: {
+ 		{Version: version.MustParse("1.36"), Default: false, PreRelease: featuregate.Alpha},
++		// Default stays false until GenericWorkload is enabled by default.
++		{Version: version.MustParse("1.38"), Default: false, PreRelease: featuregate.Beta},
+ 	},
+ 
+ 	apiextensionsfeatures.CRDObservedGenerationTracking: {
+diff --git a/test/compatibility_lifecycle/reference/feature_list.md b/test/compatibility_lifecycle/reference/feature_list.md
+index 94df8c19f43a1..bc6dad4f93ded 100644
+--- a/test/compatibility_lifecycle/reference/feature_list.md
++++ b/test/compatibility_lifecycle/reference/feature_list.md
+@@ -250,7 +250,7 @@
+ | WindowsCPUAndMemoryAffinity | :ballot_box_with_check:&nbsp;1.38+ |  | 1.32–1.37 | 1.38– |  |  |  | [code](https://cs.k8s.io/?q=%5CbWindowsCPUAndMemoryAffinity%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWindowsCPUAndMemoryAffinity%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | WindowsGracefulNodeShutdown | :ballot_box_with_check:&nbsp;1.34+ |  | 1.32–1.33 | 1.34– |  |  | GracefulNodeShutdown | [code](https://cs.k8s.io/?q=%5CbWindowsGracefulNodeShutdown%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWindowsGracefulNodeShutdown%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | WorkloadWithDeployment |  |  | 1.38– |  |  |  | GenericWorkload | [code](https://cs.k8s.io/?q=%5CbWorkloadWithDeployment%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWorkloadWithDeployment%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+-| WorkloadWithJob |  |  | 1.36– |  |  |  | GenericWorkload | [code](https://cs.k8s.io/?q=%5CbWorkloadWithJob%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWorkloadWithJob%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
++| WorkloadWithJob |  |  | 1.36–1.37 | 1.38– |  |  | GenericWorkload | [code](https://cs.k8s.io/?q=%5CbWorkloadWithJob%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWorkloadWithJob%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ 
+ ## Legend
+ 
+diff --git a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+index 90e93869b7d9e..1d3e2da988621 100644
+--- a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
++++ b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+@@ -2286,3 +2286,7 @@
+     lockToDefault: false
+     preRelease: Alpha
+     version: "1.36"
++  - default: false
++    lockToDefault: false
++    preRelease: Beta
++    version: "1.38"

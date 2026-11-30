@@ -1,0 +1,319 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+index f42d73d1aa298..e35c1faebde7d 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+@@ -447,13 +447,12 @@ func (c *cacheWatcher) sendWatchCacheEvent(event *watchCacheEvent) (builtAt, sen
+ 	return builtAt, sentAt
+ }
+ 
+-func (c *cacheWatcher) process(ctx context.Context, cacheInterval *watchCacheInterval, resourceVersion uint64) {
++func (c *cacheWatcher) process(ctx context.Context, cacheInterval *watchCacheInterval) {
+ 	defer utilruntime.HandleCrashWithContext(ctx)
+ 	defer close(c.result)
+ 	defer c.Stop()
+ 
+-	resourceVersion, err := c.processInitialEvents(cacheInterval, resourceVersion)
+-	if err != nil {
++	if err := c.processInitialEvents(cacheInterval); err != nil {
+ 		return
+ 	}
+ 	// At this point we already start processing incoming watch events.
+@@ -463,13 +462,10 @@ func (c *cacheWatcher) process(ctx context.Context, cacheInterval *watchCacheInt
+ 	//   the initialization signal proportionally to the number of events to
+ 	//   process, but we're leaving this to the tuning phase.
+ 	utilflowcontrol.WatchInitialized(ctx)
+-	c.processIncomingEvents(ctx, resourceVersion)
++	c.processIncomingEvents(ctx, cacheInterval.resourceVersion)
+ }
+ 
+-func (c *cacheWatcher) processInitialEvents(cacheInterval *watchCacheInterval, resourceVersion uint64) (uint64, error) {
+-	if cacheInterval == nil {
+-		return resourceVersion, nil
+-	}
++func (c *cacheWatcher) processInitialEvents(cacheInterval *watchCacheInterval) error {
+ 	// Check how long we are processing initEvents.
+ 	// As long as these are not processed, we are not processing
+ 	// any incoming events, so if it takes long, we may actually
+@@ -486,13 +482,6 @@ func (c *cacheWatcher) processInitialEvents(cacheInterval *watchCacheInterval, r
+ 	const initProcessThreshold = 500 * time.Millisecond
+ 	startTime := time.Now()
+ 
+-	// cacheInterval may be created from a version being more fresh than requested
+-	// (e.g. for NotOlderThan semantic). In such a case, we need to prevent watch event
+-	// with lower resourceVersion from being delivered to ensure watch contract.
+-	if cacheInterval.resourceVersion > resourceVersion {
+-		resourceVersion = cacheInterval.resourceVersion
+-	}
+-
+ 	initEventCount := 0
+ 	for event, err := range cacheInterval.All() {
+ 		if err != nil {
+@@ -511,22 +500,9 @@ func (c *cacheWatcher) processInitialEvents(cacheInterval *watchCacheInterval, r
+ 			// custom clients, the cost of it is something that we
+ 			// are fully accepting.
+ 			klog.Warningf("couldn't retrieve watch event to serve: %#v", err)
+-			return resourceVersion, err
++			return err
+ 		}
+ 		c.sendWatchCacheEvent(event)
+-
+-		// With some events already sent, update resourceVersion so that
+-		// events that were buffered and not yet processed won't be delivered
+-		// to this watcher second time causing going back in time.
+-		//
+-		// There is one case where events are not necessary ordered by
+-		// resourceVersion, being a case of watching from resourceVersion=0,
+-		// which at the beginning returns the state of each objects.
+-		// For the purpose of it, we need to max it with the resource version
+-		// that we have so far.
+-		if event.ResourceVersion > resourceVersion {
+-			resourceVersion = event.ResourceVersion
+-		}
+ 		initEventCount++
+ 	}
+ 
+@@ -542,7 +518,7 @@ func (c *cacheWatcher) processInitialEvents(cacheInterval *watchCacheInterval, r
+ 	if cacheInterval.initialEventsEndBookmark != nil {
+ 		c.sendWatchCacheEvent(cacheInterval.initialEventsEndBookmark)
+ 	}
+-	return resourceVersion, nil
++	return nil
+ }
+ 
+ func (c *cacheWatcher) processIncomingEvents(ctx context.Context, resourceVersion uint64) {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
+index eebe4a198789f..eba0e5097e604 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
+@@ -61,13 +61,13 @@ func TestCacheWatcherCleanupNotBlockedByResult(t *testing.T) {
+ 		w.stopLocked()
+ 	}
+ 	initEvents := []*watchCacheEvent{
+-		{Object: &v1.Pod{}},
+-		{Object: &v1.Pod{}},
++		{Object: &v1.Pod{}, ResourceVersion: 1},
++		{Object: &v1.Pod{}, ResourceVersion: 2},
+ 	}
+ 	// set the size of the buffer of w.result to 0, so that the writes to
+ 	// w.result is blocked.
+ 	w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
+-	go w.process(context.Background(), intervalFromEvents(initEvents), 0)
++	go w.process(context.Background(), intervalFromEvents(initEvents))
+ 	w.Stop()
+ 	if err := wait.PollImmediate(1*time.Second, 5*time.Second, func() (bool, error) {
+ 		lock.RLock()
+@@ -191,7 +191,7 @@ TestCase:
+ 		}
+ 
+ 		w := newCacheWatcher(0, filter, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
+-		go w.process(context.Background(), intervalFromEvents(testCase.events), 0)
++		go w.process(context.Background(), intervalFromEvents(testCase.events))
+ 
+ 		ch := w.ResultChan()
+ 		for j, event := range testCase.expected {
+@@ -242,7 +242,7 @@ func TestCacheWatcherStoppedInAnotherGoroutine(t *testing.T) {
+ 		w.input <- &watchCacheEvent{Object: &v1.Pod{}, ResourceVersion: uint64(i + 1)}
+ 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
+ 		defer cancel()
+-		go w.process(ctx, nil, 0)
++		go w.process(ctx, intervalFromEvents(nil))
+ 		select {
+ 		case <-w.ResultChan():
+ 		case <-time.After(time.Second):
+@@ -331,7 +331,7 @@ func TestResourceVersionAfterInitEvents(t *testing.T) {
+ 	wg.Add(1)
+ 	go func() {
+ 		defer wg.Done()
+-		w.process(context.Background(), wci, uint64(numObjects-1))
++		w.process(context.Background(), wci)
+ 	}()
+ 
+ 	// We expect all init events to be delivered.
+@@ -419,7 +419,7 @@ func TestCacheWatcherDraining(t *testing.T) {
+ 		makeWatchCacheEvent(6),
+ 	}
+ 	w = newCacheWatcher(1, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
+-	go w.process(context.Background(), intervalFromEvents(initEvents), 1)
++	go w.process(context.Background(), intervalFromEvents(initEvents))
+ 	if !w.add(makeWatchCacheEvent(7), time.NewTimer(1*time.Second)) {
+ 		t.Fatal("failed adding an even to the watcher")
+ 	}
+@@ -459,7 +459,7 @@ func TestCacheWatcherDrainingRequestedButNotDrained(t *testing.T) {
+ 		makeWatchCacheEvent(6),
+ 	}
+ 	w = newCacheWatcher(1, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
+-	go w.process(context.Background(), intervalFromEvents(initEvents), 1)
++	go w.process(context.Background(), intervalFromEvents(initEvents))
+ 	if !w.add(makeWatchCacheEvent(7), time.NewTimer(1*time.Second)) {
+ 		t.Fatal("failed adding an even to the watcher")
+ 	}
+@@ -491,12 +491,12 @@ func TestCacheWatcherDrainingNoBookmarkAfterResourceVersionReceived(t *testing.T
+ 		w.stopLocked()
+ 	}
+ 	initEvents := []*watchCacheEvent{
+-		{Object: &v1.Pod{}},
+-		{Object: &v1.Pod{}},
++		{Object: &v1.Pod{}, ResourceVersion: 1},
++		{Object: &v1.Pod{}, ResourceVersion: 2},
+ 	}
+ 	w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "")
+ 	w.setBookmarkAfterResourceVersion(10)
+-	go w.process(context.Background(), intervalFromEvents(initEvents), 0)
++	go w.process(context.Background(), intervalFromEvents(initEvents))
+ 
+ 	// get an event so that
+ 	// we know the w.process
+@@ -550,7 +550,7 @@ func TestCacheWatcherDrainingNoBookmarkAfterResourceVersionSent(t *testing.T) {
+ 		w.setDrainInputBufferLocked(drainWatcher)
+ 		w.stopLocked()
+ 	}
+-	initEvents := []*watchCacheEvent{{Object: makePod(1)}, {Object: makePod(2)}}
++	initEvents := []*watchCacheEvent{{Object: makePod(1), ResourceVersion: 1}, {Object: makePod(2), ResourceVersion: 2}}
+ 
+ 	registry := compbasemetrics.NewKubeRegistry()
+ 	if err := registry.Register(metrics.DispatchStageDuration); err != nil {
+@@ -563,7 +563,7 @@ func TestCacheWatcherDrainingNoBookmarkAfterResourceVersionSent(t *testing.T) {
+ 	fakeClock := testingclock.NewFakeClock(time.Now())
+ 	w = newCacheWatcher(2, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewWatcherMetricsObservers(schema.GroupResource{Resource: "pods"}), fakeClock, "")
+ 	w.setBookmarkAfterResourceVersion(10)
+-	go w.process(ctx, intervalFromEvents(initEvents), 0)
++	go w.process(ctx, intervalFromEvents(initEvents))
+ 	watchInitializationSignal.Wait()
+ 
+ 	// note that we can add three events even though the chanSize is two because
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+index ddf431796049f..86662db0dfb32 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+@@ -43,6 +43,7 @@ import (
+ 	"k8s.io/apiserver/pkg/endpoints/request"
+ 	"k8s.io/apiserver/pkg/features"
+ 	"k8s.io/apiserver/pkg/storage"
++	"k8s.io/apiserver/pkg/storage/cacher/consistency"
+ 	"k8s.io/apiserver/pkg/storage/cacher/delegator"
+ 	"k8s.io/apiserver/pkg/storage/cacher/key"
+ 	"k8s.io/apiserver/pkg/storage/cacher/metrics"
+@@ -604,6 +605,12 @@ func (c *Cacher) Watch(ctx context.Context, key string, opts storage.ListOptions
+ 		// rather than a directly returned error.
+ 		return newErrWatcher(err), nil
+ 	}
++	if cacheInterval.resourceVersion < requiredResourceVersion {
++		klog.ErrorS(nil, "Watch cache interval resourceVersion must be greater than or equal to required resourceVersion", "group", c.groupResource.Group, "resource", c.groupResource.Resource, "intervalResourceVersion", cacheInterval.resourceVersion, "requiredResourceVersion", requiredResourceVersion)
++		if consistency.PanicOnCacheInconsistency {
++			panic(fmt.Sprintf("Watch cache interval resourceVersion (%d) must be greater than or equal to required resourceVersion (%d), group: %q, resource: %q", cacheInterval.resourceVersion, requiredResourceVersion, c.groupResource.Group, c.groupResource.Resource))
++		}
++	}
+ 
+ 	var bookmarkAfterResourceVersion uint64
+ 	if isListWatchRequest(opts) {
+@@ -654,7 +661,7 @@ func (c *Cacher) Watch(ctx context.Context, key string, opts storage.ListOptions
+ 		}
+ 	}
+ 
+-	go watcher.process(ctx, cacheInterval, requiredResourceVersion)
++	go watcher.process(ctx, cacheInterval)
+ 	return watcher, nil
+ }
+ 
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_interval.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_interval.go
+index 6314b53bfe645..0e3212395b39c 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_interval.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_interval.go
+@@ -22,7 +22,9 @@ import (
+ 	"sync"
+ 
+ 	"k8s.io/apimachinery/pkg/watch"
++	"k8s.io/apiserver/pkg/storage/cacher/consistency"
+ 	"k8s.io/apiserver/pkg/storage/cacher/store"
++	"k8s.io/klog/v2"
+ )
+ 
+ // cacheIntervalSource provides the iteration logic for a watchCacheInterval.
+@@ -68,16 +70,17 @@ type indexerFunc func(int) *watchCacheEvent
+ type indexValidator func(int) bool
+ 
+ func newCacheInterval(startIndex, endIndex int, indexer indexerFunc, indexValidator indexValidator, resourceVersion uint64, locker sync.Locker) *watchCacheInterval {
++	source := &historyCacheIntervalSource{
++		startIndex:     startIndex,
++		endIndex:       endIndex,
++		indexer:        indexer,
++		indexValidator: indexValidator,
++		buffer:         &watchCacheIntervalBuffer{buffer: make([]*watchCacheEvent, bufferSize)},
++		lock:           locker,
++	}
+ 	return &watchCacheInterval{
+-		source: &historyCacheIntervalSource{
+-			startIndex:     startIndex,
+-			endIndex:       endIndex,
+-			indexer:        indexer,
+-			indexValidator: indexValidator,
+-			buffer:         &watchCacheIntervalBuffer{buffer: make([]*watchCacheEvent, bufferSize)},
+-			lock:           locker,
+-		},
+-		resourceVersion: resourceVersion,
++		source:          source,
++		resourceVersion: max(resourceVersion, source.maxResourceVersion()),
+ 	}
+ }
+ 
+@@ -200,6 +203,17 @@ type historyCacheIntervalSource struct {
+ 	// Given that indexer and indexValidator only read state, if
+ 	// possible, Locker obtained through RLocker() is provided.
+ 	lock sync.Locker
++
++	// lastResourceVersion tracks the resourceVersion of the last event read from
++	// the underlying source to assert that events are ordered by resourceVersion.
++	lastResourceVersion uint64
++}
++
++func (s *historyCacheIntervalSource) maxResourceVersion() uint64 {
++	if s.endIndex <= s.startIndex {
++		return 0
++	}
++	return s.indexer(s.endIndex - 1).ResourceVersion
+ }
+ 
+ // next returns the next event from the watchCache circular buffer.
+@@ -256,6 +270,13 @@ func (s *historyCacheIntervalSource) fillBuffer() {
+ 		if event == nil {
+ 			break
+ 		}
++		if event.ResourceVersion <= s.lastResourceVersion {
++			klog.ErrorS(nil, "Watch cache history interval event resourceVersion must be greater than previous event resourceVersion", "eventResourceVersion", event.ResourceVersion, "lastResourceVersion", s.lastResourceVersion)
++			if consistency.PanicOnCacheInconsistency {
++				panic(fmt.Sprintf("Watch cache history interval event resourceVersion (%d) must be greater than previous event resourceVersion (%d)", event.ResourceVersion, s.lastResourceVersion))
++			}
++		}
++		s.lastResourceVersion = event.ResourceVersion
+ 		s.buffer.buffer[s.buffer.endIndex] = event
+ 		s.buffer.endIndex++
+ 		s.startIndex++
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_interval_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_interval_test.go
+index d4a1424538ee0..1b52f3d51ff80 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_interval_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_interval_test.go
+@@ -67,9 +67,11 @@ func generateEvents(start, end int) []*watchCacheEvent {
+ 	n := end - start
+ 	events := make([]*watchCacheEvent, n)
+ 	for i := 0; i < n; i++ {
++		rv := uint64(start + i + 1)
+ 		events[i] = &watchCacheEvent{
+-			Type:   watch.Added,
+-			Object: makeTestPod(fmt.Sprintf("pod%d", start+i), uint64(start+i)),
++			Type:            watch.Added,
++			Object:          makeTestPod(fmt.Sprintf("pod%d", start+i), rv),
++			ResourceVersion: rv,
+ 		}
+ 	}
+ 	return events
+@@ -298,7 +300,9 @@ func TestCacheIntervalNextFromWatchCache(t *testing.T) {
+ 			wc := newTestWatchCache(capacity, DefaultEventFreshDuration, &cache.Indexers{})
+ 			defer wc.Stop()
+ 			for i := 0; i < c.eventsAddedToWatchcache; i++ {
+-				wc.Add(makeTestPod(fmt.Sprintf("pod%d", i), uint64(i)))
++				if err := wc.Add(makeTestPod(fmt.Sprintf("pod%d", i), uint64(i+1))); err != nil {
++					t.Fatal(err)
++				}
+ 			}
+ 			indexerFunc := func(i int) *watchCacheEvent {
+ 				return wc.history.cache[i%wc.history.capacity]

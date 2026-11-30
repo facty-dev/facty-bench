@@ -1,0 +1,238 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+index 6b07ee63edd41..3caafce80d17a 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+@@ -103,6 +103,7 @@ type cacheWatcher struct {
+ 
+ 	selector                watchSelector
+ 	requiredResourceVersion uint64
++	matchedValues           []storage.MatchValue
+ }
+ 
+ func newCacheWatcher(
+@@ -118,6 +119,7 @@ func newCacheWatcher(
+ 	identifier string,
+ 	selector watchSelector,
+ 	requiredResourceVersion uint64,
++	matchedValues []storage.MatchValue,
+ ) *cacheWatcher {
+ 	if clk == nil {
+ 		clk = clock.RealClock{}
+@@ -139,6 +141,7 @@ func newCacheWatcher(
+ 		identifier:              identifier,
+ 		selector:                selector,
+ 		requiredResourceVersion: requiredResourceVersion,
++		matchedValues:           matchedValues,
+ 	}
+ }
+ 
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
+index 0bc9a55fc0726..d4792d6d8b8ca 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
+@@ -66,7 +66,7 @@ func TestCacheWatcherCleanupNotBlockedByResult(t *testing.T) {
+ 	}
+ 	// set the size of the buffer of w.result to 0, so that the writes to
+ 	// w.result is blocked.
+-	w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0)
++	w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0, nil)
+ 	w.input <- watcherInput{interval: intervalFromEvents(initEvents)}
+ 	go w.process(context.Background())
+ 	w.Stop()
+@@ -191,7 +191,7 @@ TestCase:
+ 			testCase.events[j].ResourceVersion = uint64(j) + 1
+ 		}
+ 
+-		w := newCacheWatcher(0, filter, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0)
++		w := newCacheWatcher(0, filter, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0, nil)
+ 		w.input <- watcherInput{interval: intervalFromEvents(testCase.events)}
+ 		go w.process(context.Background())
+ 
+@@ -228,7 +228,7 @@ func TestCacheWatcherStoppedInAnotherGoroutine(t *testing.T) {
+ 	// timeout to zero and run the Stop goroutine concurrently.
+ 	// May sure that the watch will not be blocked on Stop.
+ 	for i := 0; i < maxRetriesToProduceTheRaceCondition; i++ {
+-		w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0)
++		w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0, nil)
+ 		go w.Stop()
+ 		select {
+ 		case <-done:
+@@ -240,7 +240,7 @@ func TestCacheWatcherStoppedInAnotherGoroutine(t *testing.T) {
+ 	deadline := time.Now().Add(time.Hour)
+ 	// After that, verifies the cacheWatcher.process goroutine works correctly.
+ 	for i := 0; i < maxRetriesToProduceTheRaceCondition; i++ {
+-		w = newCacheWatcher(2, filterAny, emptyFunc, storage.APIObjectVersioner{}, deadline, false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0)
++		w = newCacheWatcher(2, filterAny, emptyFunc, storage.APIObjectVersioner{}, deadline, false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0, nil)
+ 		w.input <- watcherInput{interval: intervalFromEvents(nil)}
+ 		w.input <- watcherInput{event: &watchCacheEvent{Object: &v1.Pod{}, ResourceVersion: uint64(i + 1)}}
+ 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
+@@ -301,7 +301,7 @@ func TestTimeBucketWatchersBasic(t *testing.T) {
+ 	forget := func(bool) {}
+ 
+ 	newWatcher := func(deadline time.Time) *cacheWatcher {
+-		w := newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, deadline, true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0)
++		w := newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, deadline, true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0, nil)
+ 		w.state = cacheWatcherBookmarkSent
+ 		return w
+ 	}
+@@ -367,7 +367,7 @@ func TestCacheWatcherDraining(t *testing.T) {
+ 		makeWatchCacheEvent(5),
+ 		makeWatchCacheEvent(6),
+ 	}
+-	w = newCacheWatcher(1, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0)
++	w = newCacheWatcher(1, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0, nil)
+ 	w.input <- watcherInput{interval: intervalFromEvents(initEvents)}
+ 	go w.process(context.Background())
+ 	if !w.add(makeWatchCacheEvent(7), time.NewTimer(1*time.Second)) {
+@@ -408,7 +408,7 @@ func TestCacheWatcherDrainingRequestedButNotDrained(t *testing.T) {
+ 		makeWatchCacheEvent(5),
+ 		makeWatchCacheEvent(6),
+ 	}
+-	w = newCacheWatcher(1, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0)
++	w = newCacheWatcher(1, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0, nil)
+ 	w.input <- watcherInput{interval: intervalFromEvents(initEvents)}
+ 	go w.process(context.Background())
+ 	if !w.add(makeWatchCacheEvent(7), time.NewTimer(1*time.Second)) {
+@@ -445,7 +445,7 @@ func TestCacheWatcherDrainingNoBookmarkAfterResourceVersionReceived(t *testing.T
+ 		{Object: &v1.Pod{}, ResourceVersion: 1},
+ 		{Object: &v1.Pod{}, ResourceVersion: 2},
+ 	}
+-	w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0)
++	w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0, nil)
+ 	w.state = cacheWatcherWaitingForBookmark
+ 	w.bookmarkAfterResourceVersion = 10
+ 	w.input <- watcherInput{interval: intervalFromEvents(initEvents)}
+@@ -519,7 +519,7 @@ func TestCacheWatcherDrainingNoBookmarkAfterResourceVersionSent(t *testing.T) {
+ 	})
+ 
+ 	fakeClock := testingclock.NewFakeClock(time.Now())
+-	w = newCacheWatcher(2, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewWatcherMetricsObservers(schema.GroupResource{Resource: "pods"}), fakeClock, "", watchSelector{}, 0)
++	w = newCacheWatcher(2, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewWatcherMetricsObservers(schema.GroupResource{Resource: "pods"}), fakeClock, "", watchSelector{}, 0, nil)
+ 	w.state = cacheWatcherWaitingForBookmark
+ 	w.bookmarkAfterResourceVersion = 10
+ 	w.input <- watcherInput{interval: intervalFromEvents(initEvents)}
+@@ -618,7 +618,7 @@ apiserver_watch_events_dispatch_duration_seconds_count{group="",resource="pods",
+ 
+ func TestBookmarkAfterResourceVersionWatchers(t *testing.T) {
+ 	newWatcher := func(id string, deadline time.Time) *cacheWatcher {
+-		w := newCacheWatcher(0, filterAny, func(bool) {}, storage.APIObjectVersioner{}, deadline, true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, id, watchSelector{}, 0)
++		w := newCacheWatcher(0, filterAny, func(bool) {}, storage.APIObjectVersioner{}, deadline, true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, id, watchSelector{}, 0, nil)
+ 		w.state = cacheWatcherWaitingForBookmark
+ 		w.bookmarkAfterResourceVersion = 10
+ 		return w
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+index d3dc214a5fe42..e7b4282fe5ac4 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+@@ -628,6 +628,7 @@ func (c *Cacher) watch(ctx context.Context, key string, requestedWatchRV uint64,
+ 		identifier,
+ 		selector,
+ 		requiredResourceVersion,
++		opts.Predicate.MatcherIndex(ctx),
+ 	)
+ 
+ 	// We explicitly use thread unsafe version and do locking ourself to ensure that
+@@ -654,7 +655,7 @@ func (c *Cacher) watch(ctx context.Context, key string, requestedWatchRV uint64,
+ 		watcher.requiredResourceVersion = requiredResourceVersion
+ 	}
+ 
+-	cacheInterval, err := c.initWatcherIntervalLocked(ctx, watcher)
++	cacheInterval, err := c.initWatcherIntervalLocked(watcher)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+@@ -693,9 +694,9 @@ func (c *Cacher) registerWatcherLocked(watcher *cacheWatcher, idx int, cacheInte
+ 	watcher.synced.Notify()
+ }
+ 
+-func (c *Cacher) initWatcherIntervalLocked(ctx context.Context, watcher *cacheWatcher) (*watchCacheInterval, error) {
++func (c *Cacher) initWatcherIntervalLocked(watcher *cacheWatcher) (*watchCacheInterval, error) {
+ 	opts := watcher.filter.opts
+-	cacheInterval, err := c.watchCache.getAllEventsSinceLocked(ctx, watcher.requiredResourceVersion, watcher.filter.prefix, opts)
++	cacheInterval, err := c.watchCache.getAllEventsSinceLocked(watcher.requiredResourceVersion, watcher.filter.prefix, opts, watcher.matchedValues)
+ 	if err != nil {
+ 		return nil, err
+ 	}
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+index 6e11389bb2b39..db3c2f5657d15 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+@@ -2959,6 +2959,7 @@ func TestForgetWatcher(t *testing.T) {
+ 		"1",
+ 		watchSelector{},
+ 		0,
++		nil,
+ 	)
+ 	forgetWatcherFn = forgetWatcher(cacher, w, 0)
+ 	addWatcher := func(w *cacheWatcher) {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go
+index 00e088b60d778..69a00f2602d36 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go
+@@ -635,9 +635,9 @@ func (w *watchCache) suggestedWatchChannelSize(indexExists, triggerUsed bool) in
+ // getAllEventsSinceLocked returns a watchCacheInterval that can be used to
+ // retrieve events since a certain resourceVersion. This function assumes to
+ // be called under the watchCache lock.
+-func (w *watchCache) getAllEventsSinceLocked(ctx context.Context, resourceVersion uint64, key string, opts storage.ListOptions) (*watchCacheInterval, error) {
++func (w *watchCache) getAllEventsSinceLocked(resourceVersion uint64, key string, opts storage.ListOptions, matchValues []storage.MatchValue) (*watchCacheInterval, error) {
+ 	if opts.SendInitialEvents != nil && *opts.SendInitialEvents {
+-		interval, _, err := w.getIntervalFromStoreLocked(ctx, key, opts)
++		interval, _, err := w.getIntervalFromStoreLocked(key, opts, matchValues)
+ 		return interval, err
+ 	}
+ 
+@@ -646,7 +646,7 @@ func (w *watchCache) getAllEventsSinceLocked(ctx context.Context, resourceVersio
+ 		// current state and only then start watching from that point.
+ 		//
+ 		// TODO: In v2 api, we should stop returning the current state - #13969.
+-		interval, _, err := w.getIntervalFromStoreLocked(ctx, key, opts)
++		interval, _, err := w.getIntervalFromStoreLocked(key, opts, matchValues)
+ 		return interval, err
+ 	}
+ 
+@@ -656,8 +656,8 @@ func (w *watchCache) getAllEventsSinceLocked(ctx context.Context, resourceVersio
+ // getIntervalFromStoreLocked returns a watchCacheInterval
+ // that covers the entire storage state.
+ // This function assumes to be called under the watchCache lock.
+-func (w *watchCache) getIntervalFromStoreLocked(ctx context.Context, key string, opts storage.ListOptions) (*watchCacheInterval, string, error) {
+-	snapshot, index := w.getLatestSnapshot(ctx, opts.Recursive, opts.Predicate.MatcherIndex(ctx))
++func (w *watchCache) getIntervalFromStoreLocked(key string, opts storage.ListOptions, matchValues []storage.MatchValue) (*watchCacheInterval, string, error) {
++	snapshot, index := w.getLatestSnapshot(context.Background(), opts.Recursive, matchValues)
+ 	w.checkSnapshotResourceVersion(snapshot, w.resourceVersion)
+ 	return newCacheIntervalFromLazySnapshot(w.resourceVersion, snapshot, key, opts.Recursive), index, nil
+ }
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_interval_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_interval_test.go
+index d1d63c289db76..5884500269a37 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_interval_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_interval_test.go
+@@ -414,7 +414,7 @@ func TestCacheIntervalFromStoreSorted(t *testing.T) {
+ 			}
+ 
+ 			wc.RLock()
+-			wci, indexUsed, err := wc.getIntervalFromStoreLocked(context.Background(), "/prefix/", tc.opts)
++			wci, indexUsed, err := wc.getIntervalFromStoreLocked("/prefix/", tc.opts, tc.opts.Predicate.MatcherIndex(context.Background()))
+ 			wc.RUnlock()
+ 			if err != nil {
+ 				t.Fatal(err)
+@@ -755,7 +755,7 @@ func TestCacheIntervalSourceSelection(t *testing.T) {
+ 			}
+ 
+ 			wc.Lock()
+-			wci, indexUsed, err := wc.getIntervalFromStoreLocked(context.Background(), tc.key, tc.opts)
++			wci, indexUsed, err := wc.getIntervalFromStoreLocked(tc.key, tc.opts, tc.opts.Predicate.MatcherIndex(context.Background()))
+ 			wc.Unlock()
+ 			if err != nil {
+ 				t.Fatalf("unexpected error: %v", err)
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_test.go
+index 559d25f4cc480..77a2f231d85f4 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_test.go
+@@ -107,7 +107,7 @@ func (w *testWatchCache) getCacheIntervalForEvents(resourceVersion uint64, opts
+ 	w.RLock()
+ 	defer w.RUnlock()
+ 
+-	return w.getAllEventsSinceLocked(context.Background(), resourceVersion, "", opts)
++	return w.getAllEventsSinceLocked(resourceVersion, "", opts, nil)
+ }
+ 
+ // newTestWatchCache just adds a fake clock.

@@ -1,0 +1,513 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
+index 84be4b23f82cc..efb6fc7e5de53 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
+@@ -587,6 +587,13 @@ func TestWatch(t *testing.T) {
+ 	})
+ }
+ 
++func TestOptimisticConcurrency(t *testing.T) {
++	ctx, delegator, server, terminate := testSetupWithEtcdServer(t)
++	t.Cleanup(terminate)
++	recorder := server.V3Client.Kubernetes.(*storagetesting.KubernetesRecorder)
++	storagetesting.RunTestOptimisticConcurrency(ctx, t, delegator, true, recorder)
++}
++
+ // ===================================================
+ // Test-setup related function are following.
+ // ===================================================
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+index 78148786e7c91..70ca4a41897c4 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+@@ -3825,112 +3825,3 @@ func TestGetListWithShardedListAndWatch(t *testing.T) {
+ 		})
+ 	}
+ }
+-
+-func TestOptimisticConcurrency(t *testing.T) {
+-	backingStorage := &cachertesting.MockStorage{}
+-	cacher, _, err := newTestCacher(backingStorage)
+-	require.NoError(t, err)
+-	defer cacher.Stop()
+-	delegator := NewCacheDelegator(cacher, backingStorage)
+-	defer delegator.Stop()
+-
+-	cachedPod := &example.Pod{
+-		ObjectMeta: metav1.ObjectMeta{
+-			Namespace:       "ns",
+-			Name:            "pod-1",
+-			UID:             "uid-1",
+-			ResourceVersion: "101",
+-		},
+-	}
+-	require.NoError(t, cacher.watchCache.Add(cachedPod))
+-
+-	uidMatch := types.UID("uid-1")
+-	uidMismatch := types.UID("uid-2")
+-	rvMatch := "101"
+-	rvMismatch := "99"
+-
+-	testCases := []struct {
+-		name               string
+-		key                string
+-		preconditions      *storage.Preconditions
+-		expectCachedObject runtime.Object
+-	}{
+-		{
+-			name:               "nil preconditions passes cached object",
+-			key:                "/pods/ns/pod-1",
+-			preconditions:      nil,
+-			expectCachedObject: cachedPod,
+-		},
+-		{
+-			name: "matching UID and ResourceVersion passes cached object",
+-			key:  "/pods/ns/pod-1",
+-			preconditions: &storage.Preconditions{
+-				UID:             &uidMatch,
+-				ResourceVersion: &rvMatch,
+-			},
+-			expectCachedObject: cachedPod,
+-		},
+-		{
+-			name: "mismatched UID drops cached object suggestion",
+-			key:  "/pods/ns/pod-1",
+-			preconditions: &storage.Preconditions{
+-				UID: &uidMismatch,
+-			},
+-			expectCachedObject: nil,
+-		},
+-		{
+-			name: "mismatched ResourceVersion drops cached object suggestion",
+-			key:  "/pods/ns/pod-1",
+-			preconditions: &storage.Preconditions{
+-				ResourceVersion: &rvMismatch,
+-			},
+-			expectCachedObject: nil,
+-		},
+-		{
+-			name: "missing key in cache passes nil suggestion",
+-			key:  "/pods/ns/missing",
+-			preconditions: &storage.Preconditions{
+-				UID: &uidMatch,
+-			},
+-			expectCachedObject: nil,
+-		},
+-	}
+-
+-	for _, tc := range testCases {
+-		t.Run(tc.name, func(t *testing.T) {
+-			t.Run("Delete", func(t *testing.T) {
+-				var gotDeleteCached runtime.Object
+-				deleteCalled := false
+-				backingStorage.DeleteFn = func(_ context.Context, _ string, _ runtime.Object, _ *storage.Preconditions, _ storage.ValidateObjectFunc, cachedExistingObject runtime.Object, _ storage.DeleteOptions) error {
+-					deleteCalled = true
+-					gotDeleteCached = cachedExistingObject
+-					return nil
+-				}
+-				err := delegator.Delete(context.Background(), tc.key, &example.Pod{}, tc.preconditions, storage.ValidateAllObjectFunc, nil, storage.DeleteOptions{})
+-				require.NoError(t, err)
+-				require.True(t, deleteCalled)
+-				require.Equal(t, tc.expectCachedObject, gotDeleteCached)
+-				if gotDeleteCached != nil {
+-					require.NotSame(t, cachedPod, gotDeleteCached)
+-				}
+-			})
+-
+-			t.Run("GuaranteedUpdate", func(t *testing.T) {
+-				var gotUpdateCached runtime.Object
+-				updateCalled := false
+-				backingStorage.GuaranteedUpdateFn = func(_ context.Context, _ string, _ runtime.Object, _ bool, _ *storage.Preconditions, _ storage.UpdateFunc, cachedExistingObject runtime.Object) error {
+-					updateCalled = true
+-					gotUpdateCached = cachedExistingObject
+-					return nil
+-				}
+-				err := delegator.GuaranteedUpdate(context.Background(), tc.key, &example.Pod{}, false, tc.preconditions, nil, nil)
+-				require.NoError(t, err)
+-				require.True(t, updateCalled)
+-				require.Equal(t, tc.expectCachedObject, gotUpdateCached)
+-				if gotUpdateCached != nil {
+-					require.NotSame(t, cachedPod, gotUpdateCached)
+-				}
+-			})
+-		})
+-	}
+-}
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go b/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go
+index b1cc1cb125334..587bf04d69bea 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go
+@@ -340,6 +340,11 @@ func TestTransformationFailure(t *testing.T) {
+ 	storagetesting.RunTestTransformationFailure(ctx, t, &storeWithPrefixTransformer{store})
+ }
+ 
++func TestOptimisticConcurrency(t *testing.T) {
++	ctx, store, client := testSetup(t)
++	storagetesting.RunTestOptimisticConcurrency(ctx, t, store, false, client.Kubernetes.(*storagetesting.KubernetesRecorder))
++}
++
+ func TestList(t *testing.T) {
+ 	for _, rangeStream := range []bool{false, true} {
+ 		t.Run(fmt.Sprintf("rangeStream=%v", rangeStream), func(t *testing.T) {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/recorder.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/recorder.go
+index a370dc22c8314..cf3e3aba261cc 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/recorder.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/recorder.go
+@@ -59,20 +59,73 @@ func (r *KVRecorder) GetStreamReadsAndReset() uint64 {
+ 	return atomic.SwapUint64(&r.streamReads, 0)
+ }
+ 
++type KubernetesRequestStats struct {
++	Lists     []RecordedList
++	Gets      uint64
++	Writes    uint64
++	Conflicts uint64
++}
++
+ type KubernetesRecorder struct {
+ 	kubernetes.Interface
+ 
+ 	mux         sync.Mutex
+-	listsPerKey map[string][]RecordedList
++	statsPerKey map[string]KubernetesRequestStats
+ }
+ 
+ func NewKubernetesRecorder(client kubernetes.Interface) *KubernetesRecorder {
+ 	return &KubernetesRecorder{
+-		listsPerKey: make(map[string][]RecordedList),
++		statsPerKey: make(map[string]KubernetesRequestStats),
+ 		Interface:   client,
+ 	}
+ }
+ 
++func (r *KubernetesRecorder) Get(ctx context.Context, key string, opts kubernetes.GetOptions) (kubernetes.GetResponse, error) {
++	r.recordStats(ctx, KubernetesRequestStats{Gets: 1})
++	return r.Interface.Get(ctx, key, opts)
++}
++
++func (r *KubernetesRecorder) OptimisticPut(ctx context.Context, key string, value []byte, expectedRevision int64, opts kubernetes.PutOptions) (kubernetes.PutResponse, error) {
++	resp, err := r.Interface.OptimisticPut(ctx, key, value, expectedRevision, opts)
++	stats := KubernetesRequestStats{Writes: 1}
++	if err == nil && !resp.Succeeded {
++		stats.Conflicts = 1
++	}
++	r.recordStats(ctx, stats)
++	return resp, err
++}
++
++func (r *KubernetesRecorder) OptimisticDelete(ctx context.Context, key string, expectedRevision int64, opts kubernetes.DeleteOptions) (kubernetes.DeleteResponse, error) {
++	resp, err := r.Interface.OptimisticDelete(ctx, key, expectedRevision, opts)
++	stats := KubernetesRequestStats{Writes: 1}
++	if err == nil && !resp.Succeeded {
++		stats.Conflicts = 1
++	}
++	r.recordStats(ctx, stats)
++	return resp, err
++}
++
++func (r *KubernetesRecorder) recordStats(ctx context.Context, delta KubernetesRequestStats) {
++	recorderKey, ok := ctx.Value(RecorderContextKey).(string)
++	if !ok {
++		return
++	}
++	r.mux.Lock()
++	defer r.mux.Unlock()
++	s := r.statsPerKey[recorderKey]
++	s.Gets += delta.Gets
++	s.Writes += delta.Writes
++	s.Conflicts += delta.Conflicts
++	s.Lists = append(s.Lists, delta.Lists...)
++	r.statsPerKey[recorderKey] = s
++}
++
++func (r *KubernetesRecorder) StatsForKey(key string) KubernetesRequestStats {
++	r.mux.Lock()
++	defer r.mux.Unlock()
++	return r.statsPerKey[key]
++}
++
+ func (r *KubernetesRecorder) List(ctx context.Context, key string, opts kubernetes.ListOptions) (kubernetes.ListResponse, error) {
+ 	// Continue, when set, is where the range actually starts (see kubernetes.Client.List), so fold it into Key.
+ 	rangeStart := key
+@@ -84,19 +137,11 @@ func (r *KubernetesRecorder) List(ctx context.Context, key string, opts kubernet
+ }
+ 
+ func (r *KubernetesRecorder) record(ctx context.Context, list RecordedList) {
+-	recorderKey, ok := ctx.Value(RecorderContextKey).(string)
+-	if !ok {
+-		return
+-	}
+-	r.mux.Lock()
+-	defer r.mux.Unlock()
+-	r.listsPerKey[recorderKey] = append(r.listsPerKey[recorderKey], list)
++	r.recordStats(ctx, KubernetesRequestStats{Lists: []RecordedList{list}})
+ }
+ 
+ func (r *KubernetesRecorder) ListRequestForKey(key string) []RecordedList {
+-	r.mux.Lock()
+-	defer r.mux.Unlock()
+-	return r.listsPerKey[key]
++	return r.StatsForKey(key).Lists
+ }
+ 
+ // RecordedList is a list request captured by the recorder. Paged and streamed
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go
+index 5682ab6c5f4a0..dca890fdd7d38 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go
+@@ -5992,3 +5992,255 @@ func mustParseResourceVersion(t *testing.T, resourceVersion string) int64 {
+ 	}
+ 	return int64(rv)
+ }
++
++type optimisticCallbackAction int
++
++const (
++	actionMutate optimisticCallbackAction = iota
++	actionNoop
++	actionReject
++	actionConflictUpdate
++	actionConflictDelete
++)
++
++type optimisticConcurrencyTestCase struct {
++	name              string
++	missingKey        bool
++	ignoreNotFound    bool
++	action            optimisticCallbackAction
++	preconditions     func(current *example.Pod) *storage.Preconditions
++	expectStatsCacher KubernetesRequestStats
++	expectStatsEtcd   KubernetesRequestStats
++	expectErr         func(error) bool
++}
++
++func RunTestOptimisticConcurrency(ctx context.Context, t *testing.T, store storage.Interface, watchCacheEnabled bool, recorder *KubernetesRecorder) {
++	matchCurrent := func(cur *example.Pod) *storage.Preconditions {
++		return &storage.Preconditions{UID: &cur.UID, ResourceVersion: &cur.ResourceVersion}
++	}
++	wrongUID := func(_ *example.Pod) *storage.Preconditions {
++		return storage.NewUIDPreconditions("wrong-uid")
++	}
++	wrongRV := func(_ *example.Pod) *storage.Preconditions {
++		return &storage.Preconditions{ResourceVersion: ptr.To("999999999")}
++	}
++
++	testCases := []optimisticConcurrencyTestCase{
++		{
++			name:              "existing object commits in single transaction",
++			expectStatsCacher: KubernetesRequestStats{Writes: 1},
++			expectStatsEtcd:   KubernetesRequestStats{Gets: 1, Writes: 1},
++		},
++		{
++			name:              "noop update short-circuits without writing",
++			action:            actionNoop,
++			expectStatsCacher: KubernetesRequestStats{Gets: 1},
++			expectStatsEtcd:   KubernetesRequestStats{Gets: 1},
++		},
++		{
++			name:              "missing key returns NotFound",
++			missingKey:        true,
++			expectStatsCacher: KubernetesRequestStats{Gets: 1},
++			expectStatsEtcd:   KubernetesRequestStats{Gets: 1},
++			expectErr:         storage.IsNotFound,
++		},
++		{
++			name:              "missing key with ignoreNotFound creates object",
++			missingKey:        true,
++			ignoreNotFound:    true,
++			expectStatsCacher: KubernetesRequestStats{Gets: 1, Writes: 1},
++			expectStatsEtcd:   KubernetesRequestStats{Gets: 1, Writes: 1},
++		},
++		{
++			name:              "matching preconditions commit in single transaction",
++			preconditions:     matchCurrent,
++			expectStatsCacher: KubernetesRequestStats{Writes: 1},
++			expectStatsEtcd:   KubernetesRequestStats{Gets: 1, Writes: 1},
++		},
++		{
++			name:              "UID precondition mismatch fails without retry",
++			preconditions:     wrongUID,
++			expectStatsCacher: KubernetesRequestStats{Gets: 1},
++			expectStatsEtcd:   KubernetesRequestStats{Gets: 1},
++			expectErr:         storage.IsInvalidObj,
++		},
++		{
++			name:              "ResourceVersion precondition mismatch fails without retry",
++			preconditions:     wrongRV,
++			expectStatsCacher: KubernetesRequestStats{Gets: 1},
++			expectStatsEtcd:   KubernetesRequestStats{Gets: 1},
++			expectErr:         storage.IsInvalidObj,
++		},
++		{
++			name:              "callback error fails without retry",
++			action:            actionReject,
++			expectStatsCacher: KubernetesRequestStats{Gets: 1},
++			expectStatsEtcd:   KubernetesRequestStats{Gets: 1},
++			expectErr:         apierrors.IsConflict,
++		},
++		{
++			name:              "concurrent update conflict refreshes and retries",
++			action:            actionConflictUpdate,
++			expectStatsCacher: KubernetesRequestStats{Writes: 2, Conflicts: 1},
++			expectStatsEtcd:   KubernetesRequestStats{Gets: 1, Writes: 2, Conflicts: 1},
++		},
++		{
++			name:              "concurrent update conflict fails preconditions on retry",
++			preconditions:     matchCurrent,
++			action:            actionConflictUpdate,
++			expectStatsCacher: KubernetesRequestStats{Writes: 1, Conflicts: 1},
++			expectStatsEtcd:   KubernetesRequestStats{Gets: 1, Writes: 1, Conflicts: 1},
++			expectErr:         storage.IsInvalidObj,
++		},
++		{
++			name:              "concurrent delete conflict returns NotFound",
++			action:            actionConflictDelete,
++			expectStatsCacher: KubernetesRequestStats{Writes: 1, Conflicts: 1},
++			expectStatsEtcd:   KubernetesRequestStats{Gets: 1, Writes: 1, Conflicts: 1},
++			expectErr:         storage.IsNotFound,
++		},
++		{
++			name:              "concurrent delete conflict with ignoreNotFound recreates object",
++			ignoreNotFound:    true,
++			action:            actionConflictDelete,
++			expectStatsCacher: KubernetesRequestStats{Writes: 2, Conflicts: 1},
++			expectStatsEtcd:   KubernetesRequestStats{Gets: 1, Writes: 2, Conflicts: 1},
++		},
++		{
++			name:              "missing key with ignoreNotFound and concurrent create refreshes and retries",
++			missingKey:        true,
++			ignoreNotFound:    true,
++			action:            actionConflictUpdate,
++			expectStatsCacher: KubernetesRequestStats{Gets: 1, Writes: 2, Conflicts: 1},
++			expectStatsEtcd:   KubernetesRequestStats{Gets: 1, Writes: 2, Conflicts: 1},
++		},
++	}
++
++	for i, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			if !tc.ignoreNotFound && tc.action != actionNoop {
++				t.Run("Delete", func(t *testing.T) {
++					runOptimisticConcurrencyOp(ctx, t, store, watchCacheEnabled, recorder, fmt.Sprintf("pod-%d-delete", i), tc, true)
++				})
++			}
++			t.Run("GuaranteedUpdate", func(t *testing.T) {
++				runOptimisticConcurrencyOp(ctx, t, store, watchCacheEnabled, recorder, fmt.Sprintf("pod-%d-update", i), tc, false)
++			})
++		})
++	}
++}
++
++func runOptimisticConcurrencyOp(ctx context.Context, t *testing.T, store storage.Interface, watchCacheEnabled bool, recorder *KubernetesRecorder, podName string, tc optimisticConcurrencyTestCase, isDelete bool) {
++	key := "/pods/test-ns/" + podName
++
++	var current *example.Pod
++	if !tc.missingKey {
++		seed := &example.Pod{
++			ObjectMeta: metav1.ObjectMeta{
++				Namespace: "test-ns",
++				Name:      podName,
++				UID:       "uid-1",
++				Labels:    map[string]string{"rev": "initial"},
++			},
++		}
++		current = &example.Pod{}
++		require.NoError(t, store.Create(ctx, key, seed, current, 0))
++		if watchCacheEnabled {
++			require.NoError(t, store.Get(ctx, key, storage.GetOptions{ResourceVersion: current.ResourceVersion}, &example.Pod{}))
++		}
++	}
++
++	var precond *storage.Preconditions
++	if tc.preconditions != nil {
++		precond = tc.preconditions(current)
++	}
++
++	var conflictInjected bool
++	onCallback := func() error {
++		switch tc.action {
++		case actionReject:
++			return apierrors.NewConflict(example.Resource("pods"), podName, errors.New("rejected"))
++		case actionConflictUpdate:
++			if !conflictInjected {
++				conflictInjected = true
++				updated := &example.Pod{}
++				require.NoError(t, store.GuaranteedUpdate(ctx, key, updated, true, nil, storage.SimpleUpdate(func(in runtime.Object) (runtime.Object, error) {
++					p := in.(*example.Pod)
++					if p.Name == "" {
++						p.Namespace = "test-ns"
++						p.Name = podName
++						p.Labels = map[string]string{}
++					}
++					p.Labels["rev"] = "conflict"
++					return p, nil
++				}), nil))
++				current = updated
++			}
++		case actionConflictDelete:
++			if !conflictInjected {
++				conflictInjected = true
++				require.NoError(t, store.Delete(ctx, key, &example.Pod{}, nil, storage.ValidateAllObjectFunc, nil, storage.DeleteOptions{}))
++				current = nil
++			}
++		}
++		return nil
++	}
++
++	recorderKey := t.Name()
++	opCtx := context.WithValue(ctx, RecorderContextKey, recorderKey)
++	out := &example.Pod{}
++	var err error
++	if isDelete {
++		err = store.Delete(opCtx, key, out, precond, func(_ context.Context, _ runtime.Object) error {
++			return onCallback()
++		}, nil, storage.DeleteOptions{})
++	} else {
++		err = store.GuaranteedUpdate(opCtx, key, out, tc.ignoreNotFound, precond, storage.SimpleUpdate(func(obj runtime.Object) (runtime.Object, error) {
++			if err := onCallback(); err != nil {
++				return nil, err
++			}
++			pod := obj.(*example.Pod)
++			if pod.Name == "" {
++				pod.Namespace = "test-ns"
++				pod.Name = podName
++			}
++			if tc.action != actionNoop {
++				if pod.Annotations == nil {
++					pod.Annotations = make(map[string]string)
++				}
++				pod.Annotations["mutated"] = "updated"
++			}
++			return pod, nil
++		}), nil)
++	}
++
++	if tc.expectErr != nil {
++		require.True(t, tc.expectErr(err), "unexpected error: %v", err)
++	} else {
++		require.NoError(t, err)
++	}
++
++	wantStats := tc.expectStatsEtcd
++	if watchCacheEnabled {
++		wantStats = tc.expectStatsCacher
++	}
++	require.Equal(t, wantStats, recorder.StatsForKey(recorderKey))
++
++	if tc.expectErr != nil {
++		return
++	}
++
++	expectOut := &example.Pod{}
++	if isDelete {
++		expectOut = current.DeepCopy()
++		expectOut.ResourceVersion = out.ResourceVersion
++		require.True(t, storage.IsNotFound(store.Get(ctx, key, storage.GetOptions{}, &example.Pod{})))
++	} else {
++		if tc.action != actionNoop {
++			require.Equal(t, "updated", out.Annotations["mutated"])
++		}
++		require.NoError(t, store.Get(ctx, key, storage.GetOptions{}, expectOut))
++	}
++
++	require.Equal(t, expectOut, out)
++}

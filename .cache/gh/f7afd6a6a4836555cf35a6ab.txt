@@ -1,0 +1,74 @@
+diff --git a/staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/celcoststability_test.go b/staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/celcoststability_test.go
+index 188e1a98e1629..48be92bfcaf8e 100644
+--- a/staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/celcoststability_test.go
++++ b/staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/celcoststability_test.go
+@@ -2099,6 +2099,32 @@ func TestCelEstimatedCostStability(t *testing.T) {
+ 				`url(self.val1).getEscapedPath().matches('^/[a-z]+$')`: 1206,
+ 			},
+ 		},
++		// A has() style presence check returns a bool and comparison operations of the result are cheap.
++		{name: "has() test comparisons",
++			schema: objectTypePtr(map[string]schema.Structural{
++				"str1":   stringType,
++				"str2":   stringType,
++				"short1": withMaxLength(stringType, ptr.To[int64](10)),
++				"short2": withMaxLength(stringType, ptr.To[int64](10)),
++				"items":  listType(&stringType),
++				"labels": mapType(&stringType),
++				"count":  integerType,
++				"child":  objectType(map[string]schema.Structural{"str": stringType}),
++				"budgets": withMaxItems(listType(objectTypePtr(map[string]schema.Structural{
++					"schedule": stringType,
++					"duration": stringType,
++				})), ptr.To[int64](50)),
++			}),
++			expectCost: map[string]uint64{
++				"has(self.str1) == has(self.str2)":                        3,
++				"has(self.str1) != has(self.str2)":                        3,
++				"has(self.str1) == has(oldSelf.str1)":                     3,
++				"has(self.short1) == has(self.short2)":                    3,
++				"has(self.items) != has(self.labels)":                     3,
++				"has(self.count) == has(self.child)":                      3,
++				"self.budgets.all(b, has(b.schedule) == has(b.duration))": 303,
++			},
++		},
+ 	}
+ 
+ 	for _, tt := range cases {
+diff --git a/staging/src/k8s.io/apiserver/pkg/cel/library/cost.go b/staging/src/k8s.io/apiserver/pkg/cel/library/cost.go
+index 140ec7ba5af40..aa0bfe0872211 100644
+--- a/staging/src/k8s.io/apiserver/pkg/cel/library/cost.go
++++ b/staging/src/k8s.io/apiserver/pkg/cel/library/cost.go
+@@ -596,6 +596,11 @@ func (l *CostEstimator) listElementNode(list celcost.AstNode) celcost.AstNode {
+ }
+ 
+ func (l *CostEstimator) EstimateSize(element celcost.AstNode) *celcost.SizeEstimate {
++	// Check if this is a has() style presence check (IsTestOnly()). If so, the result is a bool, which has a fixed size of 1.
++	// Return nil to defer to cel-go's type-based size estimate.
++	if e := element.Expr(); e != nil && e.Kind() == ast.SelectKind && e.AsSelect().IsTestOnly() {
++		return nil
++	}
+ 	if l.SizeEstimator != nil {
+ 		return l.SizeEstimator.EstimateSize(element)
+ 	}
+diff --git a/staging/src/k8s.io/dynamic-resource-allocation/cel/compile_test.go b/staging/src/k8s.io/dynamic-resource-allocation/cel/compile_test.go
+index b3c81f2670e7b..01454b04aaae2 100644
+--- a/staging/src/k8s.io/dynamic-resource-allocation/cel/compile_test.go
++++ b/staging/src/k8s.io/dynamic-resource-allocation/cel/compile_test.go
+@@ -487,6 +487,16 @@ var testcases = map[string]struct {
+ 		expectMatch: true,
+ 		expectCost:  11,
+ 	},
++	"presence-test-comparison": {
++		expression: `has(device.attributes["dra.example.com"].model) == has(device.attributes["dra.example.com"].vendor)`,
++		attributes: map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
++			"model":  {StringValue: new("a")},
++			"vendor": {StringValue: new("b")},
++		},
++		driver:      "dra.example.com",
++		expectMatch: true,
++		expectCost:  7,
++	},
+ 	"quantity-compare-to-dec-then-is-integer": {
+ 		expression:  `device.capacity["dra.example.com"].memory.compareTo(quantity("1.5Gi")) >= 0 && device.capacity["dra.example.com"].memory.isInteger()`,
+ 		capacity:    map[resourceapi.QualifiedName]resourceapi.DeviceCapacity{"memory": {Value: resource.MustParse("2Gi")}},

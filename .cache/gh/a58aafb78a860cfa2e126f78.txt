@@ -1,0 +1,110 @@
+diff --git a/staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/celcoststability_test.go b/staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/celcoststability_test.go
+index 188e1a98e1629..86475352624fe 100644
+--- a/staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/celcoststability_test.go
++++ b/staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/celcoststability_test.go
+@@ -1350,6 +1350,51 @@ func TestCelEstimatedCostStability(t *testing.T) {
+ 				"self.val1.lowerAscii() == self.val1.lowerAscii()": 943723,
+ 			},
+ 		},
++		{name: "split result elements",
++			schema: schemas(stringType),
++			expectCost: map[string]uint64{
++				`self.val1.split('/')[1].matches('^[a-z]+$')`:                                   1258295,
++				`self.val1.split('/', 2)[1].matches('^[a-z]+$')`:                                1258295,
++				`self.val1.split('/')[1].trim().matches('^[a-z]+$')`:                            1572868,
++				`self.val1.split('/')[1].matches('^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$')`: 4089452,
++			},
++		},
++		{name: "split result elements with bounded string",
++			schema: schemas(withMaxLength(stringType, ptr.To[int64](10))),
++			expectCost: map[string]uint64{
++				`self.val1.split('/')[1].matches('^[a-z]+$')`:        21,
++				`self.val1.split('/', 2)[1].matches('^[a-z]+$')`:     21,
++				`self.val1.split('/')[1].trim().matches('^[a-z]+$')`: 25,
++			},
++		},
++		{name: "split result elements at root",
++			schema: &stringType,
++			expectCost: map[string]uint64{
++				`self.split('/')[1].matches('^[a-z]+$')`: 1258294,
++			},
++		},
++		{name: "findAll result elements",
++			schema: schemas(stringType),
++			expectCost: map[string]uint64{
++				`self.val1.findAll('[a-z]+')[0].matches('^[a-z]+$')`:        1258295,
++				`self.val1.findAll('[a-z]+', 1)[0].matches('^[a-z]+$')`:     1258295,
++				`self.val1.findAll('[a-z]+')[0].trim().matches('^[a-z]+$')`: 1572868,
++			},
++		},
++		{name: "findAll result elements with bounded string",
++			schema: schemas(withMaxLength(stringType, ptr.To[int64](10))),
++			expectCost: map[string]uint64{
++				`self.val1.findAll('[a-z]+')[0].matches('^[a-z]+$')`:        23,
++				`self.val1.findAll('[a-z]+', 1)[0].matches('^[a-z]+$')`:     23,
++				`self.val1.findAll('[a-z]+')[0].trim().matches('^[a-z]+$')`: 27,
++			},
++		},
++		{name: "findAll result elements at root",
++			schema: &stringType,
++			expectCost: map[string]uint64{
++				`self.findAll('[a-z]+')[0].matches('^[a-z]+$')`: 1258294,
++			},
++		},
+ 		{name: "escaped strings",
+ 			schema: schemas(stringType, stringType),
+ 			expectCost: map[string]uint64{
+diff --git a/staging/src/k8s.io/apiserver/pkg/cel/library/cost.go b/staging/src/k8s.io/apiserver/pkg/cel/library/cost.go
+index 140ec7ba5af40..1538d7a1df8ed 100644
+--- a/staging/src/k8s.io/apiserver/pkg/cel/library/cost.go
++++ b/staging/src/k8s.io/apiserver/pkg/cel/library/cost.go
+@@ -383,7 +383,14 @@ func (l *CostEstimator) EstimateCallCost(function, overloadID string, target *ce
+ 				}
+ 			}
+ 			// Cost is the traversal plus the construction of the result.
+-			return &celcost.CallEstimate{CostEstimate: sz.MultiplyByCostFactor(2 * celcost.StringTraversalCostFactor), ResultSize: &celcost.SizeEstimate{Min: 0, Max: max}}
++			return &celcost.CallEstimate{
++				CostEstimate: sz.MultiplyByCostFactor(2 * celcost.StringTraversalCostFactor),
++				ResultSize: &celcost.SizeEstimate{
++					Min:  0,
++					Max:  max,
++					Elem: &celcost.SizeEstimate{Min: 0, Max: sz.Max},
++				},
++			}
+ 		}
+ 	case "join":
+ 		if target != nil {
+@@ -422,7 +429,11 @@ func (l *CostEstimator) EstimateCallCost(function, overloadID string, target *ce
+ 			// in length.
+ 			regexCost := l.sizeEstimate(args[0]).MultiplyByCostFactor(celcost.RegexStringLengthCostFactor)
+ 			// worst case size of result is that every char is returned as separate find result.
+-			return &celcost.CallEstimate{CostEstimate: strCost.Multiply(regexCost), ResultSize: &celcost.SizeEstimate{Min: 0, Max: sz.Max}}
++			resultSize := celcost.SizeEstimate{Min: 0, Max: sz.Max}
++			if function == "findAll" {
++				resultSize.Elem = &celcost.SizeEstimate{Min: 0, Max: sz.Max}
++			}
++			return &celcost.CallEstimate{CostEstimate: strCost.Multiply(regexCost), ResultSize: &resultSize}
+ 		}
+ 	case "cidr", "isIP", "isCIDR":
+ 		if len(args) >= 1 {
+diff --git a/staging/src/k8s.io/dynamic-resource-allocation/cel/compile_test.go b/staging/src/k8s.io/dynamic-resource-allocation/cel/compile_test.go
+index b3c81f2670e7b..809b78bd0a817 100644
+--- a/staging/src/k8s.io/dynamic-resource-allocation/cel/compile_test.go
++++ b/staging/src/k8s.io/dynamic-resource-allocation/cel/compile_test.go
+@@ -574,6 +574,16 @@ device.attributes["dra.example.com"]["version"].isGreaterThan(semver("0.0.1"))
+ 		expectMatch: true,
+ 		expectCost:  18,
+ 	},
++	"split_driver_index_regexp": {
++		// Indexing a split() result and running a string operation on the
++		// element must stay bounded by the size of the input string. Before
++		// the element size was propagated, this estimate saturated at
++		// math.MaxUint64 and the selector was rejected as too complex.
++		expression:  `device.driver.split(".")[0].matches("^[a-z]+$")`,
++		driver:      "dra.example.com",
++		expectMatch: true,
++		expectCost:  30,
++	},
+ 	"check_capacity_domains": {
+ 		expression:  `device.capacity.exists_one(x, x == "dra.example.com")`,
+ 		capacity:    map[resourceapi.QualifiedName]resourceapi.DeviceCapacity{"memory": {Value: resource.MustParse("1Mi")}},

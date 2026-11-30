@@ -1,0 +1,3582 @@
+diff --git a/api/openapi-spec/swagger.json b/api/openapi-spec/swagger.json
+index ad28c812fc152..4c17bcbe0f198 100644
+--- a/api/openapi-spec/swagger.json
++++ b/api/openapi-spec/swagger.json
+@@ -18305,7 +18305,7 @@
+       "type": "object"
+     },
+     "io.k8s.api.resource.v1alpha3.ResourcePoolStatusRequest": {
+-      "description": "ResourcePoolStatusRequest triggers a one-time calculation of resource pool status based on the provided filters. Once status is set, the request is considered complete and will not be reprocessed. Users should delete and recreate requests to get updated information.",
++      "description": "ResourcePoolStatusRequest triggers a one-time calculation of resource pool status based on the provided filters. Once status has a Complete or Failed condition, the request will not be reprocessed. Users should delete and recreate requests to get updated information.",
+       "properties": {
+         "apiVersion": {
+           "description": "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+@@ -18325,7 +18325,7 @@
+         },
+         "status": {
+           "$ref": "#/definitions/io.k8s.api.resource.v1alpha3.ResourcePoolStatusRequestStatus",
+-          "description": "status is populated by the controller with the calculated pool status. When status is non-nil, the request is considered complete and the entire object becomes immutable."
++          "description": "status is populated by the controller with the calculated pool status. While pools are still being published, the controller may first set a status with only a WaitingForPools condition. Once status has a Complete or Failed condition, the entire object becomes immutable."
+         }
+       },
+       "required": [
+@@ -18406,7 +18406,7 @@
+       "description": "ResourcePoolStatusRequestStatus contains the calculated pool status information.",
+       "properties": {
+         "conditions": {
+-          "description": "conditions provide information about the state of the request. A condition with type=Complete or type=Failed will always be set when the status is populated.\n\nKnown condition types: - \"Complete\": True when the request has been processed successfully - \"Failed\": True when the request could not be processed",
++          "description": "conditions provide information about the state of the request. The final status always has a condition with type=Complete or type=Failed. Before that, a status with only WaitingForPools=True may be set; its poolCount is 0 and pools is empty.\n\nKnown condition types: - \"Complete\": True when the request has been processed successfully - \"Failed\": True when the request could not be processed - \"WaitingForPools\": True while the controller waits for incomplete pools",
+           "items": {
+             "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.Condition"
+           },
+@@ -18477,12 +18477,12 @@
+           "x-kubernetes-list-type": "atomic"
+         },
+         "fullyAvailableDevices": {
+-          "description": "fullyAvailableDevices is the number of shareable devices with no capacity consumed.",
++          "description": "fullyAvailableDevices is the number of shareable devices with no allocation other than for admin access.",
+           "format": "int32",
+           "type": "integer"
+         },
+         "partiallyAvailableDevices": {
+-          "description": "partiallyAvailableDevices is the number of shareable devices with some but not all capacity consumed.",
++          "description": "partiallyAvailableDevices is the number of shareable devices with at least one allocation other than for admin access, regardless of remaining capacity.",
+           "format": "int32",
+           "type": "integer"
+         }
+diff --git a/api/openapi-spec/v3/apis__resource.k8s.io__v1alpha3_openapi.json b/api/openapi-spec/v3/apis__resource.k8s.io__v1alpha3_openapi.json
+index 1671e0bcc2513..c5f2cc6a2ebd3 100644
+--- a/api/openapi-spec/v3/apis__resource.k8s.io__v1alpha3_openapi.json
++++ b/api/openapi-spec/v3/apis__resource.k8s.io__v1alpha3_openapi.json
+@@ -296,7 +296,7 @@
+         "type": "object"
+       },
+       "io.k8s.api.resource.v1alpha3.ResourcePoolStatusRequest": {
+-        "description": "ResourcePoolStatusRequest triggers a one-time calculation of resource pool status based on the provided filters. Once status is set, the request is considered complete and will not be reprocessed. Users should delete and recreate requests to get updated information.",
++        "description": "ResourcePoolStatusRequest triggers a one-time calculation of resource pool status based on the provided filters. Once status has a Complete or Failed condition, the request will not be reprocessed. Users should delete and recreate requests to get updated information.",
+         "properties": {
+           "apiVersion": {
+             "description": "APIVersion defines the versioned schema of this representation of an object. Servers should convert recognized schemas to the latest internal value, and may reject unrecognized values. More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources",
+@@ -330,7 +330,7 @@
+                 "$ref": "#/components/schemas/io.k8s.api.resource.v1alpha3.ResourcePoolStatusRequestStatus"
+               }
+             ],
+-            "description": "status is populated by the controller with the calculated pool status. When status is non-nil, the request is considered complete and the entire object becomes immutable."
++            "description": "status is populated by the controller with the calculated pool status. While pools are still being published, the controller may first set a status with only a WaitingForPools condition. Once status has a Complete or Failed condition, the entire object becomes immutable."
+           }
+         },
+         "required": [
+@@ -418,7 +418,7 @@
+         "description": "ResourcePoolStatusRequestStatus contains the calculated pool status information.",
+         "properties": {
+           "conditions": {
+-            "description": "conditions provide information about the state of the request. A condition with type=Complete or type=Failed will always be set when the status is populated.\n\nKnown condition types: - \"Complete\": True when the request has been processed successfully - \"Failed\": True when the request could not be processed",
++            "description": "conditions provide information about the state of the request. The final status always has a condition with type=Complete or type=Failed. Before that, a status with only WaitingForPools=True may be set; its poolCount is 0 and pools is empty.\n\nKnown condition types: - \"Complete\": True when the request has been processed successfully - \"Failed\": True when the request could not be processed - \"WaitingForPools\": True while the controller waits for incomplete pools",
+             "items": {
+               "$ref": "#/components/schemas/io.k8s.apimachinery.pkg.apis.meta.v1.Condition"
+             },
+@@ -501,12 +501,12 @@
+             "x-kubernetes-list-type": "atomic"
+           },
+           "fullyAvailableDevices": {
+-            "description": "fullyAvailableDevices is the number of shareable devices with no capacity consumed.",
++            "description": "fullyAvailableDevices is the number of shareable devices with no allocation other than for admin access.",
+             "format": "int32",
+             "type": "integer"
+           },
+           "partiallyAvailableDevices": {
+-            "description": "partiallyAvailableDevices is the number of shareable devices with some but not all capacity consumed.",
++            "description": "partiallyAvailableDevices is the number of shareable devices with at least one allocation other than for admin access, regardless of remaining capacity.",
+             "format": "int32",
+             "type": "integer"
+           }
+diff --git a/hack/tools/instrumentation/documentation/documentation-list.yaml b/hack/tools/instrumentation/documentation/documentation-list.yaml
+index 633fd327f7f42..bc0896b9af13d 100644
+--- a/hack/tools/instrumentation/documentation/documentation-list.yaml
++++ b/hack/tools/instrumentation/documentation/documentation-list.yaml
+@@ -6027,6 +6027,7 @@
+   subsystem: resourcepoolstatusrequest_controller
+   help: Total number of errors encountered while processing ResourcePoolStatusRequests
+   type: Counter
++  deprecatedVersion: 1.38.0
+   stabilityLevel: ALPHA
+   labels:
+   - driver_name
+@@ -6035,11 +6036,14 @@
+     endpoint: /metrics
+ - name: requests_processed_total
+   subsystem: resourcepoolstatusrequest_controller
+-  help: Total number of ResourcePoolStatusRequests processed
++  help: 'Total number of ResourcePoolStatusRequests processed, by result: complete,
++    incomplete (some pools still incomplete), failed (Failed condition) or error (status
++    write failed)'
+   type: Counter
+   stabilityLevel: ALPHA
+   labels:
+   - driver_name
++  - result
+   componentEndpoints:
+   - component: kube-controller-manager
+     endpoint: /metrics
+diff --git a/pkg/apis/resource/types.go b/pkg/apis/resource/types.go
+index 3fc296ec7ac7e..038401200f7aa 100644
+--- a/pkg/apis/resource/types.go
++++ b/pkg/apis/resource/types.go
+@@ -2595,7 +2595,7 @@ type DeviceTaintRuleList struct {
+ // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+ 
+ // ResourcePoolStatusRequest triggers a one-time calculation of resource pool status
+-// based on the provided filters. Once status is set, the request is considered complete and will not be reprocessed.
++// based on the provided filters. Once status has a Complete or Failed condition, the request will not be reprocessed.
+ // Users should delete and recreate requests to get updated information.
+ type ResourcePoolStatusRequest struct {
+ 	metav1.TypeMeta
+@@ -2663,8 +2663,9 @@ type ResourcePoolStatusRequestStatus struct {
+ 	Pools []PoolStatus
+ 
+ 	// Conditions provide information about the state of the request.
+-	// A condition with type=Complete or type=Failed will always be set
+-	// when the status is populated.
++	// The final status always has a condition with type=Complete or
++	// type=Failed. A status with only a type=WaitingForPools,status=True condition means the
++	// controller is waiting for incomplete pools.
+ 	// +optional
+ 	Conditions []metav1.Condition
+ }
+@@ -2754,12 +2755,13 @@ type PartitionTypeStatus struct {
+ // devices with AllowMultipleAllocations.
+ type ShareableSummaryStatus struct {
+ 	// FullyAvailableDevices is the number of shareable devices with no
+-	// capacity consumed.
++	// allocation other than for admin access.
+ 	// +required
+ 	FullyAvailableDevices *int32
+ 
+-	// PartiallyAvailableDevices is the number of shareable devices with some
+-	// but not all capacity consumed.
++	// PartiallyAvailableDevices is the number of shareable devices with at
++	// least one allocation other than for admin access, regardless of
++	// remaining capacity.
+ 	// +required
+ 	PartiallyAvailableDevices *int32
+ 
+@@ -2795,6 +2797,11 @@ const ResourcePoolStatusRequestConditionComplete = "Complete"
+ // ResourcePoolStatusRequestConditionFailed is the condition type for failed requests.
+ const ResourcePoolStatusRequestConditionFailed = "Failed"
+ 
++// ResourcePoolStatusRequestConditionWaitingForPools is the condition type for
++// requests waiting for incomplete pools to finish publishing. Its
++// lastTransitionTime marks when the wait started.
++const ResourcePoolStatusRequestConditionWaitingForPools = "WaitingForPools"
++
+ // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+ 
+ // ResourcePoolStatusRequestList is a collection of ResourcePoolStatusRequests.
+diff --git a/pkg/apis/resource/validation/validation_resourcepoolstatusrequest.go b/pkg/apis/resource/validation/validation_resourcepoolstatusrequest.go
+index c61eb399c7b73..1116224888ac2 100644
+--- a/pkg/apis/resource/validation/validation_resourcepoolstatusrequest.go
++++ b/pkg/apis/resource/validation/validation_resourcepoolstatusrequest.go
+@@ -17,6 +17,7 @@ limitations under the License.
+ package validation
+ 
+ import (
++	apimeta "k8s.io/apimachinery/pkg/api/meta"
+ 	apimachineryvalidation "k8s.io/apimachinery/pkg/api/validation"
+ 	metav1validation "k8s.io/apimachinery/pkg/apis/meta/v1/validation"
+ 	"k8s.io/apimachinery/pkg/util/validation/field"
+@@ -46,8 +47,8 @@ func ValidateResourcePoolStatusRequestStatusUpdate(request, oldRequest *resource
+ func validateResourcePoolStatusRequestStatusUpdate(status, oldStatus *resource.ResourcePoolStatusRequestStatus, fldPath *field.Path) field.ErrorList {
+ 	var allErrs field.ErrorList
+ 
+-	// Once status is set, it becomes immutable (request is complete) — not DV covered
+-	if oldStatus != nil {
++	// The final status is immutable; a waiting status may only be replaced, not cleared — not DV covered
++	if oldStatus != nil && (status == nil || !isWaitingForPools(oldStatus)) {
+ 		allErrs = append(allErrs, apimachineryvalidation.ValidateImmutableField(status, oldStatus, fldPath)...)
+ 		return allErrs
+ 	}
+@@ -60,5 +61,31 @@ func validateResourcePoolStatusRequestStatusUpdate(status, oldStatus *resource.R
+ 	// Validate conditions — not DV covered
+ 	allErrs = append(allErrs, metav1validation.ValidateConditions(status.Conditions, fldPath.Child("conditions"))...)
+ 
++	// A waiting status carries no results — not DV covered
++	if apimeta.IsStatusConditionTrue(status.Conditions, resource.ResourcePoolStatusRequestConditionWaitingForPools) {
++		if len(status.Pools) > 0 {
++			allErrs = append(allErrs, field.Forbidden(fldPath.Child("pools"), "must be empty while WaitingForPools is True"))
++		}
++		if status.PoolCount != nil && *status.PoolCount != 0 {
++			allErrs = append(allErrs, field.Invalid(fldPath.Child("poolCount"), *status.PoolCount, "must be 0 while WaitingForPools is True"))
++		}
++		for _, t := range []string{resource.ResourcePoolStatusRequestConditionComplete, resource.ResourcePoolStatusRequestConditionFailed} {
++			if apimeta.FindStatusCondition(status.Conditions, t) != nil {
++				allErrs = append(allErrs, field.Invalid(fldPath.Child("conditions"), t, "must not be set while WaitingForPools is True"))
++			}
++		}
++	}
++
+ 	return allErrs
+ }
++
++// isWaitingForPools reports whether status is a waiting status set before the
++// final calculation: WaitingForPools is true, neither Complete nor Failed is
++// set, and there are no pool results.
++func isWaitingForPools(status *resource.ResourcePoolStatusRequestStatus) bool {
++	return apimeta.IsStatusConditionTrue(status.Conditions, resource.ResourcePoolStatusRequestConditionWaitingForPools) &&
++		apimeta.FindStatusCondition(status.Conditions, resource.ResourcePoolStatusRequestConditionComplete) == nil &&
++		apimeta.FindStatusCondition(status.Conditions, resource.ResourcePoolStatusRequestConditionFailed) == nil &&
++		len(status.Pools) == 0 &&
++		(status.PoolCount == nil || *status.PoolCount == 0)
++}
+diff --git a/pkg/apis/resource/validation/validation_resourcepoolstatusrequest_test.go b/pkg/apis/resource/validation/validation_resourcepoolstatusrequest_test.go
+index aac85c2f76f50..b14937a9f5fea 100644
+--- a/pkg/apis/resource/validation/validation_resourcepoolstatusrequest_test.go
++++ b/pkg/apis/resource/validation/validation_resourcepoolstatusrequest_test.go
+@@ -141,6 +141,29 @@ func TestValidateResourcePoolStatusRequestStatusUpdate(t *testing.T) {
+ 		r := testResourcePoolStatusRequestForUpdate(goodName, validResourcePoolStatusRequestSpec)
+ 		return r
+ 	}
++	withStatus := func(status *resource.ResourcePoolStatusRequestStatus) *resource.ResourcePoolStatusRequest {
++		r := baseRequest()
++		r.Status = status
++		return r
++	}
++	statusWith := func(conditionTypes ...string) *resource.ResourcePoolStatusRequestStatus {
++		status := &resource.ResourcePoolStatusRequestStatus{PoolCount: new(int32(0))}
++		for _, t := range conditionTypes {
++			status.Conditions = append(status.Conditions, metav1.Condition{Type: t, Status: metav1.ConditionTrue, LastTransitionTime: now, Reason: "Test"})
++		}
++		return status
++	}
++	waitingStatus := func() *resource.ResourcePoolStatusRequestStatus {
++		return statusWith(resource.ResourcePoolStatusRequestConditionWaitingForPools)
++	}
++	completeStatus := func() *resource.ResourcePoolStatusRequestStatus {
++		return statusWith(resource.ResourcePoolStatusRequestConditionComplete)
++	}
++	waitingWithPool := func() *resource.ResourcePoolStatusRequestStatus {
++		status := waitingStatus()
++		status.Pools = []resource.PoolStatus{{Driver: "test.example.com", PoolName: "pool-1", Generation: 1}}
++		return status
++	}
+ 
+ 	scenarios := map[string]struct {
+ 		oldRequest   *resource.ResourcePoolStatusRequest
+@@ -226,6 +249,63 @@ func TestValidateResourcePoolStatusRequestStatusUpdate(t *testing.T) {
+ 					"field is immutable"),
+ 			},
+ 		},
++		"waiting-status-can-be-replaced-by-final-status": {
++			oldRequest: withStatus(waitingStatus()),
++			newRequest: withStatus(completeStatus()),
++		},
++		"waiting-status-cannot-be-cleared": {
++			oldRequest: withStatus(waitingStatus()),
++			newRequest: baseRequest(),
++			wantFailures: field.ErrorList{
++				field.Invalid(field.NewPath("status"), (*resource.ResourcePoolStatusRequestStatus)(nil), "field is immutable"),
++			},
++		},
++		"waiting-status-with-pools-is-rejected": {
++			oldRequest: baseRequest(),
++			newRequest: withStatus(waitingWithPool()),
++			wantFailures: field.ErrorList{
++				field.Forbidden(field.NewPath("status", "pools"), "must be empty while WaitingForPools is True"),
++			},
++		},
++		"waiting-status-with-pool-count-is-rejected": {
++			oldRequest: baseRequest(),
++			newRequest: func() *resource.ResourcePoolStatusRequest {
++				status := waitingStatus()
++				status.PoolCount = new(int32(2))
++				return withStatus(status)
++			}(),
++			wantFailures: field.ErrorList{
++				field.Invalid(field.NewPath("status", "poolCount"), int32(2), "must be 0 while WaitingForPools is True"),
++			},
++		},
++		"waiting-status-with-final-condition-is-rejected": {
++			oldRequest: baseRequest(),
++			newRequest: withStatus(statusWith(resource.ResourcePoolStatusRequestConditionWaitingForPools, resource.ResourcePoolStatusRequestConditionFailed)),
++			wantFailures: field.ErrorList{
++				field.Invalid(field.NewPath("status", "conditions"), resource.ResourcePoolStatusRequestConditionFailed, "must not be set while WaitingForPools is True"),
++			},
++		},
++		"waiting-status-with-pools-is-immutable": {
++			oldRequest: withStatus(waitingWithPool()),
++			newRequest: withStatus(completeStatus()),
++			wantFailures: field.ErrorList{
++				field.Invalid(field.NewPath("status"), completeStatus(), "field is immutable"),
++			},
++		},
++		"final-status-cannot-go-back-to-waiting": {
++			oldRequest: withStatus(completeStatus()),
++			newRequest: withStatus(waitingStatus()),
++			wantFailures: field.ErrorList{
++				field.Invalid(field.NewPath("status"), waitingStatus(), "field is immutable"),
++			},
++		},
++		"waiting-status-with-complete-condition-is-immutable": {
++			oldRequest: withStatus(statusWith(resource.ResourcePoolStatusRequestConditionWaitingForPools, resource.ResourcePoolStatusRequestConditionComplete)),
++			newRequest: withStatus(completeStatus()),
++			wantFailures: field.ErrorList{
++				field.Invalid(field.NewPath("status"), completeStatus(), "field is immutable"),
++			},
++		},
+ 	}
+ 
+ 	for name, scenario := range scenarios {
+diff --git a/pkg/controller/resourcepoolstatusrequest/controller.go b/pkg/controller/resourcepoolstatusrequest/controller.go
+index b90e0019b4826..bf4762eeecdf0 100644
+--- a/pkg/controller/resourcepoolstatusrequest/controller.go
++++ b/pkg/controller/resourcepoolstatusrequest/controller.go
+@@ -18,15 +18,20 @@ package resourcepoolstatusrequest
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"fmt"
+ 	"sort"
+ 	"strings"
+ 	"sync"
+ 	"time"
+ 
++	"golang.org/x/time/rate"
++
++	v1 "k8s.io/api/core/v1"
+ 	resourcev1 "k8s.io/api/resource/v1"
+ 	resourcev1alpha3 "k8s.io/api/resource/v1alpha3"
+ 	apierrors "k8s.io/apimachinery/pkg/api/errors"
++	apimeta "k8s.io/apimachinery/pkg/api/meta"
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/labels"
+@@ -36,9 +41,12 @@ import (
+ 	resourcev1informers "k8s.io/client-go/informers/resource/v1"
+ 	resourcev1alpha3informers "k8s.io/client-go/informers/resource/v1alpha3"
+ 	clientset "k8s.io/client-go/kubernetes"
++	"k8s.io/client-go/kubernetes/scheme"
++	v1core "k8s.io/client-go/kubernetes/typed/core/v1"
+ 	resourcev1listers "k8s.io/client-go/listers/resource/v1"
+ 	resourcev1alpha3listers "k8s.io/client-go/listers/resource/v1alpha3"
+ 	"k8s.io/client-go/tools/cache"
++	"k8s.io/client-go/tools/record"
+ 	"k8s.io/client-go/util/workqueue"
+ 	"k8s.io/dynamic-resource-allocation/structured"
+ 	"k8s.io/klog/v2"
+@@ -53,9 +61,22 @@ const (
+ 	// maxRetries is the number of times a request will be retried before it is dropped.
+ 	maxRetries = 5
+ 
++	// Incomplete pools get this long after the controller first sees them
++	// (the WaitingForPools condition), within the 30s SLO.
++	incompleteWaitWindow      = 15 * time.Second
++	incompleteRecheckInterval = time.Second
++
++	// Event reasons for requests that end in a degraded state.
++	eventReasonPoolIncomplete    = "PoolIncomplete"
++	eventReasonCalculationFailed = "CalculationFailed"
++
+ 	// cleanupPollingInterval is how often the controller checks for expired requests.
+ 	cleanupPollingInterval = 10 * time.Minute
+ 
++	// Pace the TTL sweep to leave client QPS (KCM default 20) for status writes.
++	cleanupDeleteQPS   = 10
++	cleanupDeleteBurst = 10
++
+ 	// completedRequestTTL is how long a completed request (with Complete or Failed condition)
+ 	// is retained before being automatically deleted.
+ 	completedRequestTTL = 1 * time.Hour
+@@ -65,6 +86,12 @@ const (
+ 	pendingRequestTTL = 24 * time.Hour
+ )
+ 
++// errIncompletePool requeues a request whose pools are still being published.
++var errIncompletePool = errors.New("incomplete pools detected, requeueing")
++
++// errStatusConflict marks a status update conflict, which resolves on retry.
++var errStatusConflict = errors.New("status update conflict")
++
+ // Controller manages ResourcePoolStatusRequest processing.
+ type Controller struct {
+ 	client clientset.Interface
+@@ -72,8 +99,8 @@ type Controller struct {
+ 	// requestLister can list/get ResourcePoolStatusRequests from the shared informer's store
+ 	requestLister resourcev1alpha3listers.ResourcePoolStatusRequestLister
+ 
+-	// sliceLister can list/get ResourceSlices from the shared informer's store
+-	sliceLister resourcev1listers.ResourceSliceLister
++	// sliceIndexer is the shared ResourceSlice store, indexed by driver.
++	sliceIndexer cache.Indexer
+ 
+ 	// claimLister can list/get ResourceClaims from the shared informer's store
+ 	claimLister resourcev1listers.ResourceClaimLister
+@@ -96,6 +123,12 @@ type Controller struct {
+ 
+ 	// workqueue is a rate limited work queue for processing ResourcePoolStatusRequests
+ 	workqueue workqueue.TypedRateLimitingInterface[string]
++
++	// recorder is set by Run; nil in unit tests.
++	recorder record.EventRecorder
++
++	// cleanupLimiter paces the deletes issued by the TTL sweep.
++	cleanupLimiter *rate.Limiter
+ }
+ 
+ // NewController creates a new ResourcePoolStatusRequest controller.
+@@ -112,7 +145,7 @@ func NewController(
+ 	c := &Controller{
+ 		client:        client,
+ 		requestLister: requestInformer.Lister(),
+-		sliceLister:   sliceInformer.Lister(),
++		sliceIndexer:  sliceInformer.Informer().GetIndexer(),
+ 		claimLister:   claimInformer.Lister(),
+ 		requestSynced: requestInformer.Informer().HasSynced,
+ 		sliceSynced:   sliceInformer.Informer().HasSynced,
+@@ -124,6 +157,7 @@ func NewController(
+ 				Name:   "resourcepoolstatusrequest",
+ 			},
+ 		),
++		cleanupLimiter: rate.NewLimiter(rate.Limit(cleanupDeleteQPS), cleanupDeleteBurst),
+ 	}
+ 
+ 	// Only consume the DeviceTaintRule informer when the gate is enabled, so
+@@ -133,6 +167,13 @@ func NewController(
+ 		c.taintRuleSynced = taintRuleInformer.Informer().HasSynced
+ 	}
+ 
++	// The informer is shared, so the index may already be registered.
++	if _, exists := sliceInformer.Informer().GetIndexer().GetIndexers()[sliceDriverIndex]; !exists {
++		if err := sliceInformer.Informer().AddIndexers(cache.Indexers{sliceDriverIndex: sliceDriverIndexFunc}); err != nil {
++			return nil, fmt.Errorf("adding ResourceSlice driver index: %w", err)
++		}
++	}
++
+ 	// Register metrics
+ 	metrics.Register()
+ 
+@@ -144,6 +185,7 @@ func NewController(
+ 		UpdateFunc: func(old, new interface{}) {
+ 			c.enqueueRequest(logger, new)
+ 		},
++		DeleteFunc: c.forgetRequest,
+ 	}, cache.HandlerOptions{Logger: &logger})
+ 	if err != nil {
+ 		return nil, fmt.Errorf("failed to add request event handler: %w", err)
+@@ -160,6 +202,13 @@ func (c *Controller) Run(ctx context.Context, workers int) {
+ 	logger := klog.FromContext(ctx)
+ 	logger.Info("Starting ResourcePoolStatusRequest controller")
+ 
++	// Created here because it spawns goroutines.
++	eventBroadcaster := record.NewBroadcaster(record.WithContext(ctx))
++	c.recorder = eventBroadcaster.NewRecorder(scheme.Scheme, v1.EventSource{Component: ControllerName}).WithLogger(logger)
++	eventBroadcaster.StartStructuredLogging(3)
++	eventBroadcaster.StartRecordingToSink(&v1core.EventSinkImpl{Interface: c.client.CoreV1().Events("")})
++	defer eventBroadcaster.Shutdown()
++
+ 	var wg sync.WaitGroup
+ 	defer func() {
+ 		logger.Info("Shutting down ResourcePoolStatusRequest controller")
+@@ -217,8 +266,19 @@ func (c *Controller) processNextWorkItem(ctx context.Context) bool {
+ 		return true
+ 	}
+ 
++	// Bounded by incompleteWaitWindow, so not counted against maxRetries.
++	if errors.Is(err, errIncompletePool) {
++		logger.V(4).Info("Pools still incomplete, requeuing", "request", key)
++		c.workqueue.AddAfter(key, incompleteRecheckInterval)
++		return true
++	}
++
+ 	if c.workqueue.NumRequeues(key) < maxRetries {
+-		logger.Error(err, "Error syncing request, requeuing", "request", key)
++		if errors.Is(err, errStatusConflict) {
++			logger.V(4).Info("Status update conflicted, retrying", "request", key, "err", err)
++		} else {
++			logger.Error(err, "Error syncing request, requeuing", "request", key)
++		}
+ 		c.workqueue.AddRateLimited(key)
+ 		return true
+ 	}
+@@ -233,15 +293,6 @@ func (c *Controller) processNextWorkItem(ctx context.Context) bool {
+ // syncRequest processes a single ResourcePoolStatusRequest.
+ func (c *Controller) syncRequest(ctx context.Context, key string) error {
+ 	logger := klog.FromContext(ctx)
+-	startTime := time.Now()
+-	var driverName string
+-	var recordDuration bool
+-
+-	defer func() {
+-		if driverName != "" && recordDuration {
+-			metrics.RequestProcessingDuration.WithLabelValues(driverName).Observe(time.Since(startTime).Seconds())
+-		}
+-	}()
+ 
+ 	// Get the request
+ 	request, err := c.requestLister.Get(key)
+@@ -250,22 +301,18 @@ func (c *Controller) syncRequest(ctx context.Context, key string) error {
+ 		return nil
+ 	}
+ 
+-	driverName = request.Spec.Driver
+-
+-	// Skip if already processed (status is set)
+-	if request.Status != nil {
++	if isProcessed(request) {
+ 		logger.V(4).Info("Request already processed, skipping", "request", key)
+ 		return nil
+ 	}
++	start := time.Now()
+ 
+ 	logger.V(2).Info("Processing ResourcePoolStatusRequest", "request", key, "driver", request.Spec.Driver)
+ 
+ 	// Calculate the pool status on-demand from listers
+ 	status := c.calculatePoolStatus(ctx, request)
+ 
+-	// Requeue only for incomplete pools (driver still publishing slices), giving
+-	// drivers time before we finalize. Structural view errors are permanent and
+-	// are written to status as-is.
++	// Give incomplete pools time to finish, then write the partial status.
+ 	hasIncomplete := false
+ 	for _, p := range status.Pools {
+ 		if p.ValidationError != nil && strings.HasPrefix(*p.ValidationError, prefixPoolIncomplete) {
+@@ -273,8 +320,30 @@ func (c *Controller) syncRequest(ctx context.Context, key string) error {
+ 			break
+ 		}
+ 	}
++	driverName := c.metricDriver(request.Spec.Driver)
++
+ 	if hasIncomplete {
+-		return fmt.Errorf("incomplete pools detected, requeueing")
++		var waiting *metav1.Condition
++		if request.Status != nil {
++			waiting = apimeta.FindStatusCondition(request.Status.Conditions, resourcev1alpha3.ResourcePoolStatusRequestConditionWaitingForPools)
++		}
++		if waiting == nil {
++			// Persist the wait start so a controller restart doesn't reset or skip the wait.
++			requestCopy := request.DeepCopy()
++			requestCopy.Status = waitingStatus()
++			if _, err := c.client.ResourceV1alpha3().ResourcePoolStatusRequests().UpdateStatus(ctx, requestCopy, metav1.UpdateOptions{}); err != nil {
++				if apierrors.IsConflict(err) {
++					return fmt.Errorf("%w for request %s: %w", errStatusConflict, key, err)
++				}
++				metrics.RequestProcessingErrors.WithLabelValues(driverName).Inc()
++				metrics.RequestsProcessed.WithLabelValues(driverName, metrics.ResultError).Inc()
++				return fmt.Errorf("failed to set %s condition for request %s: %w", resourcev1alpha3.ResourcePoolStatusRequestConditionWaitingForPools, key, err)
++			}
++			return errIncompletePool
++		}
++		if time.Since(waiting.LastTransitionTime.Time) < incompleteWaitWindow {
++			return errIncompletePool
++		}
+ 	}
+ 
+ 	// Update the request status
+@@ -282,19 +351,81 @@ func (c *Controller) syncRequest(ctx context.Context, key string) error {
+ 	requestCopy.Status = &status
+ 
+ 	_, err = c.client.ResourceV1alpha3().ResourcePoolStatusRequests().UpdateStatus(ctx, requestCopy, metav1.UpdateOptions{})
++	if apierrors.IsConflict(err) {
++		return fmt.Errorf("%w for request %s: %w", errStatusConflict, key, err)
++	}
++	metrics.RequestProcessingDuration.WithLabelValues(driverName).Observe(time.Since(start).Seconds())
+ 	if err != nil {
+-		recordDuration = true
+ 		metrics.RequestProcessingErrors.WithLabelValues(driverName).Inc()
+-		metrics.RequestsProcessed.WithLabelValues(driverName).Inc()
++		metrics.RequestsProcessed.WithLabelValues(driverName, metrics.ResultError).Inc()
+ 		return fmt.Errorf("failed to update status for request %s: %w", key, err)
+ 	}
+ 
+-	recordDuration = true
+-	metrics.RequestsProcessed.WithLabelValues(driverName).Inc()
++	result := metrics.ResultComplete
++	if failed := apimeta.FindStatusCondition(status.Conditions, resourcev1alpha3.ResourcePoolStatusRequestConditionFailed); failed != nil {
++		result = metrics.ResultFailed
++		c.warn(request, eventReasonCalculationFailed, failed.Message)
++	} else if hasIncomplete {
++		result = metrics.ResultIncomplete
++		logger.V(2).Info("Wrote partial status, pools still incomplete", "request", key, "waited", incompleteWaitWindow)
++		c.warn(request, eventReasonPoolIncomplete, fmt.Sprintf("Some pools were still incomplete after waiting %v; see status.pools[].validationError", incompleteWaitWindow))
++	}
++	metrics.RequestsProcessed.WithLabelValues(driverName, result).Inc()
+ 	logger.V(2).Info("Successfully processed ResourcePoolStatusRequest", "request", key, "poolCount", len(status.Pools))
+ 	return nil
+ }
+ 
++// metricDriver returns driver if it publishes ResourceSlices, otherwise
++// metrics.UnknownDriver, so arbitrary spec.driver values can't create series.
++func (c *Controller) metricDriver(driver string) string {
++	if slices, err := c.sliceIndexer.ByIndex(sliceDriverIndex, driver); err != nil || len(slices) == 0 {
++		return metrics.UnknownDriver
++	}
++	return driver
++}
++
++const sliceDriverIndex = "resourcepoolstatusrequest-driver"
++
++func sliceDriverIndexFunc(obj interface{}) ([]string, error) {
++	slice, ok := obj.(*resourcev1.ResourceSlice)
++	if !ok || slice.Spec.Driver == "" {
++		return nil, nil
++	}
++	return []string{slice.Spec.Driver}, nil
++}
++
++// slicesForDriver returns the driver's ResourceSlices from the shared store.
++func (c *Controller) slicesForDriver(driver string) ([]*resourcev1.ResourceSlice, error) {
++	objs, err := c.sliceIndexer.ByIndex(sliceDriverIndex, driver)
++	if err != nil {
++		return nil, err
++	}
++	slices := make([]*resourcev1.ResourceSlice, 0, len(objs))
++	for _, obj := range objs {
++		if slice, ok := obj.(*resourcev1.ResourceSlice); ok {
++			slices = append(slices, slice)
++		}
++	}
++	return slices, nil
++}
++
++// forgetRequest resets the retry count, so a request recreated with the same
++// name starts fresh.
++func (c *Controller) forgetRequest(obj interface{}) {
++	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
++		obj = tombstone.Obj
++	}
++	if request, ok := obj.(*resourcev1alpha3.ResourcePoolStatusRequest); ok {
++		c.workqueue.Forget(request.Name)
++	}
++}
++
++func (c *Controller) warn(request *resourcev1alpha3.ResourcePoolStatusRequest, reason, message string) {
++	if c.recorder != nil {
++		c.recorder.Event(request, v1.EventTypeWarning, reason, message)
++	}
++}
++
+ // deviceUnavailable reports whether a device should count as unavailable,
+ // considering both its embedded taints and any matching DeviceTaintRules.
+ func deviceUnavailable(driver, pool string, device *resourcev1.Device, rules []*resourcev1.DeviceTaintRule) bool {
+@@ -366,7 +497,7 @@ func (c *Controller) calculatePoolStatus(ctx context.Context, request *resourcev
+ 		nodeName           string
+ 		nodeNameMixed      bool // true when slices have different NodeNames
+ 		totalDevices       int32
+-		unavailableDevices int32 // devices carrying a NoSchedule/NoExecute taint
++		taintedDevices     map[string]struct{} // by name
+ 		sliceCount         int32
+ 		expectedSliceCount int64
+ 		generation         int64
+@@ -375,7 +506,7 @@ func (c *Controller) calculatePoolStatus(ctx context.Context, request *resourcev
+ 		sharedCounters []resourcev1.CounterSet
+ 	}
+ 
+-	slices, err := c.sliceLister.List(labels.Everything())
++	slices, err := c.slicesForDriver(driver)
+ 	if err != nil {
+ 		logger.Error(err, "Failed to list ResourceSlices")
+ 		return errorStatus("Failed to list ResourceSlices: " + err.Error())
+@@ -427,12 +558,6 @@ func (c *Controller) calculatePoolStatus(ctx context.Context, request *resourcev
+ 		}
+ 
+ 		deviceCount := int32(len(slice.Spec.Devices))
+-		unavailCount := int32(0)
+-		for i := range slice.Spec.Devices {
+-			if deviceUnavailable(slice.Spec.Driver, slicePoolName, &slice.Spec.Devices[i], taintRules) {
+-				unavailCount++
+-			}
+-		}
+ 		info, exists := poolData[key]
+ 		if !exists {
+ 			var nodeName string
+@@ -444,7 +569,7 @@ func (c *Controller) calculatePoolStatus(ctx context.Context, request *resourcev
+ 				poolName:           slicePoolName,
+ 				nodeName:           nodeName,
+ 				totalDevices:       deviceCount,
+-				unavailableDevices: unavailCount,
++				taintedDevices:     make(map[string]struct{}),
+ 				sliceCount:         1,
+ 				expectedSliceCount: slice.Spec.Pool.ResourceSliceCount,
+ 				generation:         maxGeneration[key],
+@@ -452,7 +577,6 @@ func (c *Controller) calculatePoolStatus(ctx context.Context, request *resourcev
+ 			poolData[key] = info
+ 		} else {
+ 			info.totalDevices += deviceCount
+-			info.unavailableDevices += unavailCount
+ 			info.sliceCount++
+ 			// Check NodeName consistency across slices
+ 			sliceNodeName := ""
+@@ -464,6 +588,12 @@ func (c *Controller) calculatePoolStatus(ctx context.Context, request *resourcev
+ 			}
+ 		}
+ 
++		for i := range slice.Spec.Devices {
++			if deviceUnavailable(slice.Spec.Driver, slicePoolName, &slice.Spec.Devices[i], taintRules) {
++				info.taintedDevices[slice.Spec.Devices[i].Name] = struct{}{}
++			}
++		}
++
+ 		// Per-device data and pool counters for the advanced views. Each device
+ 		// record carries its own slice's PartitionTypeAttribute.
+ 		info.devices = append(info.devices, sliceDeviceRecords(slice)...)
+@@ -547,9 +677,26 @@ func (c *Controller) calculatePoolStatus(ctx context.Context, request *resourcev
+ 			pool.ValidationError = &errMsg
+ 		} else {
+ 			// Complete pool: populate device counts and slice count
++			// Count each published device once; ignore unpublished ones.
+ 			inUse := allocatedDevices[key]
+-			allocDeviceCount := int32(len(inUse))
+-			unavailDevices := info.unavailableDevices
++			var allocDeviceCount int32
++			seen := make(map[string]struct{}, len(info.devices))
++			for _, d := range info.devices {
++				if _, dup := seen[d.name]; dup {
++					continue
++				}
++				seen[d.name] = struct{}{}
++				if _, allocated := inUse[d.name]; allocated {
++					allocDeviceCount++
++				}
++			}
++			// Allocated and tainted counts as allocated only.
++			var unavailDevices int32
++			for name := range info.taintedDevices {
++				if _, allocated := inUse[name]; !allocated {
++					unavailDevices++
++				}
++			}
+ 			availableDevices := max(0, info.totalDevices-allocDeviceCount-unavailDevices)
+ 
+ 			totalDevices := info.totalDevices
+@@ -607,17 +754,28 @@ func (c *Controller) calculatePoolStatus(ctx context.Context, request *resourcev
+ 		pools = pools[:limit]
+ 	}
+ 
+-	// Count incomplete pools for condition message
+-	incompletePoolCount := 0
++	// Incomplete pools can resolve; other validation errors cannot.
++	incompletePoolCount, invalidPoolCount := 0, 0
+ 	for _, p := range pools {
+-		if p.ValidationError != nil {
++		switch {
++		case p.ValidationError == nil:
++		case strings.HasPrefix(*p.ValidationError, prefixPoolIncomplete):
+ 			incompletePoolCount++
++		default:
++			invalidPoolCount++
+ 		}
+ 	}
+ 
+ 	conditionMessage := fmt.Sprintf("Calculated status for %d pools", len(pools))
++	var details []string
+ 	if incompletePoolCount > 0 {
+-		conditionMessage = fmt.Sprintf("Calculated status for %d pools (%d incomplete)", len(pools), incompletePoolCount)
++		details = append(details, fmt.Sprintf("%d incomplete", incompletePoolCount))
++	}
++	if invalidPoolCount > 0 {
++		details = append(details, fmt.Sprintf("%d with validation errors", invalidPoolCount))
++	}
++	if len(details) > 0 {
++		conditionMessage += " (" + strings.Join(details, ", ") + ")"
+ 	}
+ 
+ 	now := metav1.Now()
+@@ -661,6 +819,35 @@ func errorStatus(message string) resourcev1alpha3.ResourcePoolStatusRequestStatu
+ 	}
+ }
+ 
++// waitingStatus returns the status recorded while incomplete pools are given
++// time to finish. poolCount is required, so it is 0 until the final status.
++func waitingStatus() *resourcev1alpha3.ResourcePoolStatusRequestStatus {
++	return &resourcev1alpha3.ResourcePoolStatusRequestStatus{
++		PoolCount: new(int32(0)),
++		Conditions: []metav1.Condition{
++			{
++				Type:               resourcev1alpha3.ResourcePoolStatusRequestConditionWaitingForPools,
++				Status:             metav1.ConditionTrue,
++				LastTransitionTime: metav1.Now(),
++				Reason:             "PoolsIncomplete",
++				Message:            "Waiting for drivers to finish publishing pools",
++			},
++		},
++	}
++}
++
++// isProcessed reports whether the request has its final status. A status with
++// only the WaitingForPools condition is still in progress.
++func isProcessed(request *resourcev1alpha3.ResourcePoolStatusRequest) bool {
++	if request.Status == nil {
++		return false
++	}
++	conds := request.Status.Conditions
++	return apimeta.FindStatusCondition(conds, resourcev1alpha3.ResourcePoolStatusRequestConditionComplete) != nil ||
++		apimeta.FindStatusCondition(conds, resourcev1alpha3.ResourcePoolStatusRequestConditionFailed) != nil ||
++		!apimeta.IsStatusConditionTrue(conds, resourcev1alpha3.ResourcePoolStatusRequestConditionWaitingForPools)
++}
++
+ // enqueueRequest adds a request to the workqueue.
+ func (c *Controller) enqueueRequest(logger klog.Logger, obj interface{}) {
+ 	request, ok := obj.(*resourcev1alpha3.ResourcePoolStatusRequest)
+@@ -669,8 +856,7 @@ func (c *Controller) enqueueRequest(logger klog.Logger, obj interface{}) {
+ 		return
+ 	}
+ 
+-	// Skip if already processed (status is set)
+-	if request.Status != nil {
++	if isProcessed(request) {
+ 		return
+ 	}
+ 
+@@ -692,6 +878,11 @@ func (c *Controller) cleanupExpiredRequests(ctx context.Context) {
+ 	var deletedCount int
+ 	for _, request := range requests {
+ 		if c.shouldDeleteRequest(request) {
++			if err := c.cleanupLimiter.Wait(ctx); err != nil {
++				// Shutting down.
++				logger.V(2).Info("Cleanup interrupted", "deletedCount", deletedCount, "err", err)
++				return
++			}
+ 			if err := c.client.ResourceV1alpha3().ResourcePoolStatusRequests().Delete(ctx, request.Name, metav1.DeleteOptions{Preconditions: &metav1.Preconditions{UID: &request.UID}}); err != nil {
+ 				// Ignore NotFound errors - the request may have been deleted by another process
+ 				if !apierrors.IsNotFound(err) {
+@@ -711,7 +902,7 @@ func (c *Controller) cleanupExpiredRequests(ctx context.Context) {
+ 
+ // shouldDeleteRequest determines if a request should be deleted based on TTL.
+ func (c *Controller) shouldDeleteRequest(request *resourcev1alpha3.ResourcePoolStatusRequest) bool {
+-	if request.Status != nil {
++	if isProcessed(request) {
+ 		// Completed/failed request: check against completedRequestTTL using condition time
+ 		for _, cond := range request.Status.Conditions {
+ 			if cond.Type == resourcev1alpha3.ResourcePoolStatusRequestConditionComplete ||
+@@ -722,7 +913,7 @@ func (c *Controller) shouldDeleteRequest(request *resourcev1alpha3.ResourcePoolS
+ 		// Status set but no Complete/Failed condition (edge case); use creation time
+ 		return isOlderThan(request.CreationTimestamp.Time, completedRequestTTL)
+ 	}
+-	// Pending request: check against pendingRequestTTL based on creation time
++	// Pending or waiting request: check against pendingRequestTTL based on creation time
+ 	return isOlderThan(request.CreationTimestamp.Time, pendingRequestTTL)
+ }
+ 
+diff --git a/pkg/controller/resourcepoolstatusrequest/controller_test.go b/pkg/controller/resourcepoolstatusrequest/controller_test.go
+index bdc6bab53ee06..9d9911c5a00e7 100644
+--- a/pkg/controller/resourcepoolstatusrequest/controller_test.go
++++ b/pkg/controller/resourcepoolstatusrequest/controller_test.go
+@@ -17,16 +17,22 @@ limitations under the License.
+ package resourcepoolstatusrequest
+ 
+ import (
++	"context"
++	"errors"
+ 	"fmt"
+ 	"maps"
+ 	"strings"
+ 	"testing"
+ 	"time"
+ 
++	"golang.org/x/time/rate"
++
+ 	resourcev1 "k8s.io/api/resource/v1"
+ 	resourcev1alpha3 "k8s.io/api/resource/v1alpha3"
++	apimeta "k8s.io/apimachinery/pkg/api/meta"
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	"k8s.io/client-go/informers"
+@@ -515,8 +521,9 @@ func TestSyncRequest(t *testing.T) {
+ func TestSyncRequestRequeuesIncompletePool(t *testing.T) {
+ 	_, ctx := ktesting.NewTestContext(t)
+ 
++	// Created long ago (e.g. while the controller was down): the wait still starts at the first sync.
+ 	request := &resourcev1alpha3.ResourcePoolStatusRequest{
+-		ObjectMeta: metav1.ObjectMeta{Name: "test-request"},
++		ObjectMeta: metav1.ObjectMeta{Name: "test-request", CreationTimestamp: metav1.NewTime(time.Now().Add(-time.Hour))},
+ 		Spec: resourcev1alpha3.ResourcePoolStatusRequestSpec{
+ 			Driver: "test.example.com",
+ 		},
+@@ -548,32 +555,76 @@ func TestSyncRequestRequeuesIncompletePool(t *testing.T) {
+ 		t.Fatalf("Failed to add slice to informer: %v", err)
+ 	}
+ 
+-	// syncRequest should always return an error for incomplete pools,
+-	// letting processNextWorkItem handle retry counting and drop logic.
+-	err = controller.syncRequest(ctx, "test-request")
+-	if err == nil {
+-		t.Fatal("Expected syncRequest to return error for incomplete pool requeue, got nil")
++	requestStore := informerFactory.Resource().V1alpha3().ResourcePoolStatusRequests().Informer().GetStore()
++	syncFromServer := func() *resourcev1alpha3.ResourcePoolStatusRequest {
++		t.Helper()
++		got, err := fakeClient.ResourceV1alpha3().ResourcePoolStatusRequests().Get(ctx, "test-request", metav1.GetOptions{})
++		if err != nil {
++			t.Fatalf("Failed to get request: %v", err)
++		}
++		if err := requestStore.Update(got); err != nil {
++			t.Fatalf("Failed to update request in informer: %v", err)
++		}
++		return got
+ 	}
+ 
+-	// Verify no status update was made
++	// The first sync records when the wait started.
++	if err := controller.syncRequest(ctx, "test-request"); !errors.Is(err, errIncompletePool) {
++		t.Fatalf("Expected errIncompletePool on first sync, got %v", err)
++	}
++	waiting := syncFromServer()
++	if waiting.Status == nil || !apimeta.IsStatusConditionTrue(waiting.Status.Conditions, resourcev1alpha3.ResourcePoolStatusRequestConditionWaitingForPools) {
++		t.Fatalf("Expected WaitingForPools=True status after first sync, got %+v", waiting.Status)
++	}
++	if len(waiting.Status.Pools) != 0 {
++		t.Errorf("Expected no pools in waiting status, got %d", len(waiting.Status.Pools))
++	}
++
++	// Requeued within the wait window, however often it is synced (e.g. label updates).
++	fakeClient.ClearActions()
++	for range 2 * maxRetries {
++		if err := controller.syncRequest(ctx, "test-request"); !errors.Is(err, errIncompletePool) {
++			t.Fatalf("Expected errIncompletePool within the wait window, got %v", err)
++		}
++	}
+ 	for _, action := range fakeClient.Actions() {
+ 		if action.GetVerb() == "update" && action.GetSubresource() == "status" {
+-			t.Error("Should not update status when requeueing for incomplete pools")
++			t.Error("Should not update status again while waiting for incomplete pools")
+ 		}
+ 	}
+ 
+-	// Even after retries are exhausted, syncRequest still returns an error;
+-	// it is processNextWorkItem that decides to drop the key.
+-	for range maxRetries {
+-		controller.workqueue.AddRateLimited("test-request")
+-		key, _ := controller.workqueue.Get()
+-		controller.workqueue.Done(key)
++	// Partial status once the window has passed since the wait started.
++	waiting.Status.Conditions[0].LastTransitionTime = metav1.NewTime(time.Now().Add(-incompleteWaitWindow))
++	if err := requestStore.Update(waiting); err != nil {
++		t.Fatalf("Failed to update request in informer: %v", err)
++	}
++	if err := controller.syncRequest(ctx, "test-request"); err != nil {
++		t.Fatalf("Expected partial status to be written after the wait window, got error: %v", err)
+ 	}
+ 
+-	fakeClient.ClearActions()
+-	err = controller.syncRequest(ctx, "test-request")
+-	if err == nil {
+-		t.Fatal("Expected syncRequest to still return error for incomplete pools after retries exhausted")
++	updated, err := fakeClient.ResourceV1alpha3().ResourcePoolStatusRequests().Get(ctx, "test-request", metav1.GetOptions{})
++	if err != nil {
++		t.Fatalf("Failed to get request: %v", err)
++	}
++	if updated.Status == nil {
++		t.Fatal("Expected status to be written after the wait window, got nil")
++	}
++	pool := requireSinglePool(t, *updated.Status)
++	if pool.ValidationError == nil || !strings.HasPrefix(*pool.ValidationError, prefixPoolIncomplete) {
++		t.Errorf("Expected validationError with prefix %q, got %v", prefixPoolIncomplete, pool.ValidationError)
++	}
++	if pool.TotalDevices != nil || pool.ResourceSliceCount != nil {
++		t.Errorf("Expected device counts unset for incomplete pool, got totalDevices=%v resourceSliceCount=%v", pool.TotalDevices, pool.ResourceSliceCount)
++	}
++	cond := apimeta.FindStatusCondition(updated.Status.Conditions, resourcev1alpha3.ResourcePoolStatusRequestConditionComplete)
++	if cond == nil || cond.Status != metav1.ConditionTrue {
++		t.Fatalf("Expected Complete=True condition, got %+v", updated.Status.Conditions)
++	}
++	if want := "Calculated status for 1 pools (1 incomplete)"; cond.Message != want {
++		t.Errorf("Condition message = %q, want %q", cond.Message, want)
++	}
++	if apimeta.FindStatusCondition(updated.Status.Conditions, resourcev1alpha3.ResourcePoolStatusRequestConditionWaitingForPools) != nil {
++		t.Errorf("Expected final status to replace the WaitingForPools condition, got %+v", updated.Status.Conditions)
+ 	}
+ }
+ 
+@@ -636,6 +687,14 @@ func TestSyncRequestWritesStructuralViewError(t *testing.T) {
+ 	if !strings.HasPrefix(*ve, prefixPartitionTypeMissing) {
+ 		t.Errorf("Expected validationError with prefix %q, got %q", prefixPartitionTypeMissing, *ve)
+ 	}
++	// Not reported as incomplete.
++	cond := apimeta.FindStatusCondition(updated.Status.Conditions, resourcev1alpha3.ResourcePoolStatusRequestConditionComplete)
++	if cond == nil {
++		t.Fatalf("Expected Complete condition, got %+v", updated.Status.Conditions)
++	}
++	if want := "Calculated status for 1 pools (1 with validation errors)"; cond.Message != want {
++		t.Errorf("Condition message = %q, want %q", cond.Message, want)
++	}
+ }
+ 
+ func TestSkipProcessedRequest(t *testing.T) {
+@@ -883,6 +942,26 @@ func TestCalculatePoolStatus_DeviceCounts(t *testing.T) {
+ 			},
+ 			wantTotal: 4, wantAllocated: 1, wantAvailable: 3,
+ 		},
++		// A name published twice in one pool is one device.
++		"duplicate device name counts once": {
++			slices: []*resourcev1.ResourceSlice{
++				makeSliceWithExpectedCount("slice-1", driver, "pool-1", "node-1", 1, 1, 2),
++				makeSliceWithExpectedCount("slice-2", driver, "pool-1", "node-1", 1, 1, 2),
++			},
++			claims: []*resourcev1.ResourceClaim{
++				makeAllocatedClaim("claim-1", "default", driver, "pool-1", "device-0"),
++			},
++			wantTotal: 2, wantAllocated: 1, wantAvailable: 1,
++		},
++		// The claim outlives the device.
++		"allocation of unpublished device is ignored": {
++			slices: taintedSlices(resourcev1.DeviceTaintEffectNoSchedule),
++			claims: []*resourcev1.ResourceClaim{
++				makeAllocatedClaim("claim-1", "default", driver, "pool-1", "device-0"),
++				makeAllocatedClaim("claim-2", "default", driver, "pool-1", "removed-device"),
++			},
++			wantTotal: 5, wantAllocated: 1, wantAvailable: 3, wantUnavailable: 1,
++		},
+ 		// AdminAccess allocations are observers and must not move any tally.
+ 		"adminAccess claim is not an allocation": {
+ 			slices: plainSlices,
+@@ -913,6 +992,38 @@ func TestCalculatePoolStatus_DeviceCounts(t *testing.T) {
+ 			rules:     []*resourcev1.DeviceTaintRule{taintRule},
+ 			wantTotal: 4, wantAvailable: 3, wantUnavailable: 1,
+ 		},
++		// NoSchedule taint added after allocation.
++		"tainted allocated device counts as allocated only": {
++			slices: taintedSlices(resourcev1.DeviceTaintEffectNoSchedule),
++			claims: []*resourcev1.ResourceClaim{
++				makeAllocatedClaim("claim-1", "default", driver, "pool-1", "device-0"),
++			},
++			wantTotal: 5, wantAllocated: 1, wantAvailable: 3, wantUnavailable: 1,
++		},
++		"all tainted devices allocated leaves none unavailable": {
++			slices: taintedSlices(resourcev1.DeviceTaintEffectNoExecute),
++			claims: []*resourcev1.ResourceClaim{
++				makeAllocatedClaim("claim-1", "default", driver, "pool-1", "device-0"),
++				makeAllocatedClaim("claim-2", "default", driver, "pool-1", "device-1"),
++			},
++			wantTotal: 5, wantAllocated: 2, wantAvailable: 3, wantUnavailable: 0,
++		},
++		"taint rule on allocated device counts as allocated only": {
++			slices: plainSlices,
++			claims: []*resourcev1.ResourceClaim{
++				makeAllocatedClaim("claim-1", "default", driver, "pool-1", "device-0"),
++			},
++			rules:     []*resourcev1.DeviceTaintRule{taintRule},
++			wantTotal: 4, wantAllocated: 1, wantAvailable: 3, wantUnavailable: 0,
++		},
++		// AdminAccess is not an allocation.
++		"tainted device with adminAccess claim stays unavailable": {
++			slices: taintedSlices(resourcev1.DeviceTaintEffectNoSchedule),
++			claims: []*resourcev1.ResourceClaim{
++				makeAdminAccessClaim("admin-1", "default", driver, "pool-1", "device-0"),
++			},
++			wantTotal: 5, wantAllocated: 0, wantAvailable: 3, wantUnavailable: 2,
++		},
+ 		"taint rule ignored when gate is disabled": {
+ 			slices:            plainSlices,
+ 			rules:             []*resourcev1.DeviceTaintRule{taintRule},
+@@ -940,6 +1051,9 @@ func TestCalculatePoolStatus_DeviceCounts(t *testing.T) {
+ 			if got := derefInt32(pool.UnavailableDevices); got != tc.wantUnavailable {
+ 				t.Errorf("UnavailableDevices = %d, want %d", got, tc.wantUnavailable)
+ 			}
++			if sum := derefInt32(pool.AllocatedDevices) + derefInt32(pool.UnavailableDevices) + derefInt32(pool.AvailableDevices); sum != derefInt32(pool.TotalDevices) {
++				t.Errorf("allocated + unavailable + available = %d, want TotalDevices %d", sum, derefInt32(pool.TotalDevices))
++			}
+ 		})
+ 	}
+ }
+@@ -1086,6 +1200,21 @@ func TestShouldDeleteRequest(t *testing.T) {
+ 			},
+ 			expectedDelete: true,
+ 		},
++		{
++			// Uses the pending TTL, not the completed one.
++			name: "waiting-request-past-completed-ttl",
++			request: &resourcev1alpha3.ResourcePoolStatusRequest{
++				ObjectMeta: metav1.ObjectMeta{
++					Name:              "test-request",
++					CreationTimestamp: metav1.NewTime(time.Now().Add(-2 * time.Hour)),
++				},
++				Spec: resourcev1alpha3.ResourcePoolStatusRequestSpec{
++					Driver: "test.example.com",
++				},
++				Status: waitingStatus(),
++			},
++			expectedDelete: false,
++		},
+ 	}
+ 
+ 	for _, tc := range testCases {
+@@ -1197,6 +1326,54 @@ func TestCleanupExpiredRequests(t *testing.T) {
+ 	}
+ }
+ 
++// The TTL sweep waits for cleanupLimiter between deletes.
++func TestCleanupExpiredRequestsIsPaced(t *testing.T) {
++	_, ctx := ktesting.NewTestContext(t)
++
++	var objects []runtime.Object
++	for i := range 5 {
++		objects = append(objects, &resourcev1alpha3.ResourcePoolStatusRequest{
++			ObjectMeta: metav1.ObjectMeta{
++				Name:              fmt.Sprintf("expired-%d", i),
++				CreationTimestamp: metav1.NewTime(time.Now().Add(-25 * time.Hour)),
++			},
++			Spec: resourcev1alpha3.ResourcePoolStatusRequestSpec{Driver: "test.example.com"},
++		})
++	}
++	fakeClient := fake.NewClientset(objects...)
++	informerFactory := informers.NewSharedInformerFactory(fakeClient, 0)
++	controller, err := NewController(ctx, fakeClient,
++		informerFactory.Resource().V1alpha3().ResourcePoolStatusRequests(),
++		informerFactory.Resource().V1().ResourceSlices(),
++		informerFactory.Resource().V1().ResourceClaims(),
++		informerFactory.Resource().V1().DeviceTaintRules(),
++	)
++	if err != nil {
++		t.Fatalf("Failed to create controller: %v", err)
++	}
++	for _, obj := range objects {
++		if err := informerFactory.Resource().V1alpha3().ResourcePoolStatusRequests().Informer().GetStore().Add(obj); err != nil {
++			t.Fatalf("Failed to add request to informer: %v", err)
++		}
++	}
++
++	// Burst of 2, then a wait longer than the deadline.
++	controller.cleanupLimiter = rate.NewLimiter(rate.Every(time.Hour), 2)
++	sweepCtx, cancel := context.WithTimeout(ctx, time.Minute)
++	defer cancel()
++	controller.cleanupExpiredRequests(sweepCtx)
++
++	var deletes int
++	for _, action := range fakeClient.Actions() {
++		if action.GetVerb() == "delete" {
++			deletes++
++		}
++	}
++	if deletes != 2 {
++		t.Errorf("Got %d deletes, want 2: the sweep must wait for cleanupLimiter between deletes", deletes)
++	}
++}
++
+ func makeSliceWithoutNode(name, driver, pool string, deviceCount int) *resourcev1.ResourceSlice {
+ 	devices := make([]resourcev1.Device, deviceCount)
+ 	for i := range deviceCount {
+@@ -1295,6 +1472,7 @@ func TestCalculatePoolStatus_PartitionSummary(t *testing.T) {
+ 		mixedClass               bool
+ 		consumptionPolicy        bool
+ 		sharedConsumableCapacity bool
++		claims                   []*resourcev1.ResourceClaim
+ 		want                     map[string][2]int32
+ 		wantErr                  string
+ 	}{
+@@ -1325,6 +1503,18 @@ func TestCalculatePoolStatus_PartitionSummary(t *testing.T) {
+ 			requestAttr: ptr.To(profileAttr),
+ 			want:        map[string][2]int32{key(profileAttr, "Full"): {1, 1}, key(profileAttr, "Half"): {2, 2}},
+ 		},
++		// Full uses up the shared counter.
++		"allocated partition consumes the shared counter": {
++			declarePoolAttr: true,
++			claims:          []*resourcev1.ResourceClaim{makeAllocatedClaim("c0", "ns", driver, "pool-0", "full-0")},
++			want:            map[string][2]int32{key(profileAttr, "Full"): {1, 0}, key(profileAttr, "Half"): {2, 0}},
++		},
++		// AdminAccess does not consume counters.
++		"adminAccess claim does not consume the shared counter": {
++			declarePoolAttr: true,
++			claims:          []*resourcev1.ResourceClaim{makeAdminAccessClaim("admin-0", "ns", driver, "pool-0", "full-0")},
++			want:            map[string][2]int32{key(profileAttr, "Full"): {1, 1}, key(profileAttr, "Half"): {2, 2}},
++		},
+ 		// Slices declaring different attributes are not a conflict: each group
+ 		// is reported independently under its own attribute.
+ 		"pool mixes two grouping attributes": {
+@@ -1366,7 +1556,7 @@ func TestCalculatePoolStatus_PartitionSummary(t *testing.T) {
+ 			request := makeRequest(driver)
+ 			request.Spec.DefaultPartitionTypeAttribute = tc.requestAttr
+ 
+-			pool := requireSinglePool(t, runCalculatePoolStatus(t, request, all, nil))
++			pool := requireSinglePool(t, runCalculatePoolStatus(t, request, all, tc.claims))
+ 			if tc.wantErr != "" {
+ 				if pool.ValidationError == nil || !strings.HasPrefix(*pool.ValidationError, tc.wantErr) || pool.PartitionSummary != nil {
+ 					t.Fatalf("partitionSummary = %v, validationError = %q, want no summary and error starting with %q", pool.PartitionSummary, ptr.Deref(pool.ValidationError, ""), tc.wantErr)
+@@ -1395,6 +1585,7 @@ func TestCalculatePoolStatus_ShareableSummary(t *testing.T) {
+ 	testCases := map[string]struct {
+ 		capacity      map[resourcev1.QualifiedName]resourcev1.DeviceCapacity
+ 		consumed      map[resourcev1.QualifiedName]resource.Quantity
++		adminAccess   bool
+ 		wantFully     int32
+ 		wantPartially int32
+ 		// want maps each capacity name to {total, consumed, available}.
+@@ -1406,6 +1597,14 @@ func TestCalculatePoolStatus_ShareableSummary(t *testing.T) {
+ 			wantPartially: 1,
+ 			want:          map[string][3]string{"memory": {"40Gi", "10Gi", "30Gi"}},
+ 		},
++		// AdminAccess does not consume capacity.
++		"adminAccess claim is not counted": {
++			capacity:    map[resourcev1.QualifiedName]resourcev1.DeviceCapacity{"memory": {Value: qty("40Gi")}},
++			consumed:    map[resourcev1.QualifiedName]resource.Quantity{"memory": qty("10Gi")},
++			adminAccess: true,
++			wantFully:   1,
++			want:        map[string][3]string{"memory": {"40Gi", "0", "40Gi"}},
++		},
+ 		"multiple capacities": {
+ 			capacity: map[resourcev1.QualifiedName]resourcev1.DeviceCapacity{
+ 				"memory": {Value: qty("40Gi")},
+@@ -1429,6 +1628,9 @@ func TestCalculatePoolStatus_ShareableSummary(t *testing.T) {
+ 			slice.Spec.Devices[0].AllowMultipleAllocations = ptr.To(true)
+ 			slice.Spec.Devices[0].Capacity = tc.capacity
+ 			claim := makeAllocatedClaim("c0", "ns", driver, "pool-0", "device-0")
++			if tc.adminAccess {
++				claim = makeAdminAccessClaim("c0", "ns", driver, "pool-0", "device-0")
++			}
+ 			claim.Status.Allocation.Devices.Results[0].ConsumedCapacity = tc.consumed
+ 
+ 			pool := requireSinglePool(t, runCalculatePoolStatus(t, makeRequest(driver), []*resourcev1.ResourceSlice{slice}, []*resourcev1.ResourceClaim{claim}))
+diff --git a/pkg/controller/resourcepoolstatusrequest/metrics/metrics.go b/pkg/controller/resourcepoolstatusrequest/metrics/metrics.go
+index 20022331df93d..0f902471634d3 100644
+--- a/pkg/controller/resourcepoolstatusrequest/metrics/metrics.go
++++ b/pkg/controller/resourcepoolstatusrequest/metrics/metrics.go
+@@ -26,6 +26,16 @@ import (
+ const (
+ 	// Subsystem is the subsystem name used for metrics.
+ 	Subsystem = "resourcepoolstatusrequest_controller"
++
++	// UnknownDriver replaces spec.driver values with no ResourceSlices, to
++	// bound label cardinality.
++	UnknownDriver = "unknown"
++
++	// Values of the result label on RequestsProcessed.
++	ResultComplete   = "complete"
++	ResultIncomplete = "incomplete"
++	ResultFailed     = "failed"
++	ResultError      = "error"
+ )
+ 
+ var (
+@@ -35,10 +45,10 @@ var (
+ 		&metrics.CounterOpts{
+ 			Subsystem:      Subsystem,
+ 			Name:           "requests_processed_total",
+-			Help:           "Total number of ResourcePoolStatusRequests processed",
++			Help:           "Total number of ResourcePoolStatusRequests processed, by result: complete, incomplete (some pools still incomplete), failed (Failed condition) or error (status write failed)",
+ 			StabilityLevel: metrics.ALPHA,
+ 		},
+-		[]string{"driver_name"},
++		[]string{"driver_name", "result"},
+ 	)
+ 
+ 	// RequestProcessingErrors tracks the number of errors during request processing.
+@@ -48,6 +58,8 @@ var (
+ 			Name:           "request_processing_errors_total",
+ 			Help:           "Total number of errors encountered while processing ResourcePoolStatusRequests",
+ 			StabilityLevel: metrics.ALPHA,
++			// Same as requests_processed_total{result="error"}.
++			DeprecatedVersion: "1.38.0",
+ 		},
+ 		[]string{"driver_name"},
+ 	)
+diff --git a/pkg/controller/resourcepoolstatusrequest/metrics/metrics_test.go b/pkg/controller/resourcepoolstatusrequest/metrics/metrics_test.go
+index 5bba13ba2a129..db8e09edcff6f 100644
+--- a/pkg/controller/resourcepoolstatusrequest/metrics/metrics_test.go
++++ b/pkg/controller/resourcepoolstatusrequest/metrics/metrics_test.go
+@@ -29,14 +29,16 @@ func TestRequestsProcessed(t *testing.T) {
+ 	defer registry.Reset()
+ 	registry.MustRegister(RequestsProcessed)
+ 
+-	RequestsProcessed.WithLabelValues("driver-a.example.com").Inc()
+-	RequestsProcessed.WithLabelValues("driver-a.example.com").Inc()
+-	RequestsProcessed.WithLabelValues("driver-b.example.com").Inc()
++	RequestsProcessed.WithLabelValues("driver-a.example.com", ResultComplete).Inc()
++	RequestsProcessed.WithLabelValues("driver-a.example.com", ResultComplete).Inc()
++	RequestsProcessed.WithLabelValues("driver-a.example.com", ResultIncomplete).Inc()
++	RequestsProcessed.WithLabelValues(UnknownDriver, ResultFailed).Inc()
+ 
+-	want := `# HELP resourcepoolstatusrequest_controller_requests_processed_total [ALPHA] Total number of ResourcePoolStatusRequests processed
++	want := `# HELP resourcepoolstatusrequest_controller_requests_processed_total [ALPHA] Total number of ResourcePoolStatusRequests processed, by result: complete, incomplete (some pools still incomplete), failed (Failed condition) or error (status write failed)
+ # TYPE resourcepoolstatusrequest_controller_requests_processed_total counter
+-resourcepoolstatusrequest_controller_requests_processed_total{driver_name="driver-a.example.com"} 2
+-resourcepoolstatusrequest_controller_requests_processed_total{driver_name="driver-b.example.com"} 1
++resourcepoolstatusrequest_controller_requests_processed_total{driver_name="driver-a.example.com",result="complete"} 2
++resourcepoolstatusrequest_controller_requests_processed_total{driver_name="driver-a.example.com",result="incomplete"} 1
++resourcepoolstatusrequest_controller_requests_processed_total{driver_name="unknown",result="failed"} 1
+ `
+ 	if err := testutil.GatherAndCompare(registry, strings.NewReader(want), "resourcepoolstatusrequest_controller_requests_processed_total"); err != nil {
+ 		t.Errorf("unexpected metric output: %v", err)
+diff --git a/pkg/controller/resourcepoolstatusrequest/sync_observability_test.go b/pkg/controller/resourcepoolstatusrequest/sync_observability_test.go
+new file mode 100644
+index 0000000000000..6515aa7c8350e
+--- /dev/null
++++ b/pkg/controller/resourcepoolstatusrequest/sync_observability_test.go
+@@ -0,0 +1,376 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package resourcepoolstatusrequest
++
++import (
++	"context"
++	"errors"
++	"strings"
++	"testing"
++	"time"
++
++	resourcev1 "k8s.io/api/resource/v1"
++	resourcev1alpha3 "k8s.io/api/resource/v1alpha3"
++	apierrors "k8s.io/apimachinery/pkg/api/errors"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/runtime"
++	"k8s.io/apimachinery/pkg/runtime/schema"
++	"k8s.io/apimachinery/pkg/util/wait"
++	"k8s.io/client-go/informers"
++	"k8s.io/client-go/kubernetes/fake"
++	k8stesting "k8s.io/client-go/testing"
++	"k8s.io/client-go/tools/cache"
++	"k8s.io/client-go/tools/record"
++	basemetrics "k8s.io/component-base/metrics"
++	"k8s.io/component-base/metrics/testutil"
++	"k8s.io/klog/v2/ktesting"
++	"k8s.io/kubernetes/pkg/controller/resourcepoolstatusrequest/metrics"
++)
++
++// failingSliceIndexer forces the CalculationFailed path.
++type failingSliceIndexer struct{ cache.Indexer }
++
++func (failingSliceIndexer) ByIndex(string, string) ([]interface{}, error) {
++	return nil, errors.New("injected list failure")
++}
++
++// TestSyncRequestObservability checks the metrics and events of each sync outcome.
++func TestSyncRequestObservability(t *testing.T) {
++	conflict := apierrors.NewConflict(schema.GroupResource{Resource: "resourcepoolstatusrequests"}, "test-request", errors.New("modified"))
++	testCases := map[string]struct {
++		slice           *resourcev1.ResourceSlice
++		requestDriver   string        // defaults to the slice's driver
++		waiting         time.Duration // since WaitingForPools was set; 0 for no status yet
++		updateStatusErr error
++		failListing     bool
++		wantErr         error  // nil, errIncompletePool, or errAny
++		wantLabel       string // driver_name; defaults to the request's driver
++		wantResult      string // empty if nothing was processed
++		wantErrors      float64
++		wantDurations   uint64
++		wantEventReason string
++	}{
++		"complete pool": {
++			slice:         makeSlice("slice-1", "complete.example.com", "pool-1", "node-1", 4),
++			wantResult:    metrics.ResultComplete,
++			wantDurations: 1,
++		},
++		"driver without slices is labeled unknown": {
++			slice:         makeSlice("slice-1", "known.example.com", "pool-1", "node-1", 4),
++			requestDriver: "typo.example.com",
++			wantLabel:     metrics.UnknownDriver,
++			wantResult:    metrics.ResultComplete,
++			wantDurations: 1,
++		},
++		"incomplete pool starts the wait silently": {
++			slice:   makeSliceWithExpectedCount("slice-1", "requeue.example.com", "pool-1", "node-1", 4, 1, 3),
++			wantErr: errIncompletePool,
++		},
++		"incomplete pool within the wait window is requeued silently": {
++			slice:   makeSliceWithExpectedCount("slice-1", "requeue.example.com", "pool-1", "node-1", 4, 1, 3),
++			waiting: 5 * time.Second,
++			wantErr: errIncompletePool,
++		},
++		"incomplete pool after the wait window is written and reported": {
++			slice:           makeSliceWithExpectedCount("slice-1", "giveup.example.com", "pool-1", "node-1", 4, 1, 3),
++			waiting:         20 * time.Second,
++			wantResult:      metrics.ResultIncomplete,
++			wantDurations:   1,
++			wantEventReason: eventReasonPoolIncomplete,
++		},
++		// Retried quietly, not an error.
++		"status update conflict": {
++			slice:           makeSlice("slice-1", "conflict.example.com", "pool-1", "node-1", 4),
++			updateStatusErr: conflict,
++			wantErr:         errStatusConflict,
++		},
++		"waiting status conflict": {
++			slice:           makeSliceWithExpectedCount("slice-1", "waitconflict.example.com", "pool-1", "node-1", 4, 1, 3),
++			updateStatusErr: conflict,
++			wantErr:         errStatusConflict,
++		},
++		"waiting status update failure": {
++			slice:           makeSliceWithExpectedCount("slice-1", "waitfail.example.com", "pool-1", "node-1", 4, 1, 3),
++			updateStatusErr: errors.New("injected update failure"),
++			wantErr:         errAny,
++			wantResult:      metrics.ResultError,
++			wantErrors:      1,
++		},
++		"status update failure": {
++			slice:           makeSlice("slice-1", "updatefail.example.com", "pool-1", "node-1", 4),
++			updateStatusErr: errors.New("injected update failure"),
++			wantErr:         errAny,
++			wantResult:      metrics.ResultError,
++			wantErrors:      1,
++			wantDurations:   1,
++		},
++		"calculation failure": {
++			slice:           makeSlice("slice-1", "listfail.example.com", "pool-1", "node-1", 4),
++			failListing:     true,
++			wantLabel:       metrics.UnknownDriver,
++			wantResult:      metrics.ResultFailed,
++			wantDurations:   1,
++			wantEventReason: eventReasonCalculationFailed,
++		},
++	}
++
++	for name, tc := range testCases {
++		t.Run(name, func(t *testing.T) {
++			_, ctx := ktesting.NewTestContext(t)
++			driver := tc.slice.Spec.Driver
++			if tc.requestDriver != "" {
++				driver = tc.requestDriver
++			}
++			label := driver
++			if tc.wantLabel != "" {
++				label = tc.wantLabel
++			}
++			request := makeRequest(driver)
++			if tc.waiting > 0 {
++				request.Status = waitingSince(tc.waiting)
++			}
++
++			fakeClient := fake.NewClientset(request)
++			if tc.updateStatusErr != nil {
++				fakeClient.PrependReactor("update", "resourcepoolstatusrequests", func(action k8stesting.Action) (bool, runtime.Object, error) {
++					return action.GetSubresource() == "status", nil, tc.updateStatusErr
++				})
++			}
++			controller, informerFactory := newObservabilityController(t, ctx, fakeClient)
++			recorder := record.NewFakeRecorder(10)
++			controller.recorder = recorder
++			addToStore(t, informerFactory.Resource().V1alpha3().ResourcePoolStatusRequests().Informer().GetStore(), request)
++			addToStore(t, informerFactory.Resource().V1().ResourceSlices().Informer().GetStore(), tc.slice)
++			if tc.failListing {
++				controller.sliceIndexer = failingSliceIndexer{controller.sliceIndexer}
++			}
++
++			durationSum, err := testutil.GetHistogramMetricValue(metrics.RequestProcessingDuration.WithLabelValues(label))
++			if err != nil {
++				t.Fatalf("read histogram: %v", err)
++			}
++			results := []string{metrics.ResultComplete, metrics.ResultIncomplete, metrics.ResultFailed, metrics.ResultError}
++			processed := map[string]func() float64{}
++			for _, result := range results {
++				processed[result] = counterDelta(t, metrics.RequestsProcessed.WithLabelValues(label, result))
++			}
++			errs := counterDelta(t, metrics.RequestProcessingErrors.WithLabelValues(label))
++			durations := histogramCountDelta(t, metrics.RequestProcessingDuration.WithLabelValues(label))
++
++			err = controller.syncRequest(ctx, request.Name)
++			switch {
++			case tc.wantErr == nil && err != nil:
++				t.Fatalf("syncRequest: unexpected error %v", err)
++			case errors.Is(tc.wantErr, errAny):
++				if err == nil {
++					t.Fatal("syncRequest: expected an error, got nil")
++				}
++			case tc.wantErr != nil && !errors.Is(err, tc.wantErr):
++				t.Fatalf("syncRequest: got error %v, want %v", err, tc.wantErr)
++			}
++
++			for _, result := range results {
++				want := 0.0
++				if result == tc.wantResult {
++					want = 1
++				}
++				if got := processed[result](); got != want {
++					t.Errorf("requests_processed_total{driver_name=%q,result=%q} delta = %v, want %v", label, result, got, want)
++				}
++			}
++			if got := errs(); got != tc.wantErrors {
++				t.Errorf("request_processing_errors_total delta = %v, want %v", got, tc.wantErrors)
++			}
++			if got := durations(); got != tc.wantDurations {
++				t.Errorf("request_processing_duration_seconds count delta = %v, want %v", got, tc.wantDurations)
++			}
++			// The duration covers the sync only, not the wait.
++			if tc.waiting > 0 && tc.wantDurations > 0 {
++				after, err := testutil.GetHistogramMetricValue(metrics.RequestProcessingDuration.WithLabelValues(label))
++				if err != nil {
++					t.Fatalf("read histogram: %v", err)
++				}
++				if got := after - durationSum; got >= tc.waiting.Seconds() {
++					t.Errorf("Observed duration %vs includes the %v wait", got, tc.waiting)
++				}
++			}
++
++			var events []string
++			for len(recorder.Events) > 0 {
++				events = append(events, <-recorder.Events)
++			}
++			switch {
++			case tc.wantEventReason == "" && len(events) > 0:
++				t.Errorf("Expected no events, got %v", events)
++			case tc.wantEventReason != "" && (len(events) != 1 || !strings.HasPrefix(events[0], "Warning "+tc.wantEventReason+" ")):
++				t.Errorf("Expected one Warning %s event, got %v", tc.wantEventReason, events)
++			}
++		})
++	}
++}
++
++// Incomplete-pool requeues must not use the retry budget, so a conflict on the
++// final write is still retried instead of dropping the request.
++func TestIncompleteRequeueDoesNotUseRetryBudget(t *testing.T) {
++	_, ctx := ktesting.NewTestContext(t)
++	slice := makeSliceWithExpectedCount("slice-1", "budget.example.com", "pool-1", "node-1", 4, 1, 3)
++	request := makeRequest(slice.Spec.Driver)
++	request.Status = waitingSince(0)
++
++	fakeClient := fake.NewClientset(request)
++	conflicts := maxRetries
++	fakeClient.PrependReactor("update", "resourcepoolstatusrequests", func(action k8stesting.Action) (bool, runtime.Object, error) {
++		if action.GetSubresource() != "status" || conflicts == 0 {
++			return false, nil, nil
++		}
++		conflicts--
++		return true, nil, apierrors.NewConflict(schema.GroupResource{Resource: "resourcepoolstatusrequests"}, request.Name, errors.New("modified"))
++	})
++	controller, informerFactory := newObservabilityController(t, ctx, fakeClient)
++	defer controller.workqueue.ShutDown()
++	requests := informerFactory.Resource().V1alpha3().ResourcePoolStatusRequests().Informer().GetStore()
++	addToStore(t, requests, request)
++	addToStore(t, informerFactory.Resource().V1().ResourceSlices().Informer().GetStore(), slice)
++
++	controller.workqueue.Add(request.Name)
++	controller.processNextWorkItem(ctx)
++	if got := controller.workqueue.NumRequeues(request.Name); got != 0 {
++		t.Fatalf("NumRequeues = %d after an incomplete-pool requeue, want 0", got)
++	}
++
++	// Past the window, maxRetries conflicts in a row are still retried.
++	request.Status = waitingSince(incompleteWaitWindow)
++	if err := requests.Update(request); err != nil {
++		t.Fatalf("Failed to update request in informer: %v", err)
++	}
++	for range maxRetries + 1 {
++		// A dropped key would block the next Get forever.
++		if err := wait.PollUntilContextTimeout(ctx, 10*time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) {
++			return controller.workqueue.Len() > 0, nil
++		}); err != nil {
++			t.Fatal("Request was dropped instead of being retried")
++		}
++		controller.processNextWorkItem(ctx)
++	}
++	updated, err := fakeClient.ResourceV1alpha3().ResourcePoolStatusRequests().Get(ctx, request.Name, metav1.GetOptions{})
++	if err != nil {
++		t.Fatalf("Failed to get request: %v", err)
++	}
++	if updated.Status == nil {
++		t.Fatal("Expected the partial status to be written after the conflicts, got none")
++	}
++}
++
++// A request recreated with the same name must not inherit the retry count.
++func TestDeleteForgetsRetries(t *testing.T) {
++	_, ctx := ktesting.NewTestContext(t)
++	request := makeRequest("forget.example.com")
++	fakeClient := fake.NewClientset()
++	controller, _ := newObservabilityController(t, ctx, fakeClient)
++	defer controller.workqueue.ShutDown()
++
++	for range 3 {
++		controller.workqueue.AddRateLimited(request.Name)
++	}
++	controller.forgetRequest(cache.DeletedFinalStateUnknown{Key: request.Name, Obj: request})
++	if got := controller.workqueue.NumRequeues(request.Name); got != 0 {
++		t.Errorf("NumRequeues = %d after delete, want 0", got)
++	}
++}
++
++// Another user of the shared informer may have registered the index first.
++func TestNewControllerToleratesExistingIndex(t *testing.T) {
++	_, ctx := ktesting.NewTestContext(t)
++	client := fake.NewClientset()
++	_, informerFactory := newObservabilityController(t, ctx, client)
++	if _, err := NewController(ctx, client,
++		informerFactory.Resource().V1alpha3().ResourcePoolStatusRequests(),
++		informerFactory.Resource().V1().ResourceSlices(),
++		informerFactory.Resource().V1().ResourceClaims(),
++		informerFactory.Resource().V1().DeviceTaintRules(),
++	); err != nil {
++		t.Fatalf("Second NewController on the same informer: %v", err)
++	}
++}
++
++func TestSliceDriverIndexSkipsEmptyDriver(t *testing.T) {
++	keys, err := sliceDriverIndexFunc(&resourcev1.ResourceSlice{})
++	if err != nil || len(keys) != 0 {
++		t.Errorf("sliceDriverIndexFunc(empty driver) = %q, %v; want no keys", keys, err)
++	}
++}
++
++func newObservabilityController(t *testing.T, ctx context.Context, client *fake.Clientset) (*Controller, informers.SharedInformerFactory) {
++	t.Helper()
++	informerFactory := informers.NewSharedInformerFactory(client, 0)
++	controller, err := NewController(ctx, client,
++		informerFactory.Resource().V1alpha3().ResourcePoolStatusRequests(),
++		informerFactory.Resource().V1().ResourceSlices(),
++		informerFactory.Resource().V1().ResourceClaims(),
++		informerFactory.Resource().V1().DeviceTaintRules(),
++	)
++	if err != nil {
++		t.Fatalf("Failed to create controller: %v", err)
++	}
++	return controller, informerFactory
++}
++
++func addToStore(t *testing.T, store cache.Store, obj interface{}) {
++	t.Helper()
++	if err := store.Add(obj); err != nil {
++		t.Fatalf("Failed to add %T to informer: %v", obj, err)
++	}
++}
++
++var errAny = errors.New("any error")
++
++// waitingSince returns a waiting status whose wait started d ago.
++func waitingSince(d time.Duration) *resourcev1alpha3.ResourcePoolStatusRequestStatus {
++	status := waitingStatus()
++	status.Conditions[0].LastTransitionTime = metav1.NewTime(time.Now().Add(-d))
++	return status
++}
++
++func counterDelta(t *testing.T, c basemetrics.CounterMetric) func() float64 {
++	t.Helper()
++	before, err := testutil.GetCounterMetricValue(c)
++	if err != nil {
++		t.Fatalf("read counter: %v", err)
++	}
++	return func() float64 {
++		after, err := testutil.GetCounterMetricValue(c)
++		if err != nil {
++			t.Fatalf("read counter: %v", err)
++		}
++		return after - before
++	}
++}
++
++func histogramCountDelta(t *testing.T, m basemetrics.ObserverMetric) func() uint64 {
++	t.Helper()
++	before, err := testutil.GetHistogramMetricCount(m)
++	if err != nil {
++		t.Fatalf("read histogram: %v", err)
++	}
++	return func() uint64 {
++		after, err := testutil.GetHistogramMetricCount(m)
++		if err != nil {
++			t.Fatalf("read histogram: %v", err)
++		}
++		return after - before
++	}
++}
+diff --git a/pkg/generated/openapi/zz_generated.openapi.go b/pkg/generated/openapi/zz_generated.openapi.go
+index 689f975b1e401..3eae077709970 100644
+--- a/pkg/generated/openapi/zz_generated.openapi.go
++++ b/pkg/generated/openapi/zz_generated.openapi.go
+@@ -51693,7 +51693,7 @@ func schema_k8sio_api_resource_v1alpha3_ResourcePoolStatusRequest(ref common.Ref
+ 	return common.OpenAPIDefinition{
+ 		Schema: spec.Schema{
+ 			SchemaProps: spec.SchemaProps{
+-				Description: "ResourcePoolStatusRequest triggers a one-time calculation of resource pool status based on the provided filters. Once status is set, the request is considered complete and will not be reprocessed. Users should delete and recreate requests to get updated information.",
++				Description: "ResourcePoolStatusRequest triggers a one-time calculation of resource pool status based on the provided filters. Once status has a Complete or Failed condition, the request will not be reprocessed. Users should delete and recreate requests to get updated information.",
+ 				Type:        []string{"object"},
+ 				Properties: map[string]spec.Schema{
+ 					"kind": {
+@@ -51726,7 +51726,7 @@ func schema_k8sio_api_resource_v1alpha3_ResourcePoolStatusRequest(ref common.Ref
+ 					},
+ 					"status": {
+ 						SchemaProps: spec.SchemaProps{
+-							Description: "status is populated by the controller with the calculated pool status. When status is non-nil, the request is considered complete and the entire object becomes immutable.",
++							Description: "status is populated by the controller with the calculated pool status. While pools are still being published, the controller may first set a status with only a WaitingForPools condition. Once status has a Complete or Failed condition, the entire object becomes immutable.",
+ 							Ref:         ref(v1alpha3.ResourcePoolStatusRequestStatus{}.OpenAPIModelName()),
+ 						},
+ 					},
+@@ -51877,7 +51877,7 @@ func schema_k8sio_api_resource_v1alpha3_ResourcePoolStatusRequestStatus(ref comm
+ 							},
+ 						},
+ 						SchemaProps: spec.SchemaProps{
+-							Description: "conditions provide information about the state of the request. A condition with type=Complete or type=Failed will always be set when the status is populated.\n\nKnown condition types: - \"Complete\": True when the request has been processed successfully - \"Failed\": True when the request could not be processed",
++							Description: "conditions provide information about the state of the request. The final status always has a condition with type=Complete or type=Failed. Before that, a status with only WaitingForPools=True may be set; its poolCount is 0 and pools is empty.\n\nKnown condition types: - \"Complete\": True when the request has been processed successfully - \"Failed\": True when the request could not be processed - \"WaitingForPools\": True while the controller waits for incomplete pools",
+ 							Type:        []string{"array"},
+ 							Items: &spec.SchemaOrArray{
+ 								Schema: &spec.Schema{
+@@ -51947,14 +51947,14 @@ func schema_k8sio_api_resource_v1alpha3_ShareableSummaryStatus(ref common.Refere
+ 				Properties: map[string]spec.Schema{
+ 					"fullyAvailableDevices": {
+ 						SchemaProps: spec.SchemaProps{
+-							Description: "fullyAvailableDevices is the number of shareable devices with no capacity consumed.",
++							Description: "fullyAvailableDevices is the number of shareable devices with no allocation other than for admin access.",
+ 							Type:        []string{"integer"},
+ 							Format:      "int32",
+ 						},
+ 					},
+ 					"partiallyAvailableDevices": {
+ 						SchemaProps: spec.SchemaProps{
+-							Description: "partiallyAvailableDevices is the number of shareable devices with some but not all capacity consumed.",
++							Description: "partiallyAvailableDevices is the number of shareable devices with at least one allocation other than for admin access, regardless of remaining capacity.",
+ 							Type:        []string{"integer"},
+ 							Format:      "int32",
+ 						},
+diff --git a/pkg/printers/internalversion/printers.go b/pkg/printers/internalversion/printers.go
+index a1ef09877a39b..343147021b935 100644
+--- a/pkg/printers/internalversion/printers.go
++++ b/pkg/printers/internalversion/printers.go
+@@ -3366,7 +3366,9 @@ func printResourcePoolStatusRequest(obj *resource.ResourcePoolStatusRequest, opt
+ 	validationErrors = "-"
+ 
+ 	var completedTime *metav1.Time
+-	if obj.Status != nil {
++	if obj.Status != nil && meta.IsStatusConditionTrue(obj.Status.Conditions, resource.ResourcePoolStatusRequestConditionWaitingForPools) {
++		status = resource.ResourcePoolStatusRequestConditionWaitingForPools
++	} else if obj.Status != nil {
+ 		isFailed := false
+ 		for _, cond := range obj.Status.Conditions {
+ 			if cond.Type == resource.ResourcePoolStatusRequestConditionComplete && cond.Status == metav1.ConditionTrue {
+diff --git a/pkg/printers/internalversion/printers_test.go b/pkg/printers/internalversion/printers_test.go
+index 8d7c7d9bd0542..d696d47ac5fdc 100644
+--- a/pkg/printers/internalversion/printers_test.go
++++ b/pkg/printers/internalversion/printers_test.go
+@@ -8479,6 +8479,28 @@ func TestPrintResourcePoolStatusRequest(t *testing.T) {
+ 			// Columns: Name, Driver, Total, Available, Allocated, Unavailable, Errors, Pools, Status, Completed
+ 			expected: []metav1.TableRow{{Cells: []interface{}{"test-request", "driver.example.com", "-", "-", "-", "-", "-", int32(0), "Pending", "<none>"}}},
+ 		},
++		{
++			name: "ResourcePoolStatusRequest waiting for pools",
++			request: resourceapis.ResourcePoolStatusRequest{
++				ObjectMeta: metav1.ObjectMeta{
++					Name:              "test-request",
++					CreationTimestamp: metav1.Time{Time: time.Now().Add(-3e11)},
++				},
++				Spec: resourceapis.ResourcePoolStatusRequestSpec{
++					Driver: "driver.example.com",
++				},
++				Status: &resourceapis.ResourcePoolStatusRequestStatus{
++					PoolCount: new(int32(0)),
++					Conditions: []metav1.Condition{
++						{
++							Type:   resourceapis.ResourcePoolStatusRequestConditionWaitingForPools,
++							Status: metav1.ConditionTrue,
++						},
++					},
++				},
++			},
++			expected: []metav1.TableRow{{Cells: []interface{}{"test-request", "driver.example.com", "-", "-", "-", "-", "-", int32(0), "WaitingForPools", "<none>"}}},
++		},
+ 		{
+ 			name: "ResourcePoolStatusRequest with Complete status",
+ 			request: resourceapis.ResourcePoolStatusRequest{
+diff --git a/pkg/registry/resource/resourcepoolstatusrequest/storage/storage_test.go b/pkg/registry/resource/resourcepoolstatusrequest/storage/storage_test.go
+new file mode 100644
+index 0000000000000..6c587b04a1d4f
+--- /dev/null
++++ b/pkg/registry/resource/resourcepoolstatusrequest/storage/storage_test.go
+@@ -0,0 +1,251 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package storage
++
++import (
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/google/go-cmp/cmp"
++
++	apiequality "k8s.io/apimachinery/pkg/api/equality"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/fields"
++	"k8s.io/apimachinery/pkg/labels"
++	"k8s.io/apimachinery/pkg/runtime"
++	"k8s.io/apiserver/pkg/registry/generic"
++	genericregistrytest "k8s.io/apiserver/pkg/registry/generic/testing"
++	"k8s.io/apiserver/pkg/registry/rest"
++	etcd3testing "k8s.io/apiserver/pkg/storage/etcd3/testing"
++	"k8s.io/kubernetes/pkg/apis/resource"
++	_ "k8s.io/kubernetes/pkg/apis/resource/install"
++	"k8s.io/kubernetes/pkg/registry/registrytest"
++	"k8s.io/utils/ptr"
++)
++
++func newStorage(t *testing.T) (*REST, *StatusREST, *etcd3testing.EtcdTestServer) {
++	etcdStorage, server := registrytest.NewEtcdStorageForResource(t, resource.Resource("resourcepoolstatusrequests"))
++	restOptions := generic.RESTOptions{
++		StorageConfig:           etcdStorage,
++		Decorator:               generic.UndecoratedStorage,
++		DeleteCollectionWorkers: 1,
++		ResourcePrefix:          "resourcepoolstatusrequests",
++	}
++	requestStorage, statusStorage, err := NewREST(restOptions)
++	if err != nil {
++		t.Fatalf("unexpected error from REST storage: %v", err)
++	}
++	return requestStorage, statusStorage, server
++}
++
++func validNewRequest(name string) *resource.ResourcePoolStatusRequest {
++	return &resource.ResourcePoolStatusRequest{
++		ObjectMeta: metav1.ObjectMeta{Name: name},
++		Spec: resource.ResourcePoolStatusRequestSpec{
++			Driver: "gpu.example.com",
++			// Defaulted only in the versioned API.
++			Limit: ptr.To[int32](100),
++		},
++	}
++}
++
++func completeStatus() *resource.ResourcePoolStatusRequestStatus {
++	return &resource.ResourcePoolStatusRequestStatus{
++		PoolCount: ptr.To[int32](1),
++		Pools: []resource.PoolStatus{{
++			Driver:             "gpu.example.com",
++			PoolName:           "pool-1",
++			Generation:         1,
++			ResourceSliceCount: ptr.To[int32](1),
++			TotalDevices:       ptr.To[int32](4),
++			AllocatedDevices:   ptr.To[int32](1),
++			AvailableDevices:   ptr.To[int32](3),
++			UnavailableDevices: ptr.To[int32](0),
++		}},
++		Conditions: []metav1.Condition{{
++			Type:               "Complete",
++			Status:             metav1.ConditionTrue,
++			Reason:             "CalculationComplete",
++			Message:            "Calculated status for 1 pools",
++			LastTransitionTime: metav1.Time{Time: time.Now().Truncate(time.Second)},
++		}},
++	}
++}
++
++func TestCreate(t *testing.T) {
++	storage, _, server := newStorage(t)
++	defer server.Terminate(t)
++	defer storage.Store.DestroyFunc()
++	test := genericregistrytest.New(t, storage.Store).ClusterScope()
++	request := validNewRequest("foo")
++	request.ObjectMeta = metav1.ObjectMeta{GenerateName: "foo"}
++	test.TestCreate(
++		// valid
++		request,
++		// invalid
++		&resource.ResourcePoolStatusRequest{
++			ObjectMeta: metav1.ObjectMeta{Name: "*BadName!"},
++			Spec:       resource.ResourcePoolStatusRequestSpec{Driver: "gpu.example.com", Limit: ptr.To[int32](100)},
++		},
++		&resource.ResourcePoolStatusRequest{
++			ObjectMeta: metav1.ObjectMeta{Name: "no-driver"},
++			Spec:       resource.ResourcePoolStatusRequestSpec{Limit: ptr.To[int32](100)},
++		},
++	)
++}
++
++func TestUpdate(t *testing.T) {
++	storage, _, server := newStorage(t)
++	defer server.Terminate(t)
++	defer storage.Store.DestroyFunc()
++	test := genericregistrytest.New(t, storage.Store).ClusterScope()
++	test.TestUpdate(
++		// valid
++		validNewRequest("foo"),
++		// updateFunc
++		func(obj runtime.Object) runtime.Object {
++			object := obj.(*resource.ResourcePoolStatusRequest)
++			object.Labels = map[string]string{"foo": "bar"}
++			return object
++		},
++		// invalid updateFunc: the spec is immutable
++		func(obj runtime.Object) runtime.Object {
++			object := obj.(*resource.ResourcePoolStatusRequest)
++			object.Spec.Driver = "other.example.com"
++			return object
++		},
++	)
++}
++
++func TestDelete(t *testing.T) {
++	storage, _, server := newStorage(t)
++	defer server.Terminate(t)
++	defer storage.Store.DestroyFunc()
++	test := genericregistrytest.New(t, storage.Store).ClusterScope().ReturnDeletedObject()
++	test.TestDelete(validNewRequest("foo"))
++}
++
++func TestGet(t *testing.T) {
++	storage, _, server := newStorage(t)
++	defer server.Terminate(t)
++	defer storage.Store.DestroyFunc()
++	test := genericregistrytest.New(t, storage.Store).ClusterScope()
++	test.TestGet(validNewRequest("foo"))
++}
++
++func TestList(t *testing.T) {
++	storage, _, server := newStorage(t)
++	defer server.Terminate(t)
++	defer storage.Store.DestroyFunc()
++	test := genericregistrytest.New(t, storage.Store).ClusterScope()
++	test.TestList(validNewRequest("foo"))
++}
++
++func TestWatch(t *testing.T) {
++	storage, _, server := newStorage(t)
++	defer server.Terminate(t)
++	defer storage.Store.DestroyFunc()
++	test := genericregistrytest.New(t, storage.Store).ClusterScope()
++	test.TestWatch(
++		validNewRequest("foo"),
++		// matching labels
++		[]labels.Set{},
++		// not matching labels
++		[]labels.Set{
++			{"foo": "bar"},
++		},
++		// matching fields
++		[]fields.Set{
++			{"metadata.name": "foo"},
++		},
++		// not matching fields
++		[]fields.Set{
++			{"metadata.name": "bar"},
++		},
++	)
++}
++
++// Status is ignored outside the status subresource.
++func TestCreateAndUpdateIgnoreStatus(t *testing.T) {
++	storage, _, server := newStorage(t)
++	defer server.Terminate(t)
++	defer storage.Store.DestroyFunc()
++	ctx := genericregistrytest.NewClusterScopeContext(storage.Store)
++
++	request := validNewRequest("foo")
++	request.Status = completeStatus()
++	obj, err := storage.Create(ctx, request, rest.ValidateAllObjectFunc, &metav1.CreateOptions{})
++	if err != nil {
++		t.Fatalf("Unexpected error: %v", err)
++	}
++	created := obj.(*resource.ResourcePoolStatusRequest)
++	if created.Status != nil {
++		t.Fatalf("Expected status to be dropped on create, got %+v", created.Status)
++	}
++
++	update := created.DeepCopy()
++	update.Status = completeStatus()
++	obj, _, err = storage.Update(ctx, update.Name, rest.DefaultUpdatedObjectInfo(update), rest.ValidateAllObjectFunc, rest.ValidateAllObjectUpdateFunc, false, &metav1.UpdateOptions{})
++	if err != nil {
++		t.Fatalf("Unexpected error: %v", err)
++	}
++	if updated := obj.(*resource.ResourcePoolStatusRequest); updated.Status != nil {
++		t.Errorf("Expected status to be ignored on update of the main resource, got %+v", updated.Status)
++	}
++}
++
++// The status is write-once.
++func TestUpdateStatus(t *testing.T) {
++	storage, statusStorage, server := newStorage(t)
++	defer server.Terminate(t)
++	defer storage.Store.DestroyFunc()
++	ctx := genericregistrytest.NewClusterScopeContext(storage.Store)
++	statusCtx := genericregistrytest.NewClusterScopeContext(storage.Store, "status")
++
++	key, _ := storage.KeyFunc(ctx, "foo")
++	var created resource.ResourcePoolStatusRequest
++	if err := storage.Storage.Create(ctx, key, validNewRequest("foo"), &created, 0, false); err != nil {
++		t.Fatalf("Unexpected error: %v", err)
++	}
++
++	request := created.DeepCopy()
++	request.Status = completeStatus()
++	// Spec changes through the status subresource are ignored.
++	request.Spec.Driver = "other.example.com"
++	if _, _, err := statusStorage.Update(statusCtx, request.Name, rest.DefaultUpdatedObjectInfo(request), rest.ValidateAllObjectFunc, rest.ValidateAllObjectUpdateFunc, false, &metav1.UpdateOptions{}); err != nil {
++		t.Fatalf("Unexpected error: %v", err)
++	}
++	obj, err := storage.Get(ctx, "foo", &metav1.GetOptions{})
++	if err != nil {
++		t.Fatalf("Unexpected error: %v", err)
++	}
++	stored := obj.(*resource.ResourcePoolStatusRequest)
++	if !apiequality.Semantic.DeepEqual(request.Status, stored.Status) {
++		t.Errorf("Unexpected status: %s", cmp.Diff(request.Status, stored.Status))
++	}
++	if stored.Spec.Driver != "gpu.example.com" {
++		t.Errorf("Spec.Driver = %q, want it unchanged by the status update", stored.Spec.Driver)
++	}
++
++	rewrite := stored.DeepCopy()
++	rewrite.Status.Pools[0].AllocatedDevices = ptr.To[int32](2)
++	_, _, err = statusStorage.Update(statusCtx, rewrite.Name, rest.DefaultUpdatedObjectInfo(rewrite), rest.ValidateAllObjectFunc, rest.ValidateAllObjectUpdateFunc, false, &metav1.UpdateOptions{})
++	if err == nil || !strings.Contains(err.Error(), "field is immutable") {
++		t.Errorf("Expected immutable error when rewriting a written status, got %v", err)
++	}
++}
+diff --git a/pkg/registry/resource/resourcepoolstatusrequest/strategy_test.go b/pkg/registry/resource/resourcepoolstatusrequest/strategy_test.go
+index 7c7ff5921ebd9..13ac70912f34b 100644
+--- a/pkg/registry/resource/resourcepoolstatusrequest/strategy_test.go
++++ b/pkg/registry/resource/resourcepoolstatusrequest/strategy_test.go
+@@ -17,8 +17,12 @@ limitations under the License.
+ package resourcepoolstatusrequest
+ 
+ import (
++	"context"
++	"strings"
+ 	"testing"
+ 
++	"github.com/google/go-cmp/cmp"
++
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	genericapirequest "k8s.io/apiserver/pkg/endpoints/request"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+@@ -26,20 +30,151 @@ import (
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+ 	"k8s.io/kubernetes/pkg/apis/resource"
+ 	"k8s.io/kubernetes/pkg/features"
++	"k8s.io/utils/ptr"
+ )
+ 
+ const testPartitionAttr = "gpu.example.com/profile"
+ 
+ func testRequest(attr *string) *resource.ResourcePoolStatusRequest {
+ 	return &resource.ResourcePoolStatusRequest{
+-		ObjectMeta: metav1.ObjectMeta{Name: "test-request"},
++		ObjectMeta: metav1.ObjectMeta{Name: "test-request", ResourceVersion: "1"},
+ 		Spec: resource.ResourcePoolStatusRequestSpec{
+ 			Driver:                        "gpu.example.com",
++			Limit:                         ptr.To[int32](100),
+ 			DefaultPartitionTypeAttribute: attr,
+ 		},
+ 	}
+ }
+ 
++func testStatus() *resource.ResourcePoolStatusRequestStatus {
++	return &resource.ResourcePoolStatusRequestStatus{
++		PoolCount: ptr.To[int32](0),
++		Conditions: []metav1.Condition{{
++			Type:               resource.ResourcePoolStatusRequestConditionComplete,
++			Status:             metav1.ConditionTrue,
++			Reason:             "CalculationComplete",
++			Message:            "Calculated status for 0 pools",
++			LastTransitionTime: metav1.Now(),
++		}},
++	}
++}
++
++func TestStrategy(t *testing.T) {
++	if Strategy.NamespaceScoped() {
++		t.Error("ResourcePoolStatusRequest must be cluster scoped")
++	}
++	if Strategy.AllowCreateOnUpdate(context.Background()) {
++		t.Error("ResourcePoolStatusRequest must not allow create on update")
++	}
++	if Strategy.AllowUnconditionalUpdate(context.Background()) {
++		t.Error("ResourcePoolStatusRequest must not allow updates without a resourceVersion")
++	}
++}
++
++// Status is ignored outside the status subresource.
++func TestStrategyIgnoresStatus(t *testing.T) {
++	ctx := genericapirequest.NewDefaultContext()
++
++	request := testRequest(nil)
++	request.Status = testStatus()
++	Strategy.PrepareForCreate(ctx, request)
++	if request.Status != nil {
++		t.Errorf("PrepareForCreate kept status %+v, want nil", request.Status)
++	}
++	if errs := Strategy.Validate(ctx, request); len(errs) != 0 {
++		t.Errorf("Validate: unexpected errors %v", errs)
++	}
++
++	oldRequest := testRequest(nil)
++	oldRequest.Status = testStatus()
++	newRequest := testRequest(nil)
++	newRequest.Labels = map[string]string{"foo": "bar"}
++	newRequest.Status = nil
++	Strategy.PrepareForUpdate(ctx, newRequest, oldRequest)
++	if diff := cmp.Diff(oldRequest.Status, newRequest.Status); diff != "" {
++		t.Errorf("PrepareForUpdate changed the status (-old +new):\n%s", diff)
++	}
++	if errs := Strategy.ValidateUpdate(ctx, newRequest, oldRequest); len(errs) != 0 {
++		t.Errorf("ValidateUpdate: unexpected errors %v", errs)
++	}
++}
++
++func TestStatusStrategyUpdate(t *testing.T) {
++	ctx := genericapirequest.NewDefaultContext()
++	testCases := map[string]struct {
++		oldStatus *resource.ResourcePoolStatusRequestStatus
++		update    func(*resource.ResourcePoolStatusRequest)
++		wantErr   string
++	}{
++		"first write": {
++			update: func(r *resource.ResourcePoolStatusRequest) { r.Status = testStatus() },
++		},
++		// Only the status changes.
++		"spec and metadata changes are dropped": {
++			update: func(r *resource.ResourcePoolStatusRequest) {
++				r.Status = testStatus()
++				r.Spec.Driver = "other.example.com"
++				r.Labels = map[string]string{"foo": "bar"}
++				r.Annotations = map[string]string{"foo": "bar"}
++				r.Finalizers = []string{"foo"}
++			},
++		},
++		"rename is rejected": {
++			update: func(r *resource.ResourcePoolStatusRequest) {
++				r.Status = testStatus()
++				r.Name += "-2"
++			},
++			wantErr: "field is immutable",
++		},
++		// The status is write-once.
++		"rewrite of a written status is rejected": {
++			oldStatus: testStatus(),
++			update:    func(r *resource.ResourcePoolStatusRequest) { r.Status.PoolCount = ptr.To[int32](1) },
++			wantErr:   "field is immutable",
++		},
++		"clearing a written status is rejected": {
++			oldStatus: testStatus(),
++			update:    func(r *resource.ResourcePoolStatusRequest) { r.Status = nil },
++			wantErr:   "field is immutable",
++		},
++		"invalid condition is rejected": {
++			update: func(r *resource.ResourcePoolStatusRequest) {
++				r.Status = testStatus()
++				r.Status.Conditions[0].Reason = ""
++			},
++			wantErr: "status.conditions[0].reason",
++		},
++	}
++
++	for name, tc := range testCases {
++		t.Run(name, func(t *testing.T) {
++			oldRequest := testRequest(nil)
++			oldRequest.Status = tc.oldStatus
++			newRequest := oldRequest.DeepCopy()
++			tc.update(newRequest)
++			wantStatus := newRequest.Status.DeepCopy()
++
++			StatusStrategy.PrepareForUpdate(ctx, newRequest, oldRequest)
++			errs := StatusStrategy.ValidateUpdate(ctx, newRequest, oldRequest)
++			if tc.wantErr != "" {
++				if len(errs) == 0 || !strings.Contains(errs.ToAggregate().Error(), tc.wantErr) {
++					t.Fatalf("ValidateUpdate errors = %v, want one containing %q", errs, tc.wantErr)
++				}
++				return
++			}
++			if len(errs) != 0 {
++				t.Fatalf("ValidateUpdate: unexpected errors %v", errs)
++			}
++
++			want := oldRequest.DeepCopy()
++			want.Status = wantStatus
++			if diff := cmp.Diff(want, newRequest); diff != "" {
++				t.Errorf("Unexpected object after PrepareForUpdate (-want +got):\n%s", diff)
++			}
++		})
++	}
++}
++
+ // The partition type default is only accepted while DRAPartitionableDevicesType
+ // is enabled; otherwise it is dropped so the feature cannot be used piecemeal.
+ func TestPrepareForCreatePartitionTypeAttribute(t *testing.T) {
+diff --git a/staging/src/k8s.io/api/resource/v1alpha3/generated.proto b/staging/src/k8s.io/api/resource/v1alpha3/generated.proto
+index 027641fb49c67..55a6c2c700fb2 100644
+--- a/staging/src/k8s.io/api/resource/v1alpha3/generated.proto
++++ b/staging/src/k8s.io/api/resource/v1alpha3/generated.proto
+@@ -435,7 +435,7 @@ message PoolStatus {
+ }
+ 
+ // ResourcePoolStatusRequest triggers a one-time calculation of resource pool status
+-// based on the provided filters. Once status is set, the request is considered complete and will not be reprocessed.
++// based on the provided filters. Once status has a Complete or Failed condition, the request will not be reprocessed.
+ // Users should delete and recreate requests to get updated information.
+ message ResourcePoolStatusRequest {
+   // metadata is the standard object metadata.
+@@ -450,8 +450,9 @@ message ResourcePoolStatusRequest {
+   optional ResourcePoolStatusRequestSpec spec = 2;
+ 
+   // status is populated by the controller with the calculated pool status.
+-  // When status is non-nil, the request is considered complete and the
+-  // entire object becomes immutable.
++  // While pools are still being published, the controller may first set a
++  // status with only a WaitingForPools condition. Once status has a
++  // Complete or Failed condition, the entire object becomes immutable.
+   //
+   // +optional
+   // +k8s:optional
+@@ -549,12 +550,14 @@ message ResourcePoolStatusRequestStatus {
+   repeated PoolStatus pools = 2;
+ 
+   // conditions provide information about the state of the request.
+-  // A condition with type=Complete or type=Failed will always be set
+-  // when the status is populated.
++  // The final status always has a condition with type=Complete or
++  // type=Failed. Before that, a status with only WaitingForPools=True may
++  // be set; its poolCount is 0 and pools is empty.
+   //
+   // Known condition types:
+   // - "Complete": True when the request has been processed successfully
+   // - "Failed": True when the request could not be processed
++  // - "WaitingForPools": True while the controller waits for incomplete pools
+   //
+   // +optional
+   // +k8s:optional
+@@ -600,15 +603,16 @@ message ShareableCapacityStatus {
+ // devices with AllowMultipleAllocations.
+ message ShareableSummaryStatus {
+   // fullyAvailableDevices is the number of shareable devices with no
+-  // capacity consumed.
++  // allocation other than for admin access.
+   //
+   // +required
+   // +k8s:required
+   // +k8s:minimum=0
+   optional int32 fullyAvailableDevices = 1;
+ 
+-  // partiallyAvailableDevices is the number of shareable devices with some
+-  // but not all capacity consumed.
++  // partiallyAvailableDevices is the number of shareable devices with at
++  // least one allocation other than for admin access, regardless of
++  // remaining capacity.
+   //
+   // +required
+   // +k8s:required
+diff --git a/staging/src/k8s.io/api/resource/v1alpha3/types.go b/staging/src/k8s.io/api/resource/v1alpha3/types.go
+index 44bfd43d21b9e..84b2ba5a42d7e 100644
+--- a/staging/src/k8s.io/api/resource/v1alpha3/types.go
++++ b/staging/src/k8s.io/api/resource/v1alpha3/types.go
+@@ -386,7 +386,7 @@ type DeviceTaintRuleList struct {
+ // +k8s:supportsSubresource="/status"
+ 
+ // ResourcePoolStatusRequest triggers a one-time calculation of resource pool status
+-// based on the provided filters. Once status is set, the request is considered complete and will not be reprocessed.
++// based on the provided filters. Once status has a Complete or Failed condition, the request will not be reprocessed.
+ // Users should delete and recreate requests to get updated information.
+ type ResourcePoolStatusRequest struct {
+ 	metav1.TypeMeta `json:""`
+@@ -402,8 +402,9 @@ type ResourcePoolStatusRequest struct {
+ 	Spec ResourcePoolStatusRequestSpec `json:"spec" protobuf:"bytes,2,name=spec"`
+ 
+ 	// status is populated by the controller with the calculated pool status.
+-	// When status is non-nil, the request is considered complete and the
+-	// entire object becomes immutable.
++	// While pools are still being published, the controller may first set a
++	// status with only a WaitingForPools condition. Once status has a
++	// Complete or Failed condition, the entire object becomes immutable.
+ 	//
+ 	// +optional
+ 	// +k8s:optional
+@@ -497,12 +498,14 @@ type ResourcePoolStatusRequestStatus struct {
+ 	Pools []PoolStatus `json:"pools,omitempty" protobuf:"bytes,2,rep,name=pools"`
+ 
+ 	// conditions provide information about the state of the request.
+-	// A condition with type=Complete or type=Failed will always be set
+-	// when the status is populated.
++	// The final status always has a condition with type=Complete or
++	// type=Failed. Before that, a status with only WaitingForPools=True may
++	// be set; its poolCount is 0 and pools is empty.
+ 	//
+ 	// Known condition types:
+ 	// - "Complete": True when the request has been processed successfully
+ 	// - "Failed": True when the request could not be processed
++	// - "WaitingForPools": True while the controller waits for incomplete pools
+ 	//
+ 	// +optional
+ 	// +k8s:optional
+@@ -674,15 +677,16 @@ type PartitionTypeStatus struct {
+ // devices with AllowMultipleAllocations.
+ type ShareableSummaryStatus struct {
+ 	// fullyAvailableDevices is the number of shareable devices with no
+-	// capacity consumed.
++	// allocation other than for admin access.
+ 	//
+ 	// +required
+ 	// +k8s:required
+ 	// +k8s:minimum=0
+ 	FullyAvailableDevices *int32 `json:"fullyAvailableDevices,omitempty" protobuf:"varint,1,opt,name=fullyAvailableDevices"`
+ 
+-	// partiallyAvailableDevices is the number of shareable devices with some
+-	// but not all capacity consumed.
++	// partiallyAvailableDevices is the number of shareable devices with at
++	// least one allocation other than for admin access, regardless of
++	// remaining capacity.
+ 	//
+ 	// +required
+ 	// +k8s:required
+@@ -733,6 +737,11 @@ const ResourcePoolStatusRequestConditionComplete = "Complete"
+ // ResourcePoolStatusRequestConditionFailed is the condition type for failed requests.
+ const ResourcePoolStatusRequestConditionFailed = "Failed"
+ 
++// ResourcePoolStatusRequestConditionWaitingForPools is the condition type for
++// requests waiting for incomplete pools to finish publishing. Its
++// lastTransitionTime marks when the wait started.
++const ResourcePoolStatusRequestConditionWaitingForPools = "WaitingForPools"
++
+ // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
+ // +k8s:prerelease-lifecycle-gen:introduced=1.36
+ 
+diff --git a/staging/src/k8s.io/api/resource/v1alpha3/types_swagger_doc_generated.go b/staging/src/k8s.io/api/resource/v1alpha3/types_swagger_doc_generated.go
+index 5e27f6f4c64fe..5e07db2d476f9 100644
+--- a/staging/src/k8s.io/api/resource/v1alpha3/types_swagger_doc_generated.go
++++ b/staging/src/k8s.io/api/resource/v1alpha3/types_swagger_doc_generated.go
+@@ -142,10 +142,10 @@ func (PoolStatus) SwaggerDoc() map[string]string {
+ }
+ 
+ var map_ResourcePoolStatusRequest = map[string]string{
+-	"":         "ResourcePoolStatusRequest triggers a one-time calculation of resource pool status based on the provided filters. Once status is set, the request is considered complete and will not be reprocessed. Users should delete and recreate requests to get updated information.",
++	"":         "ResourcePoolStatusRequest triggers a one-time calculation of resource pool status based on the provided filters. Once status has a Complete or Failed condition, the request will not be reprocessed. Users should delete and recreate requests to get updated information.",
+ 	"metadata": "metadata is the standard object metadata.",
+ 	"spec":     "spec defines the filters for which pools to include in the status. The spec is immutable once created.",
+-	"status":   "status is populated by the controller with the calculated pool status. When status is non-nil, the request is considered complete and the entire object becomes immutable.",
++	"status":   "status is populated by the controller with the calculated pool status. While pools are still being published, the controller may first set a status with only a WaitingForPools condition. Once status has a Complete or Failed condition, the entire object becomes immutable.",
+ }
+ 
+ func (ResourcePoolStatusRequest) SwaggerDoc() map[string]string {
+@@ -178,7 +178,7 @@ var map_ResourcePoolStatusRequestStatus = map[string]string{
+ 	"":           "ResourcePoolStatusRequestStatus contains the calculated pool status information.",
+ 	"poolCount":  "poolCount is the total number of pools that matched the filter criteria, regardless of truncation. This helps users understand how many pools exist even when the response is truncated. A value of 0 means no pools matched the filter criteria.",
+ 	"pools":      "pools contains the first `spec.limit` matching pools, sorted by driver then pool name. If `len(pools) < poolCount`, the list was truncated. When omitted, no pools matched the request filters.",
+-	"conditions": "conditions provide information about the state of the request. A condition with type=Complete or type=Failed will always be set when the status is populated.\n\nKnown condition types: - \"Complete\": True when the request has been processed successfully - \"Failed\": True when the request could not be processed",
++	"conditions": "conditions provide information about the state of the request. The final status always has a condition with type=Complete or type=Failed. Before that, a status with only WaitingForPools=True may be set; its poolCount is 0 and pools is empty.\n\nKnown condition types: - \"Complete\": True when the request has been processed successfully - \"Failed\": True when the request could not be processed - \"WaitingForPools\": True while the controller waits for incomplete pools",
+ }
+ 
+ func (ResourcePoolStatusRequestStatus) SwaggerDoc() map[string]string {
+@@ -199,8 +199,8 @@ func (ShareableCapacityStatus) SwaggerDoc() map[string]string {
+ 
+ var map_ShareableSummaryStatus = map[string]string{
+ 	"":                          "ShareableSummaryStatus reports aggregate capacity for a pool that contains devices with AllowMultipleAllocations.",
+-	"fullyAvailableDevices":     "fullyAvailableDevices is the number of shareable devices with no capacity consumed.",
+-	"partiallyAvailableDevices": "partiallyAvailableDevices is the number of shareable devices with some but not all capacity consumed.",
++	"fullyAvailableDevices":     "fullyAvailableDevices is the number of shareable devices with no allocation other than for admin access.",
++	"partiallyAvailableDevices": "partiallyAvailableDevices is the number of shareable devices with at least one allocation other than for admin access, regardless of remaining capacity.",
+ 	"capacity":                  "capacity reports aggregate total, consumed, and available amounts per shareable capacity key across the pool.",
+ }
+ 
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/resource/v1alpha3/resourcepoolstatusrequest.go b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1alpha3/resourcepoolstatusrequest.go
+index fd58afc067a73..b2317eb8a6720 100644
+--- a/staging/src/k8s.io/client-go/applyconfigurations/resource/v1alpha3/resourcepoolstatusrequest.go
++++ b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1alpha3/resourcepoolstatusrequest.go
+@@ -31,7 +31,7 @@ import (
+ // with apply.
+ //
+ // ResourcePoolStatusRequest triggers a one-time calculation of resource pool status
+-// based on the provided filters. Once status is set, the request is considered complete and will not be reprocessed.
++// based on the provided filters. Once status has a Complete or Failed condition, the request will not be reprocessed.
+ // Users should delete and recreate requests to get updated information.
+ type ResourcePoolStatusRequestApplyConfiguration struct {
+ 	v1.TypeMetaApplyConfiguration `json:""`
+@@ -41,8 +41,9 @@ type ResourcePoolStatusRequestApplyConfiguration struct {
+ 	// The spec is immutable once created.
+ 	Spec *ResourcePoolStatusRequestSpecApplyConfiguration `json:"spec,omitempty"`
+ 	// status is populated by the controller with the calculated pool status.
+-	// When status is non-nil, the request is considered complete and the
+-	// entire object becomes immutable.
++	// While pools are still being published, the controller may first set a
++	// status with only a WaitingForPools condition. Once status has a
++	// Complete or Failed condition, the entire object becomes immutable.
+ 	Status *ResourcePoolStatusRequestStatusApplyConfiguration `json:"status,omitempty"`
+ }
+ 
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/resource/v1alpha3/resourcepoolstatusrequeststatus.go b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1alpha3/resourcepoolstatusrequeststatus.go
+index 45061c8375005..31e82b881bd2a 100644
+--- a/staging/src/k8s.io/client-go/applyconfigurations/resource/v1alpha3/resourcepoolstatusrequeststatus.go
++++ b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1alpha3/resourcepoolstatusrequeststatus.go
+@@ -37,12 +37,14 @@ type ResourcePoolStatusRequestStatusApplyConfiguration struct {
+ 	// When omitted, no pools matched the request filters.
+ 	Pools []PoolStatusApplyConfiguration `json:"pools,omitempty"`
+ 	// conditions provide information about the state of the request.
+-	// A condition with type=Complete or type=Failed will always be set
+-	// when the status is populated.
++	// The final status always has a condition with type=Complete or
++	// type=Failed. Before that, a status with only WaitingForPools=True may
++	// be set; its poolCount is 0 and pools is empty.
+ 	//
+ 	// Known condition types:
+ 	// - "Complete": True when the request has been processed successfully
+ 	// - "Failed": True when the request could not be processed
++	// - "WaitingForPools": True while the controller waits for incomplete pools
+ 	Conditions []v1.ConditionApplyConfiguration `json:"conditions,omitempty"`
+ }
+ 
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/resource/v1alpha3/shareablesummarystatus.go b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1alpha3/shareablesummarystatus.go
+index cd769d817149b..69b6967489bf4 100644
+--- a/staging/src/k8s.io/client-go/applyconfigurations/resource/v1alpha3/shareablesummarystatus.go
++++ b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1alpha3/shareablesummarystatus.go
+@@ -25,10 +25,11 @@ package v1alpha3
+ // devices with AllowMultipleAllocations.
+ type ShareableSummaryStatusApplyConfiguration struct {
+ 	// fullyAvailableDevices is the number of shareable devices with no
+-	// capacity consumed.
++	// allocation other than for admin access.
+ 	FullyAvailableDevices *int32 `json:"fullyAvailableDevices,omitempty"`
+-	// partiallyAvailableDevices is the number of shareable devices with some
+-	// but not all capacity consumed.
++	// partiallyAvailableDevices is the number of shareable devices with at
++	// least one allocation other than for admin access, regardless of
++	// remaining capacity.
+ 	PartiallyAvailableDevices *int32 `json:"partiallyAvailableDevices,omitempty"`
+ 	// capacity reports aggregate total, consumed, and available amounts per
+ 	// shareable capacity key across the pool.
+diff --git a/staging/src/k8s.io/kubectl/pkg/describe/describe.go b/staging/src/k8s.io/kubectl/pkg/describe/describe.go
+index aa1e1c7daed40..bf167bd8fc794 100644
+--- a/staging/src/k8s.io/kubectl/pkg/describe/describe.go
++++ b/staging/src/k8s.io/kubectl/pkg/describe/describe.go
+@@ -50,6 +50,7 @@ import (
+ 	policyv1 "k8s.io/api/policy/v1"
+ 	rbacv1 "k8s.io/api/rbac/v1"
+ 	resourcev1 "k8s.io/api/resource/v1"
++	resourcev1alpha3 "k8s.io/api/resource/v1alpha3"
+ 	schedulingv1 "k8s.io/api/scheduling/v1"
+ 	storagev1 "k8s.io/api/storage/v1"
+ 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+@@ -84,6 +85,7 @@ import (
+ 	"k8s.io/kubectl/pkg/util/rbac"
+ 	kubectlresourcehelper "k8s.io/kubectl/pkg/util/resource"
+ 	storageutil "k8s.io/kubectl/pkg/util/storage"
++	"k8s.io/utils/ptr"
+ )
+ 
+ // Each level has 2 spaces for PrefixWriter
+@@ -193,45 +195,46 @@ func describerMap(clientConfig *rest.Config) (map[schema.GroupKind]ResourceDescr
+ 	}
+ 
+ 	m := map[schema.GroupKind]ResourceDescriber{
+-		{Group: corev1.GroupName, Kind: "Pod"}:                               &PodDescriber{c},
+-		{Group: corev1.GroupName, Kind: "ReplicationController"}:             &ReplicationControllerDescriber{c},
+-		{Group: corev1.GroupName, Kind: "Secret"}:                            &SecretDescriber{c},
+-		{Group: corev1.GroupName, Kind: "Service"}:                           &ServiceDescriber{c},
+-		{Group: corev1.GroupName, Kind: "ServiceAccount"}:                    &ServiceAccountDescriber{c},
+-		{Group: corev1.GroupName, Kind: "Node"}:                              &NodeDescriber{c},
+-		{Group: corev1.GroupName, Kind: "LimitRange"}:                        &LimitRangeDescriber{c},
+-		{Group: corev1.GroupName, Kind: "ResourceQuota"}:                     &ResourceQuotaDescriber{c},
+-		{Group: corev1.GroupName, Kind: "PersistentVolume"}:                  &PersistentVolumeDescriber{c},
+-		{Group: corev1.GroupName, Kind: "PersistentVolumeClaim"}:             &PersistentVolumeClaimDescriber{c},
+-		{Group: corev1.GroupName, Kind: "Namespace"}:                         &NamespaceDescriber{c},
+-		{Group: corev1.GroupName, Kind: "Endpoints"}:                         &EndpointsDescriber{c},
+-		{Group: corev1.GroupName, Kind: "ConfigMap"}:                         &ConfigMapDescriber{c},
+-		{Group: corev1.GroupName, Kind: "PriorityClass"}:                     &PriorityClassDescriber{c},
+-		{Group: discoveryv1.GroupName, Kind: "EndpointSlice"}:                &EndpointSliceDescriber{c},
+-		{Group: autoscalingv2.GroupName, Kind: "HorizontalPodAutoscaler"}:    &HorizontalPodAutoscalerDescriber{c},
+-		{Group: networkingv1.GroupName, Kind: "Ingress"}:                     &IngressDescriber{c},
+-		{Group: networkingv1.GroupName, Kind: "IngressClass"}:                &IngressClassDescriber{c},
+-		{Group: networkingv1beta1.GroupName, Kind: "ServiceCIDR"}:            &ServiceCIDRDescriber{c},
+-		{Group: networkingv1beta1.GroupName, Kind: "IPAddress"}:              &IPAddressDescriber{c},
+-		{Group: networkingv1.GroupName, Kind: "ServiceCIDR"}:                 &ServiceCIDRDescriber{c},
+-		{Group: networkingv1.GroupName, Kind: "IPAddress"}:                   &IPAddressDescriber{c},
+-		{Group: batchv1.GroupName, Kind: "Job"}:                              &JobDescriber{c},
+-		{Group: batchv1.GroupName, Kind: "CronJob"}:                          &CronJobDescriber{c},
+-		{Group: appsv1.GroupName, Kind: "StatefulSet"}:                       &StatefulSetDescriber{c},
+-		{Group: appsv1.GroupName, Kind: "Deployment"}:                        &DeploymentDescriber{c},
+-		{Group: appsv1.GroupName, Kind: "DaemonSet"}:                         &DaemonSetDescriber{c},
+-		{Group: appsv1.GroupName, Kind: "ReplicaSet"}:                        &ReplicaSetDescriber{c},
+-		{Group: certificatesv1.GroupName, Kind: "CertificateSigningRequest"}: &CertificateSigningRequestDescriber{c},
+-		{Group: storagev1.GroupName, Kind: "StorageClass"}:                   &StorageClassDescriber{c},
+-		{Group: storagev1.GroupName, Kind: "CSINode"}:                        &CSINodeDescriber{c},
+-		{Group: storagev1.GroupName, Kind: "VolumeAttributesClass"}:          &VolumeAttributesClassDescriber{c},
+-		{Group: policyv1.GroupName, Kind: "PodDisruptionBudget"}:             &PodDisruptionBudgetDescriber{c},
+-		{Group: rbacv1.GroupName, Kind: "Role"}:                              &RoleDescriber{c},
+-		{Group: rbacv1.GroupName, Kind: "ClusterRole"}:                       &ClusterRoleDescriber{c},
+-		{Group: rbacv1.GroupName, Kind: "RoleBinding"}:                       &RoleBindingDescriber{c},
+-		{Group: rbacv1.GroupName, Kind: "ClusterRoleBinding"}:                &ClusterRoleBindingDescriber{c},
+-		{Group: networkingv1.GroupName, Kind: "NetworkPolicy"}:               &NetworkPolicyDescriber{c},
+-		{Group: schedulingv1.GroupName, Kind: "PriorityClass"}:               &PriorityClassDescriber{c},
++		{Group: corev1.GroupName, Kind: "Pod"}:                                 &PodDescriber{c},
++		{Group: corev1.GroupName, Kind: "ReplicationController"}:               &ReplicationControllerDescriber{c},
++		{Group: corev1.GroupName, Kind: "Secret"}:                              &SecretDescriber{c},
++		{Group: corev1.GroupName, Kind: "Service"}:                             &ServiceDescriber{c},
++		{Group: corev1.GroupName, Kind: "ServiceAccount"}:                      &ServiceAccountDescriber{c},
++		{Group: corev1.GroupName, Kind: "Node"}:                                &NodeDescriber{c},
++		{Group: corev1.GroupName, Kind: "LimitRange"}:                          &LimitRangeDescriber{c},
++		{Group: corev1.GroupName, Kind: "ResourceQuota"}:                       &ResourceQuotaDescriber{c},
++		{Group: corev1.GroupName, Kind: "PersistentVolume"}:                    &PersistentVolumeDescriber{c},
++		{Group: corev1.GroupName, Kind: "PersistentVolumeClaim"}:               &PersistentVolumeClaimDescriber{c},
++		{Group: corev1.GroupName, Kind: "Namespace"}:                           &NamespaceDescriber{c},
++		{Group: corev1.GroupName, Kind: "Endpoints"}:                           &EndpointsDescriber{c},
++		{Group: corev1.GroupName, Kind: "ConfigMap"}:                           &ConfigMapDescriber{c},
++		{Group: corev1.GroupName, Kind: "PriorityClass"}:                       &PriorityClassDescriber{c},
++		{Group: discoveryv1.GroupName, Kind: "EndpointSlice"}:                  &EndpointSliceDescriber{c},
++		{Group: autoscalingv2.GroupName, Kind: "HorizontalPodAutoscaler"}:      &HorizontalPodAutoscalerDescriber{c},
++		{Group: networkingv1.GroupName, Kind: "Ingress"}:                       &IngressDescriber{c},
++		{Group: networkingv1.GroupName, Kind: "IngressClass"}:                  &IngressClassDescriber{c},
++		{Group: networkingv1beta1.GroupName, Kind: "ServiceCIDR"}:              &ServiceCIDRDescriber{c},
++		{Group: networkingv1beta1.GroupName, Kind: "IPAddress"}:                &IPAddressDescriber{c},
++		{Group: networkingv1.GroupName, Kind: "ServiceCIDR"}:                   &ServiceCIDRDescriber{c},
++		{Group: networkingv1.GroupName, Kind: "IPAddress"}:                     &IPAddressDescriber{c},
++		{Group: batchv1.GroupName, Kind: "Job"}:                                &JobDescriber{c},
++		{Group: batchv1.GroupName, Kind: "CronJob"}:                            &CronJobDescriber{c},
++		{Group: appsv1.GroupName, Kind: "StatefulSet"}:                         &StatefulSetDescriber{c},
++		{Group: appsv1.GroupName, Kind: "Deployment"}:                          &DeploymentDescriber{c},
++		{Group: appsv1.GroupName, Kind: "DaemonSet"}:                           &DaemonSetDescriber{c},
++		{Group: appsv1.GroupName, Kind: "ReplicaSet"}:                          &ReplicaSetDescriber{c},
++		{Group: certificatesv1.GroupName, Kind: "CertificateSigningRequest"}:   &CertificateSigningRequestDescriber{c},
++		{Group: storagev1.GroupName, Kind: "StorageClass"}:                     &StorageClassDescriber{c},
++		{Group: storagev1.GroupName, Kind: "CSINode"}:                          &CSINodeDescriber{c},
++		{Group: storagev1.GroupName, Kind: "VolumeAttributesClass"}:            &VolumeAttributesClassDescriber{c},
++		{Group: policyv1.GroupName, Kind: "PodDisruptionBudget"}:               &PodDisruptionBudgetDescriber{c},
++		{Group: rbacv1.GroupName, Kind: "Role"}:                                &RoleDescriber{c},
++		{Group: rbacv1.GroupName, Kind: "ClusterRole"}:                         &ClusterRoleDescriber{c},
++		{Group: rbacv1.GroupName, Kind: "RoleBinding"}:                         &RoleBindingDescriber{c},
++		{Group: rbacv1.GroupName, Kind: "ClusterRoleBinding"}:                  &ClusterRoleBindingDescriber{c},
++		{Group: networkingv1.GroupName, Kind: "NetworkPolicy"}:                 &NetworkPolicyDescriber{c},
++		{Group: schedulingv1.GroupName, Kind: "PriorityClass"}:                 &PriorityClassDescriber{c},
++		{Group: resourcev1alpha3.GroupName, Kind: "ResourcePoolStatusRequest"}: &ResourcePoolStatusRequestDescriber{c},
+ 	}
+ 
+ 	return m, nil
+@@ -4778,6 +4781,178 @@ func describePriorityClass(pc *schedulingv1.PriorityClass, events *corev1.EventL
+ 	})
+ }
+ 
++// ResourcePoolStatusRequestDescriber shows the per-pool status of a request.
++type ResourcePoolStatusRequestDescriber struct {
++	clientset.Interface
++}
++
++func (d *ResourcePoolStatusRequestDescriber) Describe(namespace, name string, describerSettings DescriberSettings) (string, error) {
++	request, err := d.ResourceV1alpha3().ResourcePoolStatusRequests().Get(context.TODO(), name, metav1.GetOptions{})
++	if err != nil {
++		return "", err
++	}
++
++	var events *corev1.EventList
++	if describerSettings.ShowEvents {
++		events, _ = searchEvents(d.CoreV1(), request, describerSettings.ChunkSize)
++	}
++
++	return describeResourcePoolStatusRequest(request, events)
++}
++
++func describeResourcePoolStatusRequest(request *resourcev1alpha3.ResourcePoolStatusRequest, events *corev1.EventList) (string, error) {
++	return tabbedString(func(out io.Writer) error {
++		w := NewPrefixWriter(out)
++		w.Write(LEVEL_0, "Name:\t%s\n", request.Name)
++		printLabelsMultiline(w, "Labels", request.Labels)
++		printAnnotationsMultiline(w, "Annotations", request.Annotations)
++		w.Write(LEVEL_0, "CreationTimestamp:\t%s\n", request.CreationTimestamp.Time.Format(time.RFC1123Z))
++
++		spec := request.Spec
++		w.Write(LEVEL_0, "Spec:\n")
++		w.Write(LEVEL_1, "Driver:\t%s\n", spec.Driver)
++		w.Write(LEVEL_1, "Pool Name:\t%s\n", stringOrNone(ptr.Deref(spec.PoolName, "")))
++		if spec.Limit != nil {
++			w.Write(LEVEL_1, "Limit:\t%d\n", *spec.Limit)
++		}
++		if spec.DefaultPartitionTypeAttribute != nil {
++			w.Write(LEVEL_1, "Default Partition Type Attribute:\t%s\n", *spec.DefaultPartitionTypeAttribute)
++		}
++
++		status := request.Status
++		if status == nil {
++			w.Write(LEVEL_0, "Status:\tPending\n")
++		} else {
++			describeResourcePoolStatusRequestStatus(w, status)
++		}
++
++		if events != nil {
++			DescribeEvents(events, w)
++		}
++		return nil
++	})
++}
++
++func describeResourcePoolStatusRequestStatus(w PrefixWriter, status *resourcev1alpha3.ResourcePoolStatusRequestStatus) {
++	waiting := meta.IsStatusConditionTrue(status.Conditions, resourcev1alpha3.ResourcePoolStatusRequestConditionWaitingForPools)
++	state := "Complete"
++	switch {
++	case waiting:
++		state = resourcev1alpha3.ResourcePoolStatusRequestConditionWaitingForPools
++	case meta.IsStatusConditionTrue(status.Conditions, resourcev1alpha3.ResourcePoolStatusRequestConditionFailed):
++		state = "Failed"
++	}
++	w.Write(LEVEL_0, "Status:\t%s\n", state)
++
++	// poolCount is only meaningful in the final status.
++	if !waiting {
++		// pools is truncated at spec.limit; poolCount is not.
++		poolCount := int(ptr.Deref(status.PoolCount, int32(len(status.Pools))))
++		if poolCount > len(status.Pools) {
++			w.Write(LEVEL_1, "Pool Count:\t%d (showing %d, truncated by limit)\n", poolCount, len(status.Pools))
++		} else {
++			w.Write(LEVEL_1, "Pool Count:\t%d\n", poolCount)
++		}
++	}
++
++	if len(status.Conditions) > 0 {
++		w.Write(LEVEL_0, "Conditions:\n")
++		w.Write(LEVEL_1, "Type\tStatus\tLastTransitionTime\tReason\tMessage\n")
++		w.Write(LEVEL_1, "----\t------\t------------------\t------\t-------\n")
++		for _, c := range status.Conditions {
++			w.Write(LEVEL_1, "%v\t%v\t%s\t%v\t%v\n",
++				c.Type,
++				c.Status,
++				c.LastTransitionTime.Time.Format(time.RFC1123Z),
++				c.Reason,
++				c.Message)
++		}
++	}
++
++	if len(status.Pools) == 0 {
++		return
++	}
++
++	// Unset counts print as "-".
++	count := func(v *int32) string {
++		if v == nil {
++			return "-"
++		}
++		return strconv.Itoa(int(*v))
++	}
++	w.Write(LEVEL_0, "Pools:\n")
++	w.Write(LEVEL_1, "Pool\tNode\tGeneration\tSlices\tTotal\tAllocated\tAvailable\tUnavailable\n")
++	w.Write(LEVEL_1, "----\t----\t----------\t------\t-----\t---------\t---------\t-----------\n")
++	var withErrors, withPartitions, withShareable []resourcev1alpha3.PoolStatus
++	for _, p := range status.Pools {
++		w.Write(LEVEL_1, "%s\t%s\t%d\t%s\t%s\t%s\t%s\t%s\n",
++			p.PoolName,
++			stringOrNone(ptr.Deref(p.NodeName, "")),
++			p.Generation,
++			count(p.ResourceSliceCount),
++			count(p.TotalDevices),
++			count(p.AllocatedDevices),
++			count(p.AvailableDevices),
++			count(p.UnavailableDevices))
++		if p.ValidationError != nil {
++			withErrors = append(withErrors, p)
++		}
++		if len(p.PartitionSummary) > 0 {
++			withPartitions = append(withPartitions, p)
++		}
++		if p.ShareableSummary != nil {
++			withShareable = append(withShareable, p)
++		}
++	}
++
++	if len(withErrors) > 0 {
++		w.Write(LEVEL_0, "Validation Errors:\n")
++		w.Write(LEVEL_1, "Pool\tError\n")
++		w.Write(LEVEL_1, "----\t-----\n")
++		for _, p := range withErrors {
++			w.Write(LEVEL_1, "%s\t%s\n", p.PoolName, *p.ValidationError)
++		}
++	}
++
++	if len(withPartitions) > 0 {
++		w.Write(LEVEL_0, "Partition Summary:\n")
++		w.Write(LEVEL_1, "Pool\tAttribute\tType\tTotal\tAllocatable\n")
++		w.Write(LEVEL_1, "----\t---------\t----\t-----\t-----------\n")
++		for _, p := range withPartitions {
++			for _, ps := range p.PartitionSummary {
++				w.Write(LEVEL_1, "%s\t%s\t%s\t%s\t%s\n", p.PoolName, ps.Attribute, ps.Type, count(ps.Total), count(ps.Allocatable))
++			}
++		}
++	}
++
++	if len(withShareable) > 0 {
++		w.Write(LEVEL_0, "Shareable Summary:\n")
++		w.Write(LEVEL_1, "Pool\tFully Available\tIn Use\tCapacity\tTotal\tConsumed\tAvailable\n")
++		w.Write(LEVEL_1, "----\t---------------\t------\t--------\t-----\t--------\t---------\n")
++		quantity := func(q *resource.Quantity) string {
++			if q == nil {
++				return "-"
++			}
++			return q.String()
++		}
++		for _, p := range withShareable {
++			sh := p.ShareableSummary
++			fully, inUse := count(sh.FullyAvailableDevices), count(sh.PartiallyAvailableDevices)
++			if len(sh.Capacity) == 0 {
++				w.Write(LEVEL_1, "%s\t%s\t%s\t<none>\t\t\t\n", p.PoolName, fully, inUse)
++				continue
++			}
++			for i, c := range sh.Capacity {
++				// Device counts on the first row only.
++				if i > 0 {
++					fully, inUse = "", ""
++				}
++				w.Write(LEVEL_1, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n", p.PoolName, fully, inUse, c.Name, quantity(c.Total), quantity(c.Consumed), quantity(c.Available))
++			}
++		}
++	}
++}
++
+ func stringOrNone(s string) string {
+ 	return stringOrDefaultValue(s, "<none>")
+ }
+diff --git a/staging/src/k8s.io/kubectl/pkg/describe/describe_test.go b/staging/src/k8s.io/kubectl/pkg/describe/describe_test.go
+index 0a1fca387623e..5d1254cf43dcc 100644
+--- a/staging/src/k8s.io/kubectl/pkg/describe/describe_test.go
++++ b/staging/src/k8s.io/kubectl/pkg/describe/describe_test.go
+@@ -42,6 +42,7 @@ import (
+ 	policyv1 "k8s.io/api/policy/v1"
+ 	rbacv1 "k8s.io/api/rbac/v1"
+ 	resourcev1 "k8s.io/api/resource/v1"
++	resourcev1alpha3 "k8s.io/api/resource/v1alpha3"
+ 	schedulingv1 "k8s.io/api/scheduling/v1"
+ 	storagev1 "k8s.io/api/storage/v1"
+ 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+@@ -740,6 +741,146 @@ func TestDescribePriorityClass(t *testing.T) {
+ 	}
+ }
+ 
++func TestDescribeResourcePoolStatusRequest(t *testing.T) {
++	created := metav1.NewTime(time.Date(2026, 10, 1, 10, 0, 0, 0, time.UTC))
++	completed := metav1.NewTime(created.Add(2 * time.Second))
++	completeCondition := metav1.Condition{
++		Type:               resourcev1alpha3.ResourcePoolStatusRequestConditionComplete,
++		Status:             metav1.ConditionTrue,
++		Reason:             "CalculationComplete",
++		Message:            "Calculated status for 4 pools (1 incomplete)",
++		LastTransitionTime: completed,
++	}
++	request := func(status *resourcev1alpha3.ResourcePoolStatusRequestStatus) *resourcev1alpha3.ResourcePoolStatusRequest {
++		return &resourcev1alpha3.ResourcePoolStatusRequest{
++			ObjectMeta: metav1.ObjectMeta{Name: "gpus", CreationTimestamp: created, Labels: map[string]string{"team": "ml"}},
++			Spec: resourcev1alpha3.ResourcePoolStatusRequestSpec{
++				Driver:                        "gpu.example.com",
++				Limit:                         ptr.To[int32](4),
++				DefaultPartitionTypeAttribute: new("gpu.example.com/profile"),
++			},
++			Status: status,
++		}
++	}
++	quantity := func(s string) *resource.Quantity { q := resource.MustParse(s); return &q }
++
++	testCases := map[string]struct {
++		request   *resourcev1alpha3.ResourcePoolStatusRequest
++		expect    []string
++		notExpect []string
++	}{
++		"pending": {
++			request: request(nil),
++			expect: []string{
++				"Name:", "gpus",
++				"team=ml",
++				"Driver:", "gpu.example.com",
++				"Pool Name:", "<none>",
++				"Limit:", "4",
++				"Default Partition Type Attribute:", "gpu.example.com/profile",
++				"Status:", "Pending",
++			},
++			notExpect: []string{"Conditions:", "Pools:"},
++		},
++		"waiting for pools": {
++			request: request(&resourcev1alpha3.ResourcePoolStatusRequestStatus{
++				PoolCount: new(int32(0)),
++				Conditions: []metav1.Condition{{
++					Type:               resourcev1alpha3.ResourcePoolStatusRequestConditionWaitingForPools,
++					Status:             metav1.ConditionTrue,
++					Reason:             "PoolsIncomplete",
++					LastTransitionTime: created,
++				}},
++			}),
++			expect:    []string{"Status:", "WaitingForPools", "Conditions:", "PoolsIncomplete"},
++			notExpect: []string{"Pool Count:", "Pools:"},
++		},
++		"failed": {
++			request: request(&resourcev1alpha3.ResourcePoolStatusRequestStatus{
++				PoolCount: ptr.To[int32](0),
++				Conditions: []metav1.Condition{{
++					Type:               resourcev1alpha3.ResourcePoolStatusRequestConditionFailed,
++					Status:             metav1.ConditionTrue,
++					Reason:             "CalculationFailed",
++					Message:            "Failed to list ResourceSlices: boom",
++					LastTransitionTime: completed,
++				}},
++			}),
++			expect:    []string{"Status:", "Failed", "CalculationFailed", "Failed to list ResourceSlices: boom"},
++			notExpect: []string{"Partition Summary:", "Shareable Summary:"},
++		},
++		"complete with every pool shape": {
++			request: request(&resourcev1alpha3.ResourcePoolStatusRequestStatus{
++				PoolCount: ptr.To[int32](6),
++				Pools: []resourcev1alpha3.PoolStatus{
++					{
++						Driver: "gpu.example.com", PoolName: "node-1", Generation: 5, NodeName: new("node-1"),
++						ResourceSliceCount: ptr.To[int32](1), TotalDevices: ptr.To[int32](4), AllocatedDevices: ptr.To[int32](2),
++						AvailableDevices: ptr.To[int32](1), UnavailableDevices: ptr.To[int32](1),
++					},
++					{
++						Driver: "gpu.example.com", PoolName: "node-2", Generation: 5,
++						ValidationError: new("PoolIncomplete: pool gpu.example.com/node-2 is incomplete: observed 1/2 slices at generation 5"),
++					},
++					{
++						Driver: "gpu.example.com", PoolName: "node-3", Generation: 7, NodeName: new("node-3"),
++						ResourceSliceCount: ptr.To[int32](2), TotalDevices: ptr.To[int32](3), AllocatedDevices: ptr.To[int32](1),
++						AvailableDevices: ptr.To[int32](2), UnavailableDevices: ptr.To[int32](0),
++						PartitionSummary: []resourcev1alpha3.PartitionTypeStatus{
++							{Attribute: "gpu.example.com/profile", Type: "Full", Total: ptr.To[int32](1), Allocatable: ptr.To[int32](0)},
++							{Attribute: "gpu.example.com/profile", Type: "Half", Total: ptr.To[int32](2), Allocatable: ptr.To[int32](1)},
++						},
++					},
++					{
++						Driver: "gpu.example.com", PoolName: "node-4", Generation: 3, NodeName: new("node-4"),
++						ResourceSliceCount: ptr.To[int32](1), TotalDevices: ptr.To[int32](3), AllocatedDevices: ptr.To[int32](2),
++						AvailableDevices: ptr.To[int32](1), UnavailableDevices: ptr.To[int32](0),
++						ShareableSummary: &resourcev1alpha3.ShareableSummaryStatus{
++							FullyAvailableDevices:     ptr.To[int32](1),
++							PartiallyAvailableDevices: ptr.To[int32](2),
++							Capacity: []resourcev1alpha3.ShareableCapacityStatus{
++								{Name: "cores", Total: quantity("24"), Consumed: quantity("6"), Available: quantity("18")},
++								{Name: "memory", Total: quantity("240Gi"), Consumed: quantity("90Gi"), Available: quantity("150Gi")},
++							},
++						},
++					},
++				},
++				Conditions: []metav1.Condition{completeCondition},
++			}),
++			expect: []string{
++				"Status:", "Complete",
++				"Pool Count:", "6 (showing 4, truncated by limit)",
++				"CalculationComplete", "Calculated status for 4 pools (1 incomplete)",
++				"Pool", "Node", "Generation", "Slices", "Total", "Allocated", "Available", "Unavailable",
++				"node-2", "PoolIncomplete: pool gpu.example.com/node-2 is incomplete: observed 1/2 slices at generation 5",
++				"Partition Summary:", "gpu.example.com/profile", "Full", "Half",
++				"Shareable Summary:", "Fully Available", "In Use", "cores", "memory", "240Gi", "90Gi", "150Gi",
++			},
++		},
++	}
++	for name, tc := range testCases {
++		t.Run(name, func(t *testing.T) {
++			fake := fake.NewClientset(tc.request)
++			c := &describeClient{T: t, Interface: fake}
++			d := ResourcePoolStatusRequestDescriber{c}
++			out, err := d.Describe("", tc.request.Name, DescriberSettings{ShowEvents: true})
++			if err != nil {
++				t.Fatalf("unexpected error: %v", err)
++			}
++			for _, expected := range tc.expect {
++				if !strings.Contains(out, expected) {
++					t.Errorf("expected to find %q in output:\n%s", expected, out)
++				}
++			}
++			for _, unexpected := range tc.notExpect {
++				if strings.Contains(out, unexpected) {
++					t.Errorf("did not expect %q in output:\n%s", unexpected, out)
++				}
++			}
++		})
++	}
++}
++
+ func TestDescribeConfigMap(t *testing.T) {
+ 	configMap := &corev1.ConfigMap{
+ 		ObjectMeta: metav1.ObjectMeta{
+diff --git a/test/e2e/dra/dra.go b/test/e2e/dra/dra.go
+index 8d3d2f99b030d..1372f12b504ad 100644
+--- a/test/e2e/dra/dra.go
++++ b/test/e2e/dra/dra.go
+@@ -42,9 +42,11 @@ import (
+ 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+ 	"k8s.io/apimachinery/pkg/fields"
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/runtime/schema"
++	apitypes "k8s.io/apimachinery/pkg/types"
+ 	utilversion "k8s.io/apimachinery/pkg/util/version"
+ 	applyv1 "k8s.io/client-go/applyconfigurations/core/v1"
+ 	"k8s.io/client-go/ktesting"
+@@ -302,10 +304,48 @@ var _ = framework.SIGDescribe("node")(framework.WithLabel("DRA"), func() {
+ 					},
+ 					StrategicMergePatchSpec: `{"metadata": {"labels": {"test.dra.example.com": "test"}}}`,
+ 
+-					// UpdateStatus is missing here. Needs to be added before graduation.
++					// The controller writes the write-once status; see the next test.
+ 				},
+ 			)
+ 		})
++
++		f.It("resource.k8s.io/v1alpha3 ResourcePoolStatusRequest status is written once by the controller", f.WithFeatureGate(features.DRAResourcePoolStatus), func(ctx context.Context) {
++			requests := f.ClientSet.ResourceV1alpha3().ResourcePoolStatusRequests()
++			request := &resourcealphaapi.ResourcePoolStatusRequest{
++				ObjectMeta: metav1.ObjectMeta{GenerateName: f.UniqueName + "-"},
++				// No slices exist for this driver.
++				Spec: resourcealphaapi.ResourcePoolStatusRequestSpec{Driver: f.UniqueName + ".example.com"},
++			}
++			request, err := requests.Create(ctx, request, metav1.CreateOptions{})
++			framework.ExpectNoError(err, "create ResourcePoolStatusRequest")
++			ginkgo.DeferCleanup(framework.IgnoreNotFound(requests.Delete), request.Name, metav1.DeleteOptions{})
++
++			ginkgo.By("waiting for kube-controller-manager to write the status")
++			gomega.Eventually(ctx, framework.GetObject(requests.Get, request.Name, metav1.GetOptions{})).
++				WithTimeout(time.Minute).
++				Should(gomega.HaveField("Status", gomega.HaveValue(gomega.HaveField("Conditions", gomega.ContainElement(gstruct.MatchFields(gstruct.IgnoreExtras, gstruct.Fields{
++					"Type":   gomega.Equal(resourcealphaapi.ResourcePoolStatusRequestConditionComplete),
++					"Status": gomega.Equal(metav1.ConditionTrue),
++				}))))))
++
++			ginkgo.By("reading the status subresource")
++			written, err := f.DynamicClient.Resource(resourcealphaapi.SchemeGroupVersion.WithResource("resourcepoolstatusrequests")).Get(ctx, request.Name, metav1.GetOptions{}, "status")
++			framework.ExpectNoError(err, "get status subresource")
++			poolCount, found, err := unstructured.NestedInt64(written.Object, "status", "poolCount")
++			framework.ExpectNoError(err, "read status.poolCount")
++			gomega.Expect(found).To(gomega.BeTrueBecause("status.poolCount should be set"))
++			gomega.Expect(poolCount).To(gomega.BeZero(), "no pools exist for driver %s", request.Spec.Driver)
++
++			ginkgo.By("rejecting a rewrite of the written status")
++			request, err = requests.Get(ctx, request.Name, metav1.GetOptions{})
++			framework.ExpectNoError(err, "get ResourcePoolStatusRequest")
++			request.Status.PoolCount = ptr.To[int32](1)
++			_, err = requests.UpdateStatus(ctx, request, metav1.UpdateOptions{})
++			gomega.Expect(apierrors.IsInvalid(err)).To(gomega.BeTrueBecause("UpdateStatus of a written status should be rejected as invalid, got: %v", err))
++
++			_, err = requests.Patch(ctx, request.Name, apitypes.MergePatchType, []byte(`{"status": {"poolCount": 1}}`), metav1.PatchOptions{}, "status")
++			gomega.Expect(apierrors.IsInvalid(err)).To(gomega.BeTrueBecause("patching a written status should be rejected as invalid, got: %v", err))
++		})
+ 	})
+ 
+ 	f.Context("kubelet", feature.DynamicResourceAllocation, func() {
+diff --git a/test/integration/dra/resourcepoolstatusrequest_scale_test.go b/test/integration/dra/resourcepoolstatusrequest_scale_test.go
+new file mode 100644
+index 0000000000000..3b02137068449
+--- /dev/null
++++ b/test/integration/dra/resourcepoolstatusrequest_scale_test.go
+@@ -0,0 +1,298 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package dra
++
++import (
++	"context"
++	"fmt"
++	"net/http"
++	"slices"
++	"strings"
++	"sync"
++	"testing"
++	"time"
++
++	resourceapi "k8s.io/api/resource/v1"
++	resourcev1alpha3 "k8s.io/api/resource/v1alpha3"
++	apimeta "k8s.io/apimachinery/pkg/api/meta"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/watch"
++	utilfeature "k8s.io/apiserver/pkg/util/feature"
++	"k8s.io/client-go/informers"
++	"k8s.io/client-go/ktesting"
++	"k8s.io/client-go/kubernetes"
++	"k8s.io/client-go/rest"
++	"k8s.io/component-base/featuregate"
++	featuregatetesting "k8s.io/component-base/featuregate/testing"
++	kubeapiservertesting "k8s.io/kubernetes/cmd/kube-apiserver/app/testing"
++	"k8s.io/kubernetes/pkg/controller/resourcepoolstatusrequest"
++	"k8s.io/kubernetes/pkg/features"
++	"k8s.io/kubernetes/test/integration/framework"
++	"k8s.io/utils/ptr"
++)
++
++const (
++	scalePools           = 100
++	scaleExpiredRequests = 1000
++	scaleFreshRequests   = 10
++	scaleDriver          = "scale.example.com"
++
++	// Sweep pacing: 10/s plus a burst of 10.
++	maxDeletesPerSecond = 20
++	// The sweep interval.
++	maxSweepDuration = 10 * time.Minute
++)
++
++// TestResourcePoolStatusRequestScale checks the TTL sweep with 100 pools and
++// 1000 expired requests. Skipped with -short; run with:
++//
++//	make test-integration WHAT=./test/integration/dra SHORT=--short=false KUBE_TEST_ARGS='-run ^TestResourcePoolStatusRequestScale$'
++func TestResourcePoolStatusRequestScale(t *testing.T) {
++	if testing.Short() {
++		t.Skip("takes about two minutes")
++	}
++	tCtx := ktesting.Init(t)
++	featuregatetesting.SetFeatureGatesDuringTest(t, utilfeature.DefaultFeatureGate, map[featuregate.Feature]bool{
++		features.DRAResourcePoolStatus: true,
++	})
++	apiServerFlags := append(framework.DefaultTestServerFlags(), "--runtime-config=resource.k8s.io/v1alpha3=true")
++	server := kubeapiservertesting.StartTestServerOrDie(t, kubeapiservertesting.NewDefaultTestServerOptions(), apiServerFlags, framework.SharedEtcd())
++	tCtx.CleanupCtx(func(tCtx ktesting.TContext) { server.TearDownFn() })
++	tCtx = tCtx.WithRESTConfig(server.ClientConfig)
++	requests := tCtx.Client().ResourceV1alpha3().ResourcePoolStatusRequests()
++
++	parallel(tCtx, scalePools, func(i int) error {
++		devices := make([]resourceapi.Device, 8)
++		for d := range devices {
++			devices[d] = resourceapi.Device{Name: fmt.Sprintf("device-%d", d)}
++		}
++		_, err := tCtx.Client().ResourceV1().ResourceSlices().Create(tCtx, &resourceapi.ResourceSlice{
++			ObjectMeta: metav1.ObjectMeta{Name: fmt.Sprintf("scale-slice-%03d", i)},
++			Spec: resourceapi.ResourceSliceSpec{
++				Driver:   scaleDriver,
++				Pool:     resourceapi.ResourcePool{Name: fmt.Sprintf("pool-%03d", i), ResourceSliceCount: 1, Generation: 1},
++				NodeName: new(fmt.Sprintf("node-%03d", i)),
++				Devices:  devices,
++			},
++		}, metav1.CreateOptions{})
++		return err
++	})
++
++	// Expired: completed 2h ago (TTL 1h). Fresh: completed now.
++	createCompleted := func(name string, completedAt time.Time) error {
++		request, err := requests.Create(tCtx, &resourcev1alpha3.ResourcePoolStatusRequest{
++			ObjectMeta: metav1.ObjectMeta{Name: name},
++			Spec:       resourcev1alpha3.ResourcePoolStatusRequestSpec{Driver: scaleDriver},
++		}, metav1.CreateOptions{})
++		if err != nil {
++			return err
++		}
++		request.Status = &resourcev1alpha3.ResourcePoolStatusRequestStatus{
++			PoolCount: ptr.To[int32](0),
++			Conditions: []metav1.Condition{{
++				Type:               resourcev1alpha3.ResourcePoolStatusRequestConditionComplete,
++				Status:             metav1.ConditionTrue,
++				Reason:             "CalculationComplete",
++				Message:            "Calculated status for 0 pools",
++				LastTransitionTime: metav1.NewTime(completedAt),
++			}},
++		}
++		_, err = requests.UpdateStatus(tCtx, request, metav1.UpdateOptions{})
++		return err
++	}
++	parallel(tCtx, scaleExpiredRequests, func(i int) error {
++		return createCompleted(fmt.Sprintf("expired-%04d", i), time.Now().Add(-2*time.Hour))
++	})
++	parallel(tCtx, scaleFreshRequests, func(i int) error {
++		return createCompleted(fmt.Sprintf("fresh-%02d", i), time.Now())
++	})
++	tCtx.Logf("Seeded %d pools, %d expired and %d fresh requests", scalePools, scaleExpiredRequests, scaleFreshRequests)
++
++	list, err := requests.List(tCtx, metav1.ListOptions{})
++	tCtx.ExpectNoError(err, "list requests")
++	watcher, err := requests.Watch(tCtx, metav1.ListOptions{ResourceVersion: list.ResourceVersion})
++	tCtx.ExpectNoError(err, "watch requests")
++	defer watcher.Stop()
++
++	// KCM default client QPS.
++	controllerConfig := rest.CopyConfig(server.ClientConfig)
++	controllerConfig.QPS = 20
++	controllerConfig.Burst = 30
++	// Time deletes when sent; watch events can arrive bunched.
++	deletes := &deleteRecorder{}
++	controllerConfig.Wrap(func(rt http.RoundTripper) http.RoundTripper {
++		return roundTripperFunc(func(req *http.Request) (*http.Response, error) {
++			if req.Method == http.MethodDelete && strings.Contains(req.URL.Path, "/resourcepoolstatusrequests/") {
++				deletes.record(time.Now())
++			}
++			return rt.RoundTrip(req)
++		})
++	})
++	controllerClient := kubernetes.NewForConfigOrDie(controllerConfig)
++	controllerCtx := tCtx.WithCancel()
++	defer controllerCtx.Cancel("test is done")
++	informerFactory := informers.NewSharedInformerFactory(controllerClient, 0)
++	controller, err := resourcepoolstatusrequest.NewController(controllerCtx, controllerClient,
++		informerFactory.Resource().V1alpha3().ResourcePoolStatusRequests(),
++		informerFactory.Resource().V1().ResourceSlices(),
++		informerFactory.Resource().V1().ResourceClaims(),
++		informerFactory.Resource().V1().DeviceTaintRules(),
++	)
++	tCtx.ExpectNoError(err, "create controller")
++	informerFactory.Start(controllerCtx.Done())
++	var wg sync.WaitGroup
++	defer wg.Wait()
++	defer controllerCtx.Cancel("test is done")
++	// The first sweep runs after cache sync.
++	wg.Go(func() { controller.Run(controllerCtx, 1) })
++
++	var deleted int
++	probeCreated := false
++	var probeDone sync.WaitGroup
++	timeout := time.After(maxSweepDuration)
++	for deleted < scaleExpiredRequests {
++		select {
++		case event, ok := <-watcher.ResultChan():
++			if !ok {
++				tCtx.Fatalf("watch closed after %d deletes", deleted)
++			}
++			if event.Type != watch.Deleted {
++				continue
++			}
++			request := event.Object.(*resourcev1alpha3.ResourcePoolStatusRequest)
++			if !strings.HasPrefix(request.Name, "expired-") {
++				tCtx.Errorf("unexpected delete of %s", request.Name)
++				continue
++			}
++			deleted++
++			// Mid-sweep, new requests must still be processed.
++			if deleted == 100 && !probeCreated {
++				probeCreated = true
++				probeDone.Go(func() { checkProbeDuringSweep(tCtx, requests) })
++			}
++		case <-timeout:
++			tCtx.Fatalf("only %d of %d expired requests deleted within %v", deleted, scaleExpiredRequests, maxSweepDuration)
++		}
++	}
++	probeDone.Wait()
++
++	deleteTimes := deletes.times()
++	sweep := deleteTimes[len(deleteTimes)-1].Sub(deleteTimes[0])
++	maxInWindow := 0
++	start := 0
++	for end := range deleteTimes {
++		for deleteTimes[end].Sub(deleteTimes[start]) >= time.Second {
++			start++
++		}
++		maxInWindow = max(maxInWindow, end-start+1)
++	}
++	tCtx.Logf("Sent %d deletes in %v, at most %d in any one-second window", len(deleteTimes), sweep, maxInWindow)
++	if maxInWindow > maxDeletesPerSecond {
++		tCtx.Errorf("sweep deleted %d requests within one second, want at most %d", maxInWindow, maxDeletesPerSecond)
++	}
++
++	remaining, err := requests.List(tCtx, metav1.ListOptions{})
++	tCtx.ExpectNoError(err, "list requests after the sweep")
++	// The fresh requests and the probe survive.
++	if got, want := len(remaining.Items), scaleFreshRequests+1; got != want {
++		tCtx.Errorf("%d requests left after the sweep, want %d", got, want)
++	}
++}
++
++// checkProbeDuringSweep expects a new request to complete during the sweep.
++func checkProbeDuringSweep(tCtx ktesting.TContext, requests interface {
++	Create(ctx context.Context, request *resourcev1alpha3.ResourcePoolStatusRequest, opts metav1.CreateOptions) (*resourcev1alpha3.ResourcePoolStatusRequest, error)
++	Get(ctx context.Context, name string, opts metav1.GetOptions) (*resourcev1alpha3.ResourcePoolStatusRequest, error)
++}) {
++	created := time.Now()
++	probe, err := requests.Create(tCtx, &resourcev1alpha3.ResourcePoolStatusRequest{
++		ObjectMeta: metav1.ObjectMeta{Name: "probe"},
++		Spec:       resourcev1alpha3.ResourcePoolStatusRequestSpec{Driver: scaleDriver, Limit: ptr.To[int32](scalePools)},
++	}, metav1.CreateOptions{})
++	if err != nil {
++		tCtx.Errorf("create probe request: %v", err)
++		return
++	}
++	var status *resourcev1alpha3.ResourcePoolStatusRequestStatus
++	for status == nil && time.Since(created) < 10*time.Second {
++		time.Sleep(100 * time.Millisecond)
++		got, err := requests.Get(tCtx, probe.Name, metav1.GetOptions{})
++		if err != nil {
++			tCtx.Errorf("get probe request: %v", err)
++			return
++		}
++		status = got.Status
++	}
++	if status == nil {
++		tCtx.Errorf("probe request got no status within 10s while the sweep was running")
++		return
++	}
++	tCtx.Logf("Probe request completed %v after creation, during the sweep", time.Since(created))
++	if !apimeta.IsStatusConditionTrue(status.Conditions, resourcev1alpha3.ResourcePoolStatusRequestConditionComplete) {
++		tCtx.Errorf("probe conditions = %+v, want Complete", status.Conditions)
++	}
++	if got := ptr.Deref(status.PoolCount, 0); got != scalePools || len(status.Pools) != scalePools {
++		tCtx.Errorf("probe reports poolCount=%d with %d pools, want %d", got, len(status.Pools), scalePools)
++	}
++}
++
++// parallel runs fn for 0..n-1 concurrently.
++func parallel(tCtx ktesting.TContext, n int, fn func(i int) error) {
++	tCtx.Helper()
++	work := make(chan int)
++	errs := make(chan error, n)
++	var wg sync.WaitGroup
++	for range 20 {
++		wg.Go(func() {
++			for i := range work {
++				if err := fn(i); err != nil {
++					errs <- err
++				}
++			}
++		})
++	}
++	for i := range n {
++		work <- i
++	}
++	close(work)
++	wg.Wait()
++	close(errs)
++	for err := range errs {
++		tCtx.Fatalf("seeding failed: %v", err)
++	}
++}
++
++type deleteRecorder struct {
++	mutex sync.Mutex
++	sent  []time.Time
++}
++
++func (d *deleteRecorder) record(t time.Time) {
++	d.mutex.Lock()
++	defer d.mutex.Unlock()
++	d.sent = append(d.sent, t)
++}
++
++func (d *deleteRecorder) times() []time.Time {
++	d.mutex.Lock()
++	defer d.mutex.Unlock()
++	return slices.Clone(d.sent)
++}
++
++type roundTripperFunc func(*http.Request) (*http.Response, error)
++
++func (f roundTripperFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+diff --git a/test/integration/dra/resourcepoolstatusrequest_test.go b/test/integration/dra/resourcepoolstatusrequest_test.go
+index da3aeb8b3788d..23ce5cc38d768 100644
+--- a/test/integration/dra/resourcepoolstatusrequest_test.go
++++ b/test/integration/dra/resourcepoolstatusrequest_test.go
+@@ -18,15 +18,18 @@ package dra
+ 
+ import (
+ 	"fmt"
++	"strings"
+ 	"sync"
+ 	"testing"
+ 	"time"
+ 
+ 	"github.com/onsi/gomega"
+ 
++	v1 "k8s.io/api/core/v1"
+ 	resourceapi "k8s.io/api/resource/v1"
+ 	resourcev1alpha3 "k8s.io/api/resource/v1alpha3"
+ 	apierrors "k8s.io/apimachinery/pkg/api/errors"
++	apimeta "k8s.io/apimachinery/pkg/api/meta"
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+@@ -43,25 +46,28 @@ import (
+ )
+ 
+ func TestResourcePoolStatusRequest(t *testing.T) {
++	enabled := map[featuregate.Feature]bool{
++		features.DRAResourcePoolStatus:       true,
++		features.DRAPartitionableDevices:     true,
++		features.DRAPartitionableDevicesType: true,
++		features.DRAConsumableCapacity:       true,
++	}
+ 	for name, tc := range map[string]struct {
+ 		features map[featuregate.Feature]bool
+ 		f        func(tCtx ktesting.TContext)
+ 	}{
+ 		"feature-enabled": {
+-			features: map[featuregate.Feature]bool{
+-				features.DRAResourcePoolStatus:       true,
+-				features.DRAPartitionableDevices:     true,
+-				features.DRAPartitionableDevicesType: true,
+-				features.DRAConsumableCapacity:       true,
+-			},
++			features: enabled,
+ 			f: func(tCtx ktesting.TContext) {
+ 				tCtx.Run("ProcessRequest", testProcessResourcePoolStatusRequest)
+ 				tCtx.Run("OneTimeProcessing", testOneTimeProcessing)
+ 				tCtx.Run("LimitTruncation", testLimitTruncation)
+ 				tCtx.Run("FilterByPoolName", testFilterByPoolName)
+ 				tCtx.Run("ValidationErrors", testValidationErrors)
++				tCtx.Run("IncompletePoolTerminalStatus", testIncompletePoolTerminalStatus)
+ 				tCtx.Run("PartitionSummary", testPartitionSummary)
+ 				tCtx.Run("ShareableSummary", testShareableSummary)
++				tCtx.Run("AdminAccessNotCounted", testAdminAccessNotCounted)
+ 				// Note: RBAC enforcement is standard Kubernetes behavior tested in
+ 				// test/integration/auth/. The test API server uses AlwaysAllow authorizer.
+ 			},
+@@ -78,6 +84,26 @@ func TestResourcePoolStatusRequest(t *testing.T) {
+ 				tCtx.Run("PartitionSummary", testPartitionSummary)
+ 			},
+ 		},
++		// DRAPartitionableDevicesType requires DRAResourcePoolStatus.
++		"feature-disabled": {
++			features: map[featuregate.Feature]bool{
++				features.DRAResourcePoolStatus:       false,
++				features.DRAPartitionableDevicesType: false,
++			},
++			f: func(tCtx ktesting.TContext) {
++				tCtx.Run("APIServedForCleanup", testFeatureDisabled)
++			},
++		},
++		"partition-type-disabled": {
++			features: map[featuregate.Feature]bool{
++				features.DRAResourcePoolStatus:       true,
++				features.DRAPartitionableDevices:     true,
++				features.DRAPartitionableDevicesType: false,
++			},
++			f: func(tCtx ktesting.TContext) {
++				tCtx.Run("PartitionTypeFieldsDropped", testPartitionTypeFieldsDropped)
++			},
++		},
+ 	} {
+ 		t.Run(name, func(t *testing.T) {
+ 			tCtx := ktesting.Init(t)
+@@ -442,6 +468,170 @@ func testShareableSummary(tCtx ktesting.TContext) {
+ 	}
+ }
+ 
++// testAdminAccessNotCounted checks that AdminAccess allocations are not counted.
++func testAdminAccessNotCounted(tCtx ktesting.TContext) {
++	startResourcePoolStatusRequestController(tCtx)
++
++	driverName := "adminaccess.example.com"
++	poolName := "adminaccess-pool"
++	nodeName := "adminaccess-node"
++
++	slice := &resourceapi.ResourceSlice{
++		ObjectMeta: metav1.ObjectMeta{Name: "adminaccess-slice"},
++		Spec: resourceapi.ResourceSliceSpec{
++			Driver:   driverName,
++			Pool:     resourceapi.ResourcePool{Name: poolName, ResourceSliceCount: 1, Generation: 1},
++			NodeName: &nodeName,
++			Devices: []resourceapi.Device{
++				{
++					Name:                     "shared-0",
++					AllowMultipleAllocations: new(true),
++					Capacity:                 map[resourceapi.QualifiedName]resourceapi.DeviceCapacity{"memory": {Value: resource.MustParse("40Gi")}},
++				},
++				{Name: "plain-0"},
++				{Name: "plain-1"},
++			},
++		},
++	}
++	slice = must(tCtx, tCtx.Client().ResourceV1().ResourceSlices().Create, slice, metav1.CreateOptions{})
++	tCtx.CleanupCtx(func(tCtx ktesting.TContext) {
++		deleteAndWait(tCtx, tCtx.Client().ResourceV1().ResourceSlices().Delete, tCtx.Client().ResourceV1().ResourceSlices().Get, slice.Name)
++	})
++
++	allocate := func(namespace, name string, adminAccess bool, devices ...string) {
++		c := claim.DeepCopy()
++		c.Name = name
++		c.Namespace = namespace
++		if adminAccess {
++			c.Spec.Devices.Requests[0].Exactly.AdminAccess = new(true)
++		}
++		c = must(tCtx, tCtx.Client().ResourceV1().ResourceClaims(namespace).Create, c, metav1.CreateOptions{})
++		c.Status.Allocation = &resourceapi.AllocationResult{}
++		for _, device := range devices {
++			result := resourceapi.DeviceRequestAllocationResult{
++				Request: c.Spec.Devices.Requests[0].Name,
++				Driver:  driverName,
++				Pool:    poolName,
++				Device:  device,
++			}
++			if adminAccess {
++				result.AdminAccess = new(true)
++			}
++			c.Status.Allocation.Devices.Results = append(c.Status.Allocation.Devices.Results, result)
++		}
++		must(tCtx, tCtx.Client().ResourceV1().ResourceClaims(namespace).UpdateStatus, c, metav1.UpdateOptions{})
++	}
++	adminNS := createTestNamespace(tCtx, map[string]string{"resource.kubernetes.io/admin-access": "true"})
++	allocate(adminNS, "admin-claim", true, "shared-0", "plain-0")
++	allocate(createTestNamespace(tCtx, nil), "user-claim", false, "plain-1")
++
++	request := &resourcev1alpha3.ResourcePoolStatusRequest{
++		ObjectMeta: metav1.ObjectMeta{Name: "test-request-adminaccess"},
++		Spec:       resourcev1alpha3.ResourcePoolStatusRequestSpec{Driver: driverName},
++	}
++	request = must(tCtx, tCtx.Client().ResourceV1alpha3().ResourcePoolStatusRequests().Create, request, metav1.CreateOptions{})
++	tCtx.CleanupCtx(func(tCtx ktesting.TContext) {
++		deleteAndWait(tCtx, tCtx.Client().ResourceV1alpha3().ResourcePoolStatusRequests().Delete, tCtx.Client().ResourceV1alpha3().ResourcePoolStatusRequests().Get, request.Name)
++	})
++
++	tCtx.Eventually(func(tCtx ktesting.TContext) (*resourcev1alpha3.ResourcePoolStatusRequest, error) {
++		return tCtx.Client().ResourceV1alpha3().ResourcePoolStatusRequests().Get(tCtx, request.Name, metav1.GetOptions{})
++	}).WithTimeout(30*time.Second).Should(
++		gomega.HaveField("Status.Pools", gomega.HaveLen(1)),
++		"pool with AdminAccess allocations should be processed",
++	)
++
++	request = must(tCtx, tCtx.Client().ResourceV1alpha3().ResourcePoolStatusRequests().Get, request.Name, metav1.GetOptions{})
++	pool := request.Status.Pools[0]
++	if got := []int32{ptr.Deref(pool.TotalDevices, -1), ptr.Deref(pool.AllocatedDevices, -1), ptr.Deref(pool.AvailableDevices, -1)}; got[0] != 3 || got[1] != 1 || got[2] != 2 {
++		tCtx.Errorf("total/allocated/available = %v, want [3 1 2]: only user-claim allocates", got)
++	}
++	sh := pool.ShareableSummary
++	if sh == nil {
++		tCtx.Fatalf("expected a shareableSummary, got nil (pool %+v)", pool)
++	}
++	if ptr.Deref(sh.FullyAvailableDevices, 0) != 1 || ptr.Deref(sh.PartiallyAvailableDevices, 0) != 0 {
++		tCtx.Errorf("full/partial shareable devices = %d/%d, want 1/0", ptr.Deref(sh.FullyAvailableDevices, 0), ptr.Deref(sh.PartiallyAvailableDevices, 0))
++	}
++}
++
++// testIncompletePoolTerminalStatus checks the partial status for a pool that never completes.
++func testIncompletePoolTerminalStatus(tCtx ktesting.TContext) {
++	startResourcePoolStatusRequestController(tCtx)
++
++	driverName := "incomplete.example.com"
++	nodeName := "incomplete-node"
++
++	// Declares two slices but only one is ever published.
++	slice := &resourceapi.ResourceSlice{
++		ObjectMeta: metav1.ObjectMeta{Name: "incomplete-slice"},
++		Spec: resourceapi.ResourceSliceSpec{
++			Driver:   driverName,
++			Pool:     resourceapi.ResourcePool{Name: "incomplete-pool", ResourceSliceCount: 2, Generation: 1},
++			NodeName: &nodeName,
++			Devices:  []resourceapi.Device{{Name: "device-1"}},
++		},
++	}
++	slice = must(tCtx, tCtx.Client().ResourceV1().ResourceSlices().Create, slice, metav1.CreateOptions{})
++	tCtx.CleanupCtx(func(tCtx ktesting.TContext) {
++		deleteAndWait(tCtx, tCtx.Client().ResourceV1().ResourceSlices().Delete, tCtx.Client().ResourceV1().ResourceSlices().Get, slice.Name)
++	})
++
++	request := &resourcev1alpha3.ResourcePoolStatusRequest{
++		ObjectMeta: metav1.ObjectMeta{Name: "test-request-incomplete"},
++		Spec:       resourcev1alpha3.ResourcePoolStatusRequestSpec{Driver: driverName},
++	}
++	request = must(tCtx, tCtx.Client().ResourceV1alpha3().ResourcePoolStatusRequests().Create, request, metav1.CreateOptions{})
++	tCtx.CleanupCtx(func(tCtx ktesting.TContext) {
++		deleteAndWait(tCtx, tCtx.Client().ResourceV1alpha3().ResourcePoolStatusRequests().Delete, tCtx.Client().ResourceV1alpha3().ResourcePoolStatusRequests().Get, request.Name)
++	})
++
++	// The wait start is recorded on the object first.
++	tCtx.Eventually(func(tCtx ktesting.TContext) ([]metav1.Condition, error) {
++		r, err := tCtx.Client().ResourceV1alpha3().ResourcePoolStatusRequests().Get(tCtx, request.Name, metav1.GetOptions{})
++		if err != nil || r.Status == nil {
++			return nil, err
++		}
++		return r.Status.Conditions, nil
++	}).WithTimeout(10*time.Second).Should(
++		gomega.ContainElement(gomega.HaveField("Type", resourcev1alpha3.ResourcePoolStatusRequestConditionWaitingForPools)),
++		"request with an incomplete pool should first report WaitingForPools",
++	)
++
++	tCtx.Eventually(func(tCtx ktesting.TContext) (*resourcev1alpha3.ResourcePoolStatusRequest, error) {
++		return tCtx.Client().ResourceV1alpha3().ResourcePoolStatusRequests().Get(tCtx, request.Name, metav1.GetOptions{})
++	}).WithTimeout(30*time.Second).Should(
++		gomega.HaveField("Status.Pools", gomega.HaveLen(1)),
++		"request with a never-completing pool should still reach a terminal status",
++	)
++
++	request = must(tCtx, tCtx.Client().ResourceV1alpha3().ResourcePoolStatusRequests().Get, request.Name, metav1.GetOptions{})
++	pool := request.Status.Pools[0]
++	if pool.ValidationError == nil || !strings.HasPrefix(*pool.ValidationError, "PoolIncomplete:") {
++		tCtx.Errorf("expected PoolIncomplete validationError, got %v", pool.ValidationError)
++	}
++	if pool.TotalDevices != nil || pool.ResourceSliceCount != nil {
++		tCtx.Errorf("expected device counts unset for incomplete pool, got totalDevices=%v resourceSliceCount=%v", pool.TotalDevices, pool.ResourceSliceCount)
++	}
++	if !apimeta.IsStatusConditionTrue(request.Status.Conditions, resourcev1alpha3.ResourcePoolStatusRequestConditionComplete) {
++		tCtx.Errorf("expected Complete=True condition, got %+v", request.Status.Conditions)
++	}
++
++	// Events for cluster-scoped objects go to the default namespace.
++	tCtx.Eventually(func(tCtx ktesting.TContext) ([]v1.Event, error) {
++		events, err := tCtx.Client().CoreV1().Events(metav1.NamespaceDefault).List(tCtx, metav1.ListOptions{
++			FieldSelector: "involvedObject.name=" + request.Name + ",reason=PoolIncomplete",
++		})
++		if err != nil {
++			return nil, err
++		}
++		return events.Items, nil
++	}).WithTimeout(30*time.Second).Should(
++		gomega.ContainElement(gomega.HaveField("Type", v1.EventTypeWarning)),
++		"expected a Warning PoolIncomplete event for the request",
++	)
++}
++
+ func testOneTimeProcessing(tCtx ktesting.TContext) {
+ 	startResourcePoolStatusRequestController(tCtx)
+ 
+@@ -748,3 +938,71 @@ func testValidationErrors(tCtx ktesting.TContext) {
+ 		tCtx.Errorf("expected Invalid error for invalid driver name, got: %v", err)
+ 	}
+ }
++
++const rpsrControllerRole = "system:controller:resourcepoolstatusrequest-controller"
++
++// testFeatureDisabled checks the gate off: the API stays served for cleanup,
++// the gated field is dropped and the controller role is absent.
++func testFeatureDisabled(tCtx ktesting.TContext) {
++	requests := tCtx.Client().ResourceV1alpha3().ResourcePoolStatusRequests()
++	request := &resourcev1alpha3.ResourcePoolStatusRequest{
++		ObjectMeta: metav1.ObjectMeta{Name: "test-request-gate-off"},
++		Spec: resourcev1alpha3.ResourcePoolStatusRequestSpec{
++			Driver:                        "gate-off.example.com",
++			DefaultPartitionTypeAttribute: new("gpu.example.com/profile"),
++		},
++	}
++	request = must(tCtx, requests.Create, request, metav1.CreateOptions{})
++	if request.Spec.DefaultPartitionTypeAttribute != nil {
++		tCtx.Errorf("expected defaultPartitionTypeAttribute to be dropped, got %q", *request.Spec.DefaultPartitionTypeAttribute)
++	}
++
++	list, err := requests.List(tCtx, metav1.ListOptions{})
++	tCtx.ExpectNoError(err, "list requests with the gate off")
++	if len(list.Items) != 1 {
++		tCtx.Errorf("expected 1 request in the list, got %d", len(list.Items))
++	}
++	deleteAndWait(tCtx, requests.Delete, requests.Get, request.Name)
++
++	_, err = tCtx.Client().RbacV1().ClusterRoles().Get(tCtx, rpsrControllerRole, metav1.GetOptions{})
++	if !apierrors.IsNotFound(err) {
++		tCtx.Errorf("expected ClusterRole %s to be absent with the gate off, got err=%v", rpsrControllerRole, err)
++	}
++}
++
++// testPartitionTypeFieldsDropped checks that both partition type fields are dropped.
++func testPartitionTypeFieldsDropped(tCtx ktesting.TContext) {
++	slice := &resourceapi.ResourceSlice{
++		ObjectMeta: metav1.ObjectMeta{Name: "partition-type-off-slice"},
++		Spec: resourceapi.ResourceSliceSpec{
++			Driver:                 "partition-type-off.example.com",
++			Pool:                   resourceapi.ResourcePool{Name: "pool-1", ResourceSliceCount: 1, Generation: 1},
++			NodeName:               new("node-1"),
++			PartitionTypeAttribute: ptr.To[resourceapi.FullyQualifiedName]("gpu.example.com/profile"),
++			Devices:                []resourceapi.Device{{Name: "device-1"}},
++		},
++	}
++	slice = must(tCtx, tCtx.Client().ResourceV1().ResourceSlices().Create, slice, metav1.CreateOptions{})
++	tCtx.CleanupCtx(func(tCtx ktesting.TContext) {
++		deleteAndWait(tCtx, tCtx.Client().ResourceV1().ResourceSlices().Delete, tCtx.Client().ResourceV1().ResourceSlices().Get, slice.Name)
++	})
++	if slice.Spec.PartitionTypeAttribute != nil {
++		tCtx.Errorf("expected ResourceSlice partitionTypeAttribute to be dropped, got %q", *slice.Spec.PartitionTypeAttribute)
++	}
++
++	requests := tCtx.Client().ResourceV1alpha3().ResourcePoolStatusRequests()
++	request := &resourcev1alpha3.ResourcePoolStatusRequest{
++		ObjectMeta: metav1.ObjectMeta{Name: "test-request-partition-type-off"},
++		Spec: resourcev1alpha3.ResourcePoolStatusRequestSpec{
++			Driver:                        "partition-type-off.example.com",
++			DefaultPartitionTypeAttribute: new("gpu.example.com/profile"),
++		},
++	}
++	request = must(tCtx, requests.Create, request, metav1.CreateOptions{})
++	tCtx.CleanupCtx(func(tCtx ktesting.TContext) {
++		deleteAndWait(tCtx, requests.Delete, requests.Get, request.Name)
++	})
++	if request.Spec.DefaultPartitionTypeAttribute != nil {
++		tCtx.Errorf("expected defaultPartitionTypeAttribute to be dropped, got %q", *request.Spec.DefaultPartitionTypeAttribute)
++	}
++}

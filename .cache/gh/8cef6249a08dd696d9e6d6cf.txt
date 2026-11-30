@@ -1,0 +1,255 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
+index efb6fc7e5de53..f2f987c95039d 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
+@@ -20,6 +20,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"sync"
+ 	"sync/atomic"
+ 	"testing"
+ 	"time"
+@@ -452,8 +453,52 @@ func TestNamespaceScopedList(t *testing.T) {
+ 	storagetesting.RunTestNamespaceScopedList(ctx, t, cacher)
+ }
+ 
++type swappablePrefixTransformer struct {
++	mu    sync.RWMutex
++	inner value.Transformer
++}
++
++func newSwappablePrefixTransformer() *swappablePrefixTransformer {
++	return &swappablePrefixTransformer{
++		inner: storagetesting.NewPrefixTransformer([]byte("test!"), false),
++	}
++}
++
++func (t *swappablePrefixTransformer) TransformFromStorage(ctx context.Context, data []byte, dataCtx value.Context) ([]byte, bool, error) {
++	t.mu.RLock()
++	defer t.mu.RUnlock()
++	return t.inner.TransformFromStorage(ctx, data, dataCtx)
++}
++
++func (t *swappablePrefixTransformer) TransformToStorage(ctx context.Context, data []byte, dataCtx value.Context) ([]byte, error) {
++	t.mu.RLock()
++	defer t.mu.RUnlock()
++	return t.inner.TransformToStorage(ctx, data, dataCtx)
++}
++
++type cacherWithPrefixTransformer struct {
++	*CacheDelegator
++	transformer *swappablePrefixTransformer
++}
++
++func (c *cacherWithPrefixTransformer) UpdatePrefixTransformer(modifier storagetesting.PrefixTransformerModifier) func() {
++	c.transformer.mu.Lock()
++	orig := c.transformer.inner
++	copyTransformer := *orig.(*storagetesting.PrefixTransformer)
++	c.transformer.inner = modifier(&copyTransformer)
++	c.transformer.mu.Unlock()
++	return func() {
++		c.transformer.mu.Lock()
++		c.transformer.inner = orig
++		c.transformer.mu.Unlock()
++	}
++}
++
+ func TestGuaranteedUpdate(t *testing.T) {
+-	// TODO(#109831): Enable use of this test and run it.
++	transformer := newSwappablePrefixTransformer()
++	ctx, cacher, terminate := testSetup(t, withTransformer(transformer))
++	t.Cleanup(terminate)
++	storagetesting.RunTestGuaranteedUpdate(ctx, t, &cacherWithPrefixTransformer{CacheDelegator: cacher, transformer: transformer}, checkStorageInvariants)
+ }
+ 
+ func TestGuaranteedUpdateWithTTL(t *testing.T) {
+@@ -463,7 +508,11 @@ func TestGuaranteedUpdateWithTTL(t *testing.T) {
+ }
+ 
+ func TestGuaranteedUpdateChecksStoredData(t *testing.T) {
+-	// TODO(#109831): Enable use of this test and run it.
++	transformer := newSwappablePrefixTransformer()
++	// Leading-whitespace normalization in RunTestGuaranteedUpdateChecksStoredData requires a JSON codec.
++	ctx, cacher, terminate := testSetup(t, withCodec(apitesting.TestCodec(codecs, examplev1.SchemeGroupVersion)), withTransformer(transformer))
++	t.Cleanup(terminate)
++	storagetesting.RunTestGuaranteedUpdateChecksStoredData(ctx, t, &cacherWithPrefixTransformer{CacheDelegator: cacher, transformer: transformer})
+ }
+ 
+ func TestGuaranteedUpdateWithConflict(t *testing.T) {
+@@ -588,10 +637,11 @@ func TestWatch(t *testing.T) {
+ }
+ 
+ func TestOptimisticConcurrency(t *testing.T) {
+-	ctx, delegator, server, terminate := testSetupWithEtcdServer(t)
++	transformer := newSwappablePrefixTransformer()
++	ctx, delegator, server, terminate := testSetupWithEtcdServer(t, withTransformer(transformer))
+ 	t.Cleanup(terminate)
+ 	recorder := server.V3Client.Kubernetes.(*storagetesting.KubernetesRecorder)
+-	storagetesting.RunTestOptimisticConcurrency(ctx, t, delegator, true, recorder)
++	storagetesting.RunTestOptimisticConcurrency(ctx, t, &cacherWithPrefixTransformer{CacheDelegator: delegator, transformer: transformer}, true, recorder)
+ }
+ 
+ // ===================================================
+@@ -721,7 +771,7 @@ func testSetupWithEtcdServer(t testing.TB, opts ...setupOption) (context.Context
+ 	if err := cacher.Wait(ctx); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	delegator := NewCacheDelegator(cacher, wrappedStorage)
++	delegator := NewCacheDelegator(cacher, etcdStorage)
+ 	terminate := func() {
+ 		delegator.Stop()
+ 		cacher.Stop()
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go b/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go
+index 587bf04d69bea..1e027b76438d5 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go
+@@ -342,7 +342,7 @@ func TestTransformationFailure(t *testing.T) {
+ 
+ func TestOptimisticConcurrency(t *testing.T) {
+ 	ctx, store, client := testSetup(t)
+-	storagetesting.RunTestOptimisticConcurrency(ctx, t, store, false, client.Kubernetes.(*storagetesting.KubernetesRecorder))
++	storagetesting.RunTestOptimisticConcurrency(ctx, t, &storeWithPrefixTransformer{store}, false, client.Kubernetes.(*storagetesting.KubernetesRecorder))
+ }
+ 
+ func TestList(t *testing.T) {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go
+index 82218fec3658a..dd6c8c0845c6a 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go
+@@ -6010,12 +6010,13 @@ type optimisticConcurrencyTestCase struct {
+ 	ignoreNotFound    bool
+ 	action            optimisticCallbackAction
+ 	preconditions     func(current *example.Pod) *storage.Preconditions
++	transformer       PrefixTransformerModifier
+ 	expectStatsCacher KubernetesRequestStats
+ 	expectStatsEtcd   KubernetesRequestStats
+ 	expectErr         func(error) bool
+ }
+ 
+-func RunTestOptimisticConcurrency(ctx context.Context, t *testing.T, store storage.Interface, watchCacheEnabled bool, recorder *KubernetesRecorder) {
++func RunTestOptimisticConcurrency(ctx context.Context, t *testing.T, store InterfaceWithPrefixTransformer, watchCacheEnabled bool, recorder *KubernetesRecorder) {
+ 	matchCurrent := func(cur *example.Pod) *storage.Preconditions {
+ 		return &storage.Preconditions{UID: &cur.UID, ResourceVersion: &cur.ResourceVersion}
+ 	}
+@@ -6025,6 +6026,16 @@ func RunTestOptimisticConcurrency(ctx context.Context, t *testing.T, store stora
+ 	wrongRV := func(_ *example.Pod) *storage.Preconditions {
+ 		return &storage.Preconditions{ResourceVersion: ptr.To("999999999")}
+ 	}
++	rotatedTransformer := func(previous *PrefixTransformer) value.Transformer {
++		prevCopy := *previous
++		return value.NewPrefixTransformers(nil,
++			value.PrefixTransformer{Prefix: []byte("rotated!"), Transformer: NewPrefixTransformer([]byte{}, false)},
++			value.PrefixTransformer{Prefix: []byte{}, Transformer: &prevCopy},
++		)
++	}
++	incompatibleTransformer := func(_ *PrefixTransformer) value.Transformer {
++		return NewPrefixTransformer([]byte("otherprefix!"), false)
++	}
+ 
+ 	testCases := []optimisticConcurrencyTestCase{
+ 		{
+@@ -6032,12 +6043,33 @@ func RunTestOptimisticConcurrency(ctx context.Context, t *testing.T, store stora
+ 			expectStatsCacher: KubernetesRequestStats{Writes: 1},
+ 			expectStatsEtcd:   KubernetesRequestStats{Gets: 1, Writes: 1},
+ 		},
++		{
++			name:              "existing object with rotated transformer commits in single transaction",
++			transformer:       rotatedTransformer,
++			expectStatsCacher: KubernetesRequestStats{Writes: 1},
++			expectStatsEtcd:   KubernetesRequestStats{Gets: 1, Writes: 1},
++		},
+ 		{
+ 			name:              "noop update short-circuits without writing",
+ 			action:            actionNoop,
+ 			expectStatsCacher: KubernetesRequestStats{Gets: 1},
+ 			expectStatsEtcd:   KubernetesRequestStats{Gets: 1},
+ 		},
++		{
++			name:              "noop update with rotated transformer rewrites object",
++			action:            actionNoop,
++			transformer:       rotatedTransformer,
++			expectStatsCacher: KubernetesRequestStats{Gets: 1, Writes: 1},
++			expectStatsEtcd:   KubernetesRequestStats{Gets: 1, Writes: 1},
++		},
++		{
++			name:              "noop update with incompatible transformer fails",
++			action:            actionNoop,
++			transformer:       incompatibleTransformer,
++			expectStatsCacher: KubernetesRequestStats{Gets: 1},
++			expectStatsEtcd:   KubernetesRequestStats{Gets: 1},
++			expectErr:         storage.IsInternalError,
++		},
+ 		{
+ 			name:              "missing key returns NotFound",
+ 			missingKey:        true,
+@@ -6155,8 +6187,9 @@ func RunTestOptimisticConcurrency(ctx context.Context, t *testing.T, store stora
+ 	}
+ }
+ 
+-func runOptimisticConcurrencyOp(ctx context.Context, t *testing.T, store storage.Interface, watchCacheEnabled bool, recorder *KubernetesRecorder, podName string, tc optimisticConcurrencyTestCase, isDelete bool) {
++func runOptimisticConcurrencyOp(ctx context.Context, t *testing.T, store InterfaceWithPrefixTransformer, watchCacheEnabled bool, recorder *KubernetesRecorder, podName string, tc optimisticConcurrencyTestCase, isDelete bool) {
+ 	key := "/pods/test-ns/" + podName
++	out := &example.Pod{}
+ 
+ 	var current *example.Pod
+ 	if !tc.missingKey {
+@@ -6175,6 +6208,24 @@ func runOptimisticConcurrencyOp(ctx context.Context, t *testing.T, store storage
+ 		}
+ 	}
+ 
++	var revertTransformer func()
++	if tc.transformer != nil {
++		revertFn := store.UpdatePrefixTransformer(tc.transformer)
++		var reverted bool
++		revertTransformer = func() {
++			if reverted {
++				return
++			}
++			if watchCacheEnabled && out.ResourceVersion != "" {
++				// Ensure the background watch transforms the event at out.ResourceVersion before restoring the old prefix.
++				_ = store.Get(ctx, key, storage.GetOptions{IgnoreNotFound: true, ResourceVersion: out.ResourceVersion}, &example.Pod{})
++			}
++			revertFn()
++			reverted = true
++		}
++		defer revertTransformer()
++	}
++
+ 	var precond *storage.Preconditions
+ 	if tc.preconditions != nil {
+ 		precond = tc.preconditions(current)
+@@ -6228,7 +6279,6 @@ func runOptimisticConcurrencyOp(ctx context.Context, t *testing.T, store storage
+ 
+ 	recorderKey := t.Name()
+ 	opCtx := context.WithValue(ctx, RecorderContextKey, recorderKey)
+-	out := &example.Pod{}
+ 	var err error
+ 	if isDelete {
+ 		err = store.Delete(opCtx, key, out, precond, func(_ context.Context, obj runtime.Object) error {
+@@ -6283,7 +6333,11 @@ func runOptimisticConcurrencyOp(ctx context.Context, t *testing.T, store storage
+ 		require.True(t, storage.IsNotFound(store.Get(ctx, key, storage.GetOptions{}, &example.Pod{})))
+ 	} else {
+ 		if tc.action == actionNoop {
+-			require.Equal(t, current.ResourceVersion, out.ResourceVersion)
++			if tc.transformer != nil {
++				require.NotEqual(t, current.ResourceVersion, out.ResourceVersion)
++			} else {
++				require.Equal(t, current.ResourceVersion, out.ResourceVersion)
++			}
+ 		} else {
+ 			require.Equal(t, "updated", out.Annotations["mutated"])
+ 		}
+@@ -6291,4 +6345,12 @@ func runOptimisticConcurrencyOp(ctx context.Context, t *testing.T, store storage
+ 	}
+ 
+ 	require.Equal(t, expectOut, out)
++
++	if revertTransformer != nil {
++		revertTransformer()
++		if !isDelete {
++			// Stored bytes now carry the rotated prefix and cannot be read with the original prefix alone.
++			require.True(t, storage.IsInternalError(store.Get(ctx, key, storage.GetOptions{}, &example.Pod{})))
++		}
++	}
+ }

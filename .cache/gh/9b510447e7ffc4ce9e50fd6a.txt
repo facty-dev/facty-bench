@@ -1,0 +1,3044 @@
+diff --git a/api/api-rules/violation_exceptions.list b/api/api-rules/violation_exceptions.list
+index 3e22db1437793..b689de8157706 100644
+--- a/api/api-rules/violation_exceptions.list
++++ b/api/api-rules/violation_exceptions.list
+@@ -244,6 +244,7 @@ API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,K
+ API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,KubeControllerManagerConfiguration,ResourceQuotaController
+ API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,KubeControllerManagerConfiguration,SAController
+ API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,KubeControllerManagerConfiguration,ServiceController
++API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,KubeControllerManagerConfiguration,ServiceServingSigner
+ API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,KubeControllerManagerConfiguration,StatefulSetController
+ API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,KubeControllerManagerConfiguration,TTLAfterFinishedController
+ API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,KubeControllerManagerConfiguration,ValidatingAdmissionPolicyStatusController
+@@ -281,6 +282,10 @@ API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,R
+ API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,SAControllerConfiguration,ConcurrentSATokenSyncs
+ API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,SAControllerConfiguration,RootCAFile
+ API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,SAControllerConfiguration,ServiceAccountKeyFile
++API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,ServiceServingSignerConfiguration,CABundlePath
++API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,ServiceServingSignerConfiguration,CACertPath
++API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,ServiceServingSignerConfiguration,CAKeyPath
++API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,ServiceServingSignerConfiguration,ClusterDomain
+ API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,StatefulSetControllerConfiguration,ConcurrentStatefulSetSyncs
+ API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,TTLAfterFinishedControllerConfiguration,ConcurrentTTLSyncs
+ API rule violation: names_match,k8s.io/kube-controller-manager/config/v1alpha1,ValidatingAdmissionPolicyStatusControllerConfiguration,ConcurrentPolicySyncs
+diff --git a/cmd/kube-controller-manager/app/certificates.go b/cmd/kube-controller-manager/app/certificates.go
+index 55bd0a27c8bd2..0d6aa0b520db6 100644
+--- a/cmd/kube-controller-manager/app/certificates.go
++++ b/cmd/kube-controller-manager/app/certificates.go
+@@ -34,9 +34,11 @@ import (
+ 	"k8s.io/component-base/featuregate"
+ 	"k8s.io/klog/v2"
+ 	"k8s.io/kubernetes/cmd/kube-controller-manager/names"
++	internalcerts "k8s.io/kubernetes/pkg/apis/certificates"
+ 	"k8s.io/kubernetes/pkg/controller/certificates/approver"
+ 	"k8s.io/kubernetes/pkg/controller/certificates/cleaner"
+ 	ctbpublisher "k8s.io/kubernetes/pkg/controller/certificates/clustertrustbundlepublisher"
++	"k8s.io/kubernetes/pkg/controller/certificates/podcertssigner"
+ 	"k8s.io/kubernetes/pkg/controller/certificates/rootcacertpublisher"
+ 	"k8s.io/kubernetes/pkg/controller/certificates/signer"
+ 	csrsigningconfig "k8s.io/kubernetes/pkg/controller/certificates/signer/config"
+@@ -389,3 +391,75 @@ func getKubeAPIServerCAFileContents(controllerContext ControllerContext) ([]byte
+ 	}
+ 	return rootCA, nil
+ }
++
++func newKubeServiceServingSignerDescriptor() *ControllerDescriptor {
++	return &ControllerDescriptor{
++		name:                 names.ServiceServingSigner,
++		constructor:          newKubeServiceCASignerControllers,
++		requiredFeatureGates: []featuregate.Feature{features.KubeServingCertificatesSigner},
++	}
++}
++
++func newKubeServiceCASignerControllers(ctx context.Context, controllerContext ControllerContext, controllerName string) (Controller, error) {
++	caCertPath := controllerContext.ComponentConfig.ServiceServingSigner.CACertPath
++	caKeyPath := controllerContext.ComponentConfig.ServiceServingSigner.CAKeyPath
++	caBundlePath := controllerContext.ComponentConfig.ServiceServingSigner.CABundlePath
++
++	// validation should prevent only one being set, just make sure they are all set early
++	if len(caCertPath) == 0 || len(caKeyPath) == 0 || len(caBundlePath) == 0 {
++		klog.FromContext(ctx).Info("Skipping Service Serving Signer controller because it's missing cert/key pair files or the trust bundle file", "controller", "kubernetes.io/service-serving")
++		return nil, nil
++	}
++
++	client, err := controllerContext.NewClient("kube-service-serving-signer")
++	if err != nil {
++		return nil, err
++	}
++
++	signer, err := podcertssigner.NewPodCertificatesSigner(
++		ctx,
++		internalcerts.ServiceServingSignerName,
++		caCertPath,
++		caKeyPath,
++		podcertssigner.NewKubeServiceCATemplateMapper(
++			client.CoreV1(),
++			controllerContext.InformerFactory.Core().V1().Services().Informer(),
++			controllerContext.InformerFactory.Core().V1().Services().Lister(),
++			controllerContext.ComponentConfig.ServiceServingSigner.ClusterDomain,
++		),
++		client,
++		controllerContext.InformerFactory.Core().V1().Pods(),
++	)
++	if err != nil {
++		return nil, err
++	}
++
++	serviceCATrustBundle, err := dynamiccertificates.NewDynamicCAContentFromFile("kube-service-serving-ca", caBundlePath)
++	if err != nil {
++		return nil, fmt.Errorf("failed to create a static CA content provider for the kube-apiserver-serving signer: %w", err)
++	}
++
++	logger := klog.FromContext(ctx)
++	publisher, err := ctbpublisher.NewGAClusterTrustBundlePublisher(
++		logger,
++		internalcerts.ServiceServingSignerName,
++		serviceCATrustBundle,
++		client,
++	)
++	if err != nil {
++		return nil, err
++	}
++
++	return newControllerLoop(
++		concurrentRun(
++			func(ctx context.Context) {
++				serviceCATrustBundle.Run(ctx, 1)
++			},
++			func(ctx context.Context) {
++				signer.Run(ctx, 5)
++			},
++			publisher.Run,
++		),
++		controllerName,
++	), nil
++}
+diff --git a/cmd/kube-controller-manager/app/controller_descriptor.go b/cmd/kube-controller-manager/app/controller_descriptor.go
+index 863d1af90ae6c..687900f80af7e 100644
+--- a/cmd/kube-controller-manager/app/controller_descriptor.go
++++ b/cmd/kube-controller-manager/app/controller_descriptor.go
+@@ -210,6 +210,7 @@ func NewControllerDescriptors() map[string]*ControllerDescriptor {
+ 	register(newTTLAfterFinishedControllerDescriptor())
+ 	register(newRootCACertificatePublisherControllerDescriptor())
+ 	register(newKubeAPIServerSignerClusterTrustBundledPublisherDescriptor())
++	register(newKubeServiceServingSignerDescriptor())
+ 	register(newEphemeralVolumeControllerDescriptor())
+ 
+ 	// feature gated
+diff --git a/cmd/kube-controller-manager/app/controllermanager_test.go b/cmd/kube-controller-manager/app/controllermanager_test.go
+index af008ad2cf9fe..6168b7551067a 100644
+--- a/cmd/kube-controller-manager/app/controllermanager_test.go
++++ b/cmd/kube-controller-manager/app/controllermanager_test.go
+@@ -102,6 +102,7 @@ func TestControllerNamesDeclaration(t *testing.T) {
+ 		names.VolumeAttributesClassProtectionController,
+ 		names.TTLAfterFinishedController,
+ 		names.RootCACertificatePublisherController,
++		names.ServiceServingSigner,
+ 		names.KubeAPIServerClusterTrustBundlePublisherController,
+ 		names.EphemeralVolumeController,
+ 		names.StorageVersionGarbageCollectorController,
+diff --git a/cmd/kube-controller-manager/app/options/options.go b/cmd/kube-controller-manager/app/options/options.go
+index f41d9dfbab6d3..9b76fa6618667 100644
+--- a/cmd/kube-controller-manager/app/options/options.go
++++ b/cmd/kube-controller-manager/app/options/options.go
+@@ -99,6 +99,7 @@ type KubeControllerManagerOptions struct {
+ 	ReplicationController                     *ReplicationControllerOptions
+ 	ResourceQuotaController                   *ResourceQuotaControllerOptions
+ 	SAController                              *SAControllerOptions
++	ServiceServingSigner                      *ServiceServingSignerOptions
+ 	TTLAfterFinishedController                *TTLAfterFinishedControllerOptions
+ 	ValidatingAdmissionPolicyStatusController *ValidatingAdmissionPolicyStatusControllerOptions
+ 
+@@ -225,6 +226,9 @@ func NewKubeControllerManagerOptions() (*KubeControllerManagerOptions, error) {
+ 		SAController: &SAControllerOptions{
+ 			&componentConfig.SAController,
+ 		},
++		ServiceServingSigner: &ServiceServingSignerOptions{
++			&componentConfig.ServiceServingSigner,
++		},
+ 		TTLAfterFinishedController: &TTLAfterFinishedControllerOptions{
+ 			&componentConfig.TTLAfterFinishedController,
+ 		},
+@@ -310,6 +314,7 @@ func (s *KubeControllerManagerOptions) Flags(allControllers []string, disabledBy
+ 	s.ReplicationController.AddFlags(fss.FlagSet(names.ReplicationControllerController))
+ 	s.ResourceQuotaController.AddFlags(fss.FlagSet(names.ResourceQuotaController))
+ 	s.SAController.AddFlags(fss.FlagSet(names.ServiceAccountController))
++	s.ServiceServingSigner.AddFlags(fss.FlagSet(names.ServiceServingSigner))
+ 	s.TTLAfterFinishedController.AddFlags(fss.FlagSet(names.TTLAfterFinishedController))
+ 	s.ValidatingAdmissionPolicyStatusController.AddFlags(fss.FlagSet(names.ValidatingAdmissionPolicyStatusController))
+ 
+@@ -426,6 +431,9 @@ func (s *KubeControllerManagerOptions) ApplyTo(c *kubecontrollerconfig.Config, a
+ 	if err := s.SAController.ApplyTo(&c.ComponentConfig.SAController); err != nil {
+ 		return err
+ 	}
++	if err := s.ServiceServingSigner.ApplyTo(&c.ComponentConfig.ServiceServingSigner); err != nil {
++		return err
++	}
+ 	if err := s.TTLAfterFinishedController.ApplyTo(&c.ComponentConfig.TTLAfterFinishedController); err != nil {
+ 		return err
+ 	}
+@@ -495,6 +503,7 @@ func (s *KubeControllerManagerOptions) Validate(allControllers []string, disable
+ 	errs = append(errs, s.ReplicationController.Validate()...)
+ 	errs = append(errs, s.ResourceQuotaController.Validate()...)
+ 	errs = append(errs, s.SAController.Validate()...)
++	errs = append(errs, s.ServiceServingSigner.Validate()...)
+ 	errs = append(errs, s.TTLAfterFinishedController.Validate()...)
+ 	errs = append(errs, s.SecureServing.Validate()...)
+ 	errs = append(errs, s.Authentication.Validate()...)
+diff --git a/cmd/kube-controller-manager/app/options/options_test.go b/cmd/kube-controller-manager/app/options/options_test.go
+index 1064abebe9606..2a7d5de9f7488 100644
+--- a/cmd/kube-controller-manager/app/options/options_test.go
++++ b/cmd/kube-controller-manager/app/options/options_test.go
+@@ -55,6 +55,7 @@ import (
+ 	migration "k8s.io/controller-manager/pkg/leadermigration/options"
+ 	kubecontrollerconfig "k8s.io/kubernetes/cmd/kube-controller-manager/app/config"
+ 	kubectrlmgrconfig "k8s.io/kubernetes/pkg/controller/apis/config"
++	podcertssignerconfig "k8s.io/kubernetes/pkg/controller/certificates/podcertssigner/config"
+ 	csrsigningconfig "k8s.io/kubernetes/pkg/controller/certificates/signer/config"
+ 	cronjobconfig "k8s.io/kubernetes/pkg/controller/cronjob/config"
+ 	daemonconfig "k8s.io/kubernetes/pkg/controller/daemon/config"
+@@ -177,6 +178,10 @@ var args = []string{
+ 	"--route-reconciliation-period=30s",
+ 	"--secondary-node-eviction-rate=0.05",
+ 	"--service-account-private-key-file=/service-account-private-key",
++	"--service-serving-signer-cert=/var/certs/service-serving.crt",
++	"--service-serving-signer-key=/var/certs/service-serving.key",
++	"--service-serving-trust-bundle=/var/certs/trust-bundle.pem",
++	"--cluster-domain=example.local",
+ 	"--terminated-pod-gc-threshold=12000",
+ 	"--unhealthy-zone-threshold=0.6",
+ 	"--use-service-account-credentials=true",
+@@ -435,6 +440,14 @@ func TestAddFlags(t *testing.T) {
+ 				ConcurrentSATokenSyncs: 10,
+ 			},
+ 		},
++		ServiceServingSigner: &ServiceServingSignerOptions{
++			ServiceServingSignerConfiguration: &podcertssignerconfig.ServiceServingSignerConfiguration{
++				CACertPath:    "/var/certs/service-serving.crt",
++				CAKeyPath:     "/var/certs/service-serving.key",
++				CABundlePath:  "/var/certs/trust-bundle.pem",
++				ClusterDomain: "example.local",
++			},
++		},
+ 		LegacySATokenCleaner: &LegacySATokenCleanerOptions{
+ 			&serviceaccountconfig.LegacySATokenCleanerConfiguration{
+ 				CleanUpPeriod: metav1.Duration{Duration: 365 * 24 * time.Hour},
+@@ -769,6 +782,12 @@ func TestApplyTo(t *testing.T) {
+ 				ServiceAccountKeyFile:  "/service-account-private-key",
+ 				ConcurrentSATokenSyncs: 10,
+ 			},
++			ServiceServingSigner: podcertssignerconfig.ServiceServingSignerConfiguration{
++				CACertPath:    "/var/certs/service-serving.crt",
++				CAKeyPath:     "/var/certs/service-serving.key",
++				CABundlePath:  "/var/certs/trust-bundle.pem",
++				ClusterDomain: "example.local",
++			},
+ 			LegacySATokenCleaner: serviceaccountconfig.LegacySATokenCleanerConfiguration{
+ 				CleanUpPeriod: metav1.Duration{Duration: 365 * 24 * time.Hour},
+ 			},
+diff --git a/cmd/kube-controller-manager/app/options/serviceservingsigner.go b/cmd/kube-controller-manager/app/options/serviceservingsigner.go
+new file mode 100644
+index 0000000000000..ab0e8d99865e1
+--- /dev/null
++++ b/cmd/kube-controller-manager/app/options/serviceservingsigner.go
+@@ -0,0 +1,88 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package options
++
++import (
++	"fmt"
++
++	"github.com/spf13/pflag"
++
++	"k8s.io/apimachinery/pkg/util/validation"
++	podcertssignerconfig "k8s.io/kubernetes/pkg/controller/certificates/podcertssigner/config"
++)
++
++// ServiceServingSignerOptions holds the PodCertsSignerConfiguration options for the kube service CA signer.
++type ServiceServingSignerOptions struct {
++	*podcertssignerconfig.ServiceServingSignerConfiguration
++}
++
++// AddFlags adds flags related to ServiceCASignerControllers for controller manager to the specified FlagSet
++func (o *ServiceServingSignerOptions) AddFlags(fs *pflag.FlagSet) {
++	if o == nil {
++		return
++	}
++
++	if len(o.ClusterDomain) == 0 {
++		o.ClusterDomain = "cluster.local"
++	}
++
++	fs.StringVar(&o.CACertPath, "service-serving-signer-cert", o.CACertPath, "Path to the signer cert for the service serving signer. Expects PEM format. If there are multiple certificates in the bundle, the first one is used.")
++	fs.StringVar(&o.CAKeyPath, "service-serving-signer-key", o.CAKeyPath, "Path to the signer key for the service serving signer. Expects a single key in PEM format.")
++	fs.StringVar(&o.CABundlePath, "service-serving-trust-bundle", o.CABundlePath, "Path to the trust bundle for the service serving signer. Used for trust distribution within the cluster. Expects PEM format.")
++	fs.StringVar(&o.ClusterDomain, "cluster-domain", o.ClusterDomain, "Cluster's DNS domain name. Defaults to 'cluster.local'.")
++}
++
++// ApplyTo fills up PodCertsSignerConfiguration config with options.
++func (o *ServiceServingSignerOptions) ApplyTo(cfg *podcertssignerconfig.ServiceServingSignerConfiguration) error {
++	if o == nil {
++		return nil
++	}
++
++	cfg.CACertPath = o.CACertPath
++	cfg.CAKeyPath = o.CAKeyPath
++	cfg.CABundlePath = o.CABundlePath
++	cfg.ClusterDomain = o.ClusterDomain
++
++	return nil
++}
++
++// Validate checks validation of ServiceAccountControllerOptions.
++func (o *ServiceServingSignerOptions) Validate() []error {
++	if o == nil {
++		return nil
++	}
++
++	errs := []error{}
++
++	certSet := len(o.CACertPath) != 0
++	keySet := len(o.CAKeyPath) != 0
++	trustBundleSet := len(o.CABundlePath) != 0
++	// if all are unset, assume the controller is disabled
++	if certSet != keySet || keySet != trustBundleSet {
++		errs = append(errs, fmt.Errorf("service-serving-signer-cert, service-serving-signer-key and service-serving-trust-bundle must all be set together"))
++	}
++
++	if len(o.ClusterDomain) == 0 {
++		errs = append(errs, fmt.Errorf("cluster-domain must not be empty"))
++	} else {
++		for _, msg := range validation.IsDNS1123Subdomain(o.ClusterDomain) {
++			errs = append(errs, fmt.Errorf("cluster-domain must be a valid DNS subdomain, but got %q: %s", o.ClusterDomain, msg))
++		}
++	}
++
++	return errs
++}
+diff --git a/cmd/kube-controller-manager/names/controller_names.go b/cmd/kube-controller-manager/names/controller_names.go
+index aec20d103151f..86fbe7559f25f 100644
+--- a/cmd/kube-controller-manager/names/controller_names.go
++++ b/cmd/kube-controller-manager/names/controller_names.go
+@@ -79,6 +79,7 @@ const (
+ 	PodGroupProtectionController                       = "podgroup-protection-controller"
+ 	TTLAfterFinishedController                         = "ttl-after-finished-controller"
+ 	RootCACertificatePublisherController               = "root-ca-certificate-publisher-controller"
++	ServiceServingSigner                               = "service-serving-signer-controller"
+ 	KubeAPIServerClusterTrustBundlePublisherController = "kube-apiserver-serving-clustertrustbundle-publisher-controller"
+ 	EphemeralVolumeController                          = "ephemeral-volume-controller"
+ 	StorageVersionGarbageCollectorController           = "storageversion-garbage-collector-controller"
+diff --git a/pkg/apis/certificates/types.go b/pkg/apis/certificates/types.go
+index e984ea6789ba9..42bfb7215604e 100644
+--- a/pkg/apis/certificates/types.go
++++ b/pkg/apis/certificates/types.go
+@@ -136,6 +136,17 @@ const (
+ 	// Has no guarantees for trust at all. Some distributions may honor these
+ 	// as client certs, but that behavior is not standard kubernetes behavior.
+ 	LegacyUnknownSignerName = "kubernetes.io/legacy-unknown"
++
++	// AddPodFQDNKey is a "unverifiedUserAnnotations" key that tells the ServiceServingSigner
++	// to add pod's FQDN to the resulting certificate's DNS SANs
++	AddPodFQDNKey = "kubernetes.io/add-pod-fqdn"
++
++	// ServiceNamesKey is a "unverifiedUserAnnotations" key that tells the ServiceServingSigner
++	// to add services' DNS names to the resulting certificate's DNS SANs
++	ServiceNamesKey = "kubernetes.io/service-names"
++
++	// ServiceServingSignerName is the signer name for the ServiceServingSigner
++	ServiceServingSignerName = "kubernetes.io/service-serving"
+ )
+ 
+ // ExtraValue masks the value so protobuf can generate
+diff --git a/pkg/controller/apis/config/fuzzer/fuzzer.go b/pkg/controller/apis/config/fuzzer/fuzzer.go
+index 83f964fd59e68..33f5ce3d05c98 100644
+--- a/pkg/controller/apis/config/fuzzer/fuzzer.go
++++ b/pkg/controller/apis/config/fuzzer/fuzzer.go
+@@ -43,6 +43,9 @@ func Funcs(codecs runtimeserializer.CodecFactory) []interface{} {
+ 			obj.CSRSigningController.ClusterSigningKeyFile = fmt.Sprintf("/%s", c.String(0))
+ 			obj.PersistentVolumeBinderController.VolumeConfiguration.FlexVolumePluginDir = fmt.Sprintf("/%s", c.String(0))
+ 			obj.TTLAfterFinishedController.ConcurrentTTLSyncs = c.Int31()
++			if len(obj.ServiceServingSigner.ClusterDomain) == 0 {
++				obj.ServiceServingSigner.ClusterDomain = "cluster.local"
++			}
+ 		},
+ 	}
+ }
+diff --git a/pkg/controller/apis/config/types.go b/pkg/controller/apis/config/types.go
+index c4b3ba54adca2..7a3e3cf1e8605 100644
+--- a/pkg/controller/apis/config/types.go
++++ b/pkg/controller/apis/config/types.go
+@@ -21,6 +21,7 @@ import (
+ 	cpconfig "k8s.io/cloud-provider/config"
+ 	serviceconfig "k8s.io/cloud-provider/controllers/service/config"
+ 	cmconfig "k8s.io/controller-manager/config"
++	podcertssignerconfig "k8s.io/kubernetes/pkg/controller/certificates/podcertssigner/config"
+ 	csrsigningconfig "k8s.io/kubernetes/pkg/controller/certificates/signer/config"
+ 	cronjobconfig "k8s.io/kubernetes/pkg/controller/cronjob/config"
+ 	daemonconfig "k8s.io/kubernetes/pkg/controller/daemon/config"
+@@ -140,6 +141,9 @@ type KubeControllerManagerConfiguration struct {
+ 	// SAControllerConfiguration holds configuration for ServiceAccountController
+ 	// related features.
+ 	SAController serviceaccountconfig.SAControllerConfiguration
++	// ServiceServingSigner holds configuration for ServiceServingSigner controller
++	// related features.
++	ServiceServingSigner podcertssignerconfig.ServiceServingSignerConfiguration
+ 	// ServiceControllerConfiguration holds configuration for ServiceController
+ 	// related features.
+ 	ServiceController serviceconfig.ServiceControllerConfiguration
+diff --git a/pkg/controller/apis/config/v1alpha1/defaults.go b/pkg/controller/apis/config/v1alpha1/defaults.go
+index ea7673bb58fd3..1d828f4d91d25 100644
+--- a/pkg/controller/apis/config/v1alpha1/defaults.go
++++ b/pkg/controller/apis/config/v1alpha1/defaults.go
+@@ -21,6 +21,7 @@ import (
+ 	serviceconfigv1alpha1 "k8s.io/cloud-provider/controllers/service/config/v1alpha1"
+ 	cmconfigv1alpha1 "k8s.io/controller-manager/config/v1alpha1"
+ 	kubectrlmgrconfigv1alpha1 "k8s.io/kube-controller-manager/config/v1alpha1"
++	podcertssignerconfigv1alpha1 "k8s.io/kubernetes/pkg/controller/certificates/podcertssigner/config/v1alpha1"
+ 	csrsigningconfigv1alpha1 "k8s.io/kubernetes/pkg/controller/certificates/signer/config/v1alpha1"
+ 	cronjobconfigv1alpha1 "k8s.io/kubernetes/pkg/controller/cronjob/config/v1alpha1"
+ 	daemonconfigv1alpha1 "k8s.io/kubernetes/pkg/controller/daemon/config/v1alpha1"
+@@ -118,6 +119,8 @@ func SetDefaults_KubeControllerManagerConfiguration(obj *kubectrlmgrconfigv1alph
+ 	replicationconfigv1alpha1.RecommendedDefaultReplicationControllerConfiguration(&obj.ReplicationController)
+ 	// Use the default RecommendedDefaultResourceQuotaControllerConfiguration options
+ 	resourcequotaconfigv1alpha1.RecommendedDefaultResourceQuotaControllerConfiguration(&obj.ResourceQuotaController)
++	// Use the default RecommendedDefaultServiceServingSignerConfiguration options
++	podcertssignerconfigv1alpha1.RecommendedDefaultPodCertsSignerConfiguration(&obj.ServiceServingSigner)
+ 	// Use the default RecommendedDefaultServiceControllerConfiguration options
+ 	serviceconfigv1alpha1.RecommendedDefaultServiceControllerConfiguration(&obj.ServiceController)
+ 	// Use the default RecommendedDefaultLegacySATokenCleanerConfiguration options
+diff --git a/pkg/controller/apis/config/v1alpha1/zz_generated.conversion.go b/pkg/controller/apis/config/v1alpha1/zz_generated.conversion.go
+index 6bb66ecfd4ebf..3f5caeec63ed6 100644
+--- a/pkg/controller/apis/config/v1alpha1/zz_generated.conversion.go
++++ b/pkg/controller/apis/config/v1alpha1/zz_generated.conversion.go
+@@ -32,6 +32,7 @@ import (
+ 	controllermanagerconfigv1alpha1 "k8s.io/controller-manager/config/v1alpha1"
+ 	configv1alpha1 "k8s.io/kube-controller-manager/config/v1alpha1"
+ 	config "k8s.io/kubernetes/pkg/controller/apis/config"
++	podcertssignerconfigv1alpha1 "k8s.io/kubernetes/pkg/controller/certificates/podcertssigner/config/v1alpha1"
+ 	signerconfigv1alpha1 "k8s.io/kubernetes/pkg/controller/certificates/signer/config/v1alpha1"
+ 	cronjobconfigv1alpha1 "k8s.io/kubernetes/pkg/controller/cronjob/config/v1alpha1"
+ 	daemonconfigv1alpha1 "k8s.io/kubernetes/pkg/controller/daemon/config/v1alpha1"
+@@ -234,6 +235,9 @@ func autoConvert_v1alpha1_KubeControllerManagerConfiguration_To_config_KubeContr
+ 	if err := serviceconfigv1alpha1.Convert_v1alpha1_ServiceControllerConfiguration_To_config_ServiceControllerConfiguration(&in.ServiceController, &out.ServiceController, s); err != nil {
+ 		return err
+ 	}
++	if err := podcertssignerconfigv1alpha1.Convert_v1alpha1_ServiceServingSignerConfiguration_To_config_ServiceServingSignerConfiguration(&in.ServiceServingSigner, &out.ServiceServingSigner, s); err != nil {
++		return err
++	}
+ 	if err := ttlafterfinishedconfigv1alpha1.Convert_v1alpha1_TTLAfterFinishedControllerConfiguration_To_config_TTLAfterFinishedControllerConfiguration(&in.TTLAfterFinishedController, &out.TTLAfterFinishedController, s); err != nil {
+ 		return err
+ 	}
+@@ -342,6 +346,9 @@ func autoConvert_config_KubeControllerManagerConfiguration_To_v1alpha1_KubeContr
+ 	if err := serviceaccountconfigv1alpha1.Convert_config_SAControllerConfiguration_To_v1alpha1_SAControllerConfiguration(&in.SAController, &out.SAController, s); err != nil {
+ 		return err
+ 	}
++	if err := podcertssignerconfigv1alpha1.Convert_config_ServiceServingSignerConfiguration_To_v1alpha1_ServiceServingSignerConfiguration(&in.ServiceServingSigner, &out.ServiceServingSigner, s); err != nil {
++		return err
++	}
+ 	if err := serviceconfigv1alpha1.Convert_config_ServiceControllerConfiguration_To_v1alpha1_ServiceControllerConfiguration(&in.ServiceController, &out.ServiceController, s); err != nil {
+ 		return err
+ 	}
+diff --git a/pkg/controller/apis/config/zz_generated.deepcopy.go b/pkg/controller/apis/config/zz_generated.deepcopy.go
+index 66fa6a31fdac4..888a9c8c5fffd 100644
+--- a/pkg/controller/apis/config/zz_generated.deepcopy.go
++++ b/pkg/controller/apis/config/zz_generated.deepcopy.go
+@@ -74,6 +74,7 @@ func (in *KubeControllerManagerConfiguration) DeepCopyInto(out *KubeControllerMa
+ 	out.ReplicationController = in.ReplicationController
+ 	out.ResourceQuotaController = in.ResourceQuotaController
+ 	out.SAController = in.SAController
++	out.ServiceServingSigner = in.ServiceServingSigner
+ 	out.ServiceController = in.ServiceController
+ 	out.StatefulSetController = in.StatefulSetController
+ 	out.TTLAfterFinishedController = in.TTLAfterFinishedController
+diff --git a/pkg/controller/certificates/podcertssigner/config/doc.go b/pkg/controller/certificates/podcertssigner/config/doc.go
+new file mode 100644
+index 0000000000000..e605045a40158
+--- /dev/null
++++ b/pkg/controller/certificates/podcertssigner/config/doc.go
+@@ -0,0 +1,19 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++// +k8s:deepcopy-gen=package
++
++package config
+diff --git a/pkg/controller/certificates/podcertssigner/config/types.go b/pkg/controller/certificates/podcertssigner/config/types.go
+new file mode 100644
+index 0000000000000..ece08237d7307
+--- /dev/null
++++ b/pkg/controller/certificates/podcertssigner/config/types.go
+@@ -0,0 +1,26 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package config
++
++// ServiceServingSignerConfiguration contains configuration knobs for a generic PodCertsSigner
++// controller.
++type ServiceServingSignerConfiguration struct {
++	CACertPath    string // x509.LoadX509KeyPair won't allow single file for cert/key. At least not if the key is first, as per testing.
++	CAKeyPath     string
++	CABundlePath  string
++	ClusterDomain string
++}
+diff --git a/pkg/controller/certificates/podcertssigner/config/v1alpha1/conversion.go b/pkg/controller/certificates/podcertssigner/config/v1alpha1/conversion.go
+new file mode 100644
+index 0000000000000..aa2d7754bd8f8
+--- /dev/null
++++ b/pkg/controller/certificates/podcertssigner/config/v1alpha1/conversion.go
+@@ -0,0 +1,33 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package v1alpha1
++
++import (
++	conversion "k8s.io/apimachinery/pkg/conversion"
++	configv1alpha1 "k8s.io/kube-controller-manager/config/v1alpha1"
++	config "k8s.io/kubernetes/pkg/controller/certificates/podcertssigner/config"
++)
++
++// Convert_v1alpha1_ServiceServingSignerConfiguration_To_config_ServiceServingSignerConfiguration is an autogenerated conversion function.
++func Convert_v1alpha1_ServiceServingSignerConfiguration_To_config_ServiceServingSignerConfiguration(in *configv1alpha1.ServiceServingSignerConfiguration, out *config.ServiceServingSignerConfiguration, s conversion.Scope) error {
++	return autoConvert_v1alpha1_ServiceServingSignerConfiguration_To_config_ServiceServingSignerConfiguration(in, out, s)
++}
++
++// Convert_config_ServiceServingSignerConfiguration_To_v1alpha1_ServiceServingSignerConfiguration is an autogenerated conversion function.
++func Convert_config_ServiceServingSignerConfiguration_To_v1alpha1_ServiceServingSignerConfiguration(in *config.ServiceServingSignerConfiguration, out *configv1alpha1.ServiceServingSignerConfiguration, s conversion.Scope) error {
++	return autoConvert_config_ServiceServingSignerConfiguration_To_v1alpha1_ServiceServingSignerConfiguration(in, out, s)
++}
+diff --git a/pkg/controller/certificates/podcertssigner/config/v1alpha1/defaults.go b/pkg/controller/certificates/podcertssigner/config/v1alpha1/defaults.go
+new file mode 100644
+index 0000000000000..904bf21e24779
+--- /dev/null
++++ b/pkg/controller/certificates/podcertssigner/config/v1alpha1/defaults.go
+@@ -0,0 +1,27 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package v1alpha1
++
++import (
++	kubectrlmgrconfigv1alpha1 "k8s.io/kube-controller-manager/config/v1alpha1"
++)
++
++func RecommendedDefaultPodCertsSignerConfiguration(obj *kubectrlmgrconfigv1alpha1.ServiceServingSignerConfiguration) {
++	if len(obj.ClusterDomain) == 0 {
++		obj.ClusterDomain = "cluster.local"
++	}
++}
+diff --git a/pkg/controller/certificates/podcertssigner/config/v1alpha1/doc.go b/pkg/controller/certificates/podcertssigner/config/v1alpha1/doc.go
+new file mode 100644
+index 0000000000000..5fba5cd021292
+--- /dev/null
++++ b/pkg/controller/certificates/podcertssigner/config/v1alpha1/doc.go
+@@ -0,0 +1,21 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++// +k8s:deepcopy-gen=package
++// +k8s:conversion-gen=k8s.io/kubernetes/pkg/controller/certificates/podcertssigner/config
++// +k8s:conversion-gen-external-types=k8s.io/kube-controller-manager/config/v1alpha1
++
++package v1alpha1
+diff --git a/pkg/controller/certificates/podcertssigner/config/v1alpha1/register.go b/pkg/controller/certificates/podcertssigner/config/v1alpha1/register.go
+new file mode 100644
+index 0000000000000..85bbf3effe499
+--- /dev/null
++++ b/pkg/controller/certificates/podcertssigner/config/v1alpha1/register.go
+@@ -0,0 +1,31 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package v1alpha1
++
++import (
++	"k8s.io/apimachinery/pkg/runtime"
++)
++
++var (
++	// SchemeBuilder is the scheme builder with scheme init functions to run for this API package
++	SchemeBuilder runtime.SchemeBuilder
++	// localSchemeBuilder extends the SchemeBuilder instance with the external types. In this package,
++	// defaulting and conversion init funcs are registered as well.
++	localSchemeBuilder = &SchemeBuilder
++	// AddToScheme is a global function that registers this API group & version to a scheme
++	AddToScheme = localSchemeBuilder.AddToScheme
++)
+diff --git a/pkg/controller/certificates/podcertssigner/config/v1alpha1/zz_generated.conversion.go b/pkg/controller/certificates/podcertssigner/config/v1alpha1/zz_generated.conversion.go
+new file mode 100644
+index 0000000000000..2e2b45858180b
+--- /dev/null
++++ b/pkg/controller/certificates/podcertssigner/config/v1alpha1/zz_generated.conversion.go
+@@ -0,0 +1,98 @@
++//go:build !ignore_autogenerated
++// +build !ignore_autogenerated
++
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++// Code generated by conversion-gen. DO NOT EDIT.
++
++package v1alpha1
++
++import (
++	unsafe "unsafe"
++
++	v1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	conversion "k8s.io/apimachinery/pkg/conversion"
++	runtime "k8s.io/apimachinery/pkg/runtime"
++	configv1alpha1 "k8s.io/kube-controller-manager/config/v1alpha1"
++	config "k8s.io/kubernetes/pkg/controller/certificates/podcertssigner/config"
++)
++
++func init() {
++	localSchemeBuilder.Register(RegisterConversions)
++}
++
++// RegisterConversions adds conversion functions to the given scheme.
++// Public to allow building arbitrary schemes.
++func RegisterConversions(s *runtime.Scheme) error {
++	if err := s.AddGeneratedConversionFunc((*configv1alpha1.GroupResource)(nil), (*v1.GroupResource)(nil), func(a, b interface{}, scope conversion.Scope) error {
++		return Convert_v1alpha1_GroupResource_To_v1_GroupResource(a.(*configv1alpha1.GroupResource), b.(*v1.GroupResource), scope)
++	}); err != nil {
++		return err
++	}
++	if err := s.AddGeneratedConversionFunc((*v1.GroupResource)(nil), (*configv1alpha1.GroupResource)(nil), func(a, b interface{}, scope conversion.Scope) error {
++		return Convert_v1_GroupResource_To_v1alpha1_GroupResource(a.(*v1.GroupResource), b.(*configv1alpha1.GroupResource), scope)
++	}); err != nil {
++		return err
++	}
++	if err := s.AddConversionFunc((*config.ServiceServingSignerConfiguration)(nil), (*configv1alpha1.ServiceServingSignerConfiguration)(nil), func(a, b interface{}, scope conversion.Scope) error {
++		return Convert_config_ServiceServingSignerConfiguration_To_v1alpha1_ServiceServingSignerConfiguration(a.(*config.ServiceServingSignerConfiguration), b.(*configv1alpha1.ServiceServingSignerConfiguration), scope)
++	}); err != nil {
++		return err
++	}
++	if err := s.AddConversionFunc((*configv1alpha1.ServiceServingSignerConfiguration)(nil), (*config.ServiceServingSignerConfiguration)(nil), func(a, b interface{}, scope conversion.Scope) error {
++		return Convert_v1alpha1_ServiceServingSignerConfiguration_To_config_ServiceServingSignerConfiguration(a.(*configv1alpha1.ServiceServingSignerConfiguration), b.(*config.ServiceServingSignerConfiguration), scope)
++	}); err != nil {
++		return err
++	}
++	return nil
++}
++
++func autoConvert_v1alpha1_GroupResource_To_v1_GroupResource(in *configv1alpha1.GroupResource, out *v1.GroupResource, s conversion.Scope) error {
++	*out = *(*v1.GroupResource)(unsafe.Pointer(in))
++	return nil
++}
++
++// Convert_v1alpha1_GroupResource_To_v1_GroupResource is an autogenerated conversion function.
++func Convert_v1alpha1_GroupResource_To_v1_GroupResource(in *configv1alpha1.GroupResource, out *v1.GroupResource, s conversion.Scope) error {
++	return autoConvert_v1alpha1_GroupResource_To_v1_GroupResource(in, out, s)
++}
++
++func autoConvert_v1_GroupResource_To_v1alpha1_GroupResource(in *v1.GroupResource, out *configv1alpha1.GroupResource, s conversion.Scope) error {
++	*out = *(*configv1alpha1.GroupResource)(unsafe.Pointer(in))
++	return nil
++}
++
++// Convert_v1_GroupResource_To_v1alpha1_GroupResource is an autogenerated conversion function.
++func Convert_v1_GroupResource_To_v1alpha1_GroupResource(in *v1.GroupResource, out *configv1alpha1.GroupResource, s conversion.Scope) error {
++	return autoConvert_v1_GroupResource_To_v1alpha1_GroupResource(in, out, s)
++}
++
++func autoConvert_v1alpha1_ServiceServingSignerConfiguration_To_config_ServiceServingSignerConfiguration(in *configv1alpha1.ServiceServingSignerConfiguration, out *config.ServiceServingSignerConfiguration, s conversion.Scope) error {
++	out.CACertPath = in.CACertPath
++	out.CAKeyPath = in.CAKeyPath
++	out.CABundlePath = in.CABundlePath
++	out.ClusterDomain = in.ClusterDomain
++	return nil
++}
++
++func autoConvert_config_ServiceServingSignerConfiguration_To_v1alpha1_ServiceServingSignerConfiguration(in *config.ServiceServingSignerConfiguration, out *configv1alpha1.ServiceServingSignerConfiguration, s conversion.Scope) error {
++	out.CACertPath = in.CACertPath
++	out.CAKeyPath = in.CAKeyPath
++	out.CABundlePath = in.CABundlePath
++	out.ClusterDomain = in.ClusterDomain
++	return nil
++}
+diff --git a/pkg/controller/certificates/podcertssigner/config/zz_generated.deepcopy.go b/pkg/controller/certificates/podcertssigner/config/zz_generated.deepcopy.go
+new file mode 100644
+index 0000000000000..c5ed097a2a1d6
+--- /dev/null
++++ b/pkg/controller/certificates/podcertssigner/config/zz_generated.deepcopy.go
+@@ -0,0 +1,38 @@
++//go:build !ignore_autogenerated
++// +build !ignore_autogenerated
++
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++// Code generated by deepcopy-gen. DO NOT EDIT.
++
++package config
++
++// DeepCopyInto is an autogenerated deepcopy function, copying the receiver, writing into out. in must be non-nil.
++func (in *ServiceServingSignerConfiguration) DeepCopyInto(out *ServiceServingSignerConfiguration) {
++	*out = *in
++	return
++}
++
++// DeepCopy is an autogenerated deepcopy function, copying the receiver, creating a new ServiceServingSignerConfiguration.
++func (in *ServiceServingSignerConfiguration) DeepCopy() *ServiceServingSignerConfiguration {
++	if in == nil {
++		return nil
++	}
++	out := new(ServiceServingSignerConfiguration)
++	in.DeepCopyInto(out)
++	return out
++}
+diff --git a/pkg/controller/certificates/podcertssigner/podcertssigner.go b/pkg/controller/certificates/podcertssigner/podcertssigner.go
+new file mode 100644
+index 0000000000000..8f38403620836
+--- /dev/null
++++ b/pkg/controller/certificates/podcertssigner/podcertssigner.go
+@@ -0,0 +1,613 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package podcertssigner
++
++import (
++	"context"
++	"crypto/rand"
++	"crypto/rsa"
++	"crypto/x509"
++	"crypto/x509/pkix"
++	"encoding/pem"
++	"errors"
++	"fmt"
++	"math"
++	"math/big"
++	"strings"
++	"sync"
++	"time"
++
++	certv1 "k8s.io/api/certificates/v1"
++	corev1 "k8s.io/api/core/v1"
++	"k8s.io/apimachinery/pkg/api/equality"
++	apierrors "k8s.io/apimachinery/pkg/api/errors"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/fields"
++	"k8s.io/apimachinery/pkg/labels"
++	"k8s.io/apimachinery/pkg/types"
++	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
++	"k8s.io/apimachinery/pkg/util/sets"
++	"k8s.io/apimachinery/pkg/util/wait"
++	"k8s.io/apiserver/pkg/server/dynamiccertificates"
++	certv1informers "k8s.io/client-go/informers/certificates/v1"
++	corev1informers "k8s.io/client-go/informers/core/v1"
++	"k8s.io/client-go/kubernetes"
++	"k8s.io/client-go/kubernetes/scheme"
++	certv1clients "k8s.io/client-go/kubernetes/typed/certificates/v1"
++	corev1clients "k8s.io/client-go/kubernetes/typed/core/v1"
++	certv1listers "k8s.io/client-go/listers/certificates/v1"
++	corev1listers "k8s.io/client-go/listers/core/v1"
++	"k8s.io/client-go/tools/cache"
++	"k8s.io/client-go/tools/record"
++	certutil "k8s.io/client-go/util/cert"
++	"k8s.io/client-go/util/workqueue"
++	"k8s.io/klog/v2"
++
++	// for unverifiedUserAnnotation keys, to be added to v1 API when the feature goes stable
++	internalcerts "k8s.io/kubernetes/pkg/apis/certificates"
++)
++
++const (
++	signerMaxExpirationSeconds = 14 * 24 * 60 * 60 // 2 weeks
++
++	refServiceNotFoundReason      = "ServiceNotFound"
++	serviceLabelsNotMatchedReason = "ServiceNotMatched"
++)
++
++type TemplateMapperDeniedError struct {
++	err    error
++	reason string
++}
++
++func NewTemplateMapperDeniedError(err error, reason string) error {
++	return &TemplateMapperDeniedError{
++		err:    err,
++		reason: reason,
++	}
++}
++
++func (e *TemplateMapperDeniedError) Error() string {
++	return e.err.Error()
++}
++
++func (e *TemplateMapperDeniedError) Reason() string {
++	return e.reason
++}
++
++func (e *TemplateMapperDeniedError) Unwrap() error {
++	return e.err
++}
++
++// X509TemplateMapper is used to map PodCertificateRequest object to a *x509.Certificate
++// that will used to sign the resulting certificate.
++type X509TemplateMapper interface {
++	// HookEvents serves for the mapper to be able to add items to the controller's
++	// workqueue in case it depends on some external conditions that might only
++	// be fullfiled after a PCR was created.
++	// This helps us deal with Kubernetes' eventual consistency.
++	HookEvents(workqueue.TypedRateLimitingInterface[types.NamespacedName])
++	// WaitUntilReady is called from within the PodCertsSignerController.Run() method
++	// to wait for anything that the template mapper might need before the first call
++	// of MapPodCertRequestToX509Template().
++	// Typically, this would wait for informers for resources the mapper might
++	// need.
++	WaitUntilReady(ctx context.Context) error
++	MapPodCertRequestToX509Template(context.Context, *certv1.PodCertificateRequest, *corev1.Pod) (*x509.Certificate, *SigningErrorEvent, error)
++}
++
++type SigningErrorEvent struct {
++	Reason  string
++	Message string
++}
++
++type KubeServiceCATemplateMapper struct {
++	serviceLister   corev1listers.ServiceLister
++	serviceInformer cache.SharedIndexInformer
++	serviceClient   corev1clients.ServicesGetter
++
++	clusterDomain string
++
++	missingServicesLock sync.RWMutex
++	missingServices     map[types.NamespacedName][]types.NamespacedName
++}
++
++type PodCertsSignerController struct {
++	signerName        string
++	signerCertKeyPair *dynamiccertificates.DynamicCertKeyPairContent
++
++	podsLister              corev1listers.PodLister
++	podCertRequestsInformer cache.SharedIndexInformer
++	podCertRequestsLister   certv1listers.PodCertificateRequestLister
++
++	podCertRequestsClient certv1clients.PodCertificateRequestsGetter
++
++	podCertRequestsListerSynced func() bool
++	podListerSynced             func() bool
++
++	certTemplateMapper X509TemplateMapper
++
++	eventBroadcaster record.EventBroadcaster
++	eventRecorder    record.EventRecorder
++	eventsClient     corev1clients.EventInterface
++
++	queue workqueue.TypedRateLimitingInterface[types.NamespacedName]
++}
++
++func NewPodCertificatesSigner(
++	ctx context.Context,
++	signerName string,
++	caCertPath string,
++	caKeyPath string,
++	certTemplateMapper X509TemplateMapper,
++	kubeClient kubernetes.Interface,
++	podInformers corev1informers.PodInformer,
++) (*PodCertsSignerController, error) {
++	// Notice _ServingContent_ from files does not exactly match _SigningContent_ we would
++	// expect. However, the constructor is just checking its cert/key pair is valid, so
++	// it's more universal and we can use it here too.
++	certs, err := dynamiccertificates.NewDynamicServingContentFromFiles("service CA", caCertPath, caKeyPath)
++	if err != nil {
++		return nil, fmt.Errorf("failed to create dynamic cert/key pair: %w", err)
++	}
++	if err := certs.RunOnce(ctx); err != nil {
++		return nil, fmt.Errorf("failed to init certificate reloader: %w", err)
++	}
++
++	podCertRequestsInformer := certv1informers.NewFilteredPodCertificateRequestInformer(kubeClient, metav1.NamespaceAll, 0, cache.Indexers{},
++		func(options *metav1.ListOptions) {
++			options.FieldSelector = fields.OneTermEqualSelector("spec.signerName", signerName).String()
++		})
++
++	c := &PodCertsSignerController{
++		signerName:         signerName,
++		signerCertKeyPair:  certs,
++		certTemplateMapper: certTemplateMapper,
++
++		podsLister:              podInformers.Lister(),
++		podCertRequestsInformer: podCertRequestsInformer,
++		podCertRequestsLister:   certv1listers.NewPodCertificateRequestLister(podCertRequestsInformer.GetIndexer()),
++
++		podCertRequestsClient: kubeClient.CertificatesV1(),
++
++		podCertRequestsListerSynced: podCertRequestsInformer.HasSynced,
++		podListerSynced:             podInformers.Informer().HasSynced,
++
++		eventsClient: kubeClient.CoreV1().Events(""),
++	}
++	c.queue = workqueue.NewTypedRateLimitingQueueWithConfig(
++		workqueue.DefaultTypedControllerRateLimiter[types.NamespacedName](),
++		workqueue.TypedRateLimitingQueueConfig[types.NamespacedName]{
++			Name: c.Name(),
++		},
++	)
++	c.eventBroadcaster = record.NewBroadcaster(record.WithContext(ctx))
++	c.eventRecorder = c.eventBroadcaster.NewRecorder(scheme.Scheme, corev1.EventSource{Component: c.Name()})
++
++	certTemplateMapper.HookEvents(c.queue)
++
++	_, _ = podCertRequestsInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
++		// PCR objects are immutable so we only really ever care about them being added
++		AddFunc: func(obj any) { c.enqueue(obj) },
++	})
++
++	return c, nil
++}
++
++func (s *PodCertsSignerController) enqueue(obj any) {
++	pcr, ok := obj.(*certv1.PodCertificateRequest)
++	if !ok {
++		panic(fmt.Errorf("unexpected object type: %T", obj))
++	}
++
++	if isPCRInFinalState(&pcr.Status) {
++		return
++	}
++
++	objRef, err := cache.ObjectToName(pcr)
++	if err != nil {
++		utilruntime.HandleError(err)
++		return
++	}
++	s.queue.Add(objRef.AsNamespacedName())
++}
++
++func (s *PodCertsSignerController) Name() string {
++	return fmt.Sprintf("pod-certs-signer-controller[%s]", s.signerName)
++}
++
++func (s *PodCertsSignerController) Run(ctx context.Context, workers int) {
++	defer utilruntime.HandleCrashWithContext(ctx)
++
++	s.eventBroadcaster.StartLogging(klog.Infof)
++	s.eventBroadcaster.StartRecordingToSink(&corev1clients.EventSinkImpl{Interface: s.eventsClient})
++	defer s.eventBroadcaster.Shutdown()
++
++	logger := klog.FromContext(ctx)
++	logger.Info("Starting PodCertsSignerController certificate signing controller", "signerName", s.signerName)
++
++	var wg sync.WaitGroup
++	defer func() {
++		logger.Info("Shutting down PodCertsSignerController certificate signing controller", "signerName", s.signerName)
++		s.queue.ShutDown()
++		wg.Wait()
++	}()
++
++	wg.Go(func() { s.signerCertKeyPair.Run(ctx, 1) })
++	wg.Go(func() { s.podCertRequestsInformer.RunWithContext(ctx) })
++
++	if !cache.WaitForNamedCacheSyncWithContext(ctx, s.podCertRequestsListerSynced, s.podListerSynced) {
++		return
++	}
++
++	if err := s.certTemplateMapper.WaitUntilReady(ctx); err != nil {
++		utilruntime.HandleErrorWithContext(ctx, err, "failed to wait for the certTemplateMapper to become ready")
++		return
++	}
++	for range workers {
++		wg.Go(func() { wait.UntilWithContext(ctx, s.runWorker(), time.Second) })
++	}
++	<-ctx.Done()
++}
++
++func (s *PodCertsSignerController) runWorker() func(context.Context) {
++	return func(ctx context.Context) {
++		for s.processNextWorkItem(ctx) {
++		}
++	}
++}
++
++func (s *PodCertsSignerController) processNextWorkItem(ctx context.Context) bool {
++	key, quit := s.queue.Get()
++	if quit {
++		return false
++	}
++	defer s.queue.Done(key)
++
++	logger := klog.FromContext(ctx).WithValues("key", key)
++	ctx = klog.NewContext(ctx, logger)
++
++	if err := s.syncPodCertificateRequest(ctx, key); err != nil {
++		utilruntime.HandleError(fmt.Errorf("syncing %q failed: %w", key, err))
++		s.queue.AddRateLimited(key)
++		return true
++	}
++
++	s.queue.Forget(key)
++	return true
++}
++
++// syncPodCertificate request processes a PodCertificate request and mints a certificate
++// if the request is valid.
++//
++// On success, it updates the PodCertificate's "Issued" condition to true.
++// When the certTemplateMapper returns `TemplateMapperDeniedError`, it will set the PCR "Denied"
++// condition to true, meaning the PCR is in final state and the Pod will never
++// become available. This should only ever be done in case the global state will
++// never recover, e.g. immutable pod fields are set to invalid configuration for
++// the certificate.
++// Any other errors lead to backoff retry.
++func (s *PodCertsSignerController) syncPodCertificateRequest(ctx context.Context, key types.NamespacedName) error {
++	logger := klog.FromContext(ctx)
++
++	certReq, err := s.podCertRequestsLister.PodCertificateRequests(key.Namespace).Get(key.Name)
++	if apierrors.IsNotFound(err) {
++		return nil
++	} else if err != nil {
++		return fmt.Errorf("failed to fetch PodCertificateRequest %v: %w", key, err)
++	}
++
++	if certReq.DeletionTimestamp != nil {
++		logger.V(5).Info("PodCertificateRequest is scheduled for deletion", "namespacedName", key)
++		return nil
++	}
++
++	if isPCRInFinalState(&certReq.Status) {
++		return nil
++	}
++
++	// this would mean a bug in the informer setup
++	if certReq.Spec.SignerName != s.signerName {
++		return fmt.Errorf("the PodCertificateRequest's signer name doesn't match the expected name - got: %q", certReq.Spec.SignerName)
++	}
++
++	// make sure we've got the correct pod
++	requestingPod, err := s.podsLister.Pods(certReq.Namespace).Get(certReq.Spec.PodName)
++	if err != nil {
++		return fmt.Errorf("failed to find a pod requesting a cert via PodCertificateRequest '%v'", key)
++	}
++
++	if requestingPod.UID != certReq.Spec.PodUID {
++		return fmt.Errorf("pod UIDs don't match for PodCertificateRequest '%v'", key)
++	}
++
++	templateToSign, event, err := s.certTemplateMapper.MapPodCertRequestToX509Template(ctx, certReq, requestingPod)
++	if err != nil {
++		denied, isDenied := errors.AsType[*TemplateMapperDeniedError](err)
++		if !isDenied {
++			return err
++		}
++		// denied error - set PCR status to failed
++		certReqCopy := certReq.DeepCopy()
++		certReqCopy.Status.Conditions = []metav1.Condition{{
++			Type:               certv1.PodCertificateRequestConditionTypeDenied,
++			Status:             metav1.ConditionTrue,
++			Reason:             denied.Reason(),
++			LastTransitionTime: metav1.Now(),
++			Message:            denied.Error(),
++		}}
++		_, err = s.podCertRequestsClient.PodCertificateRequests(certReqCopy.Namespace).UpdateStatus(ctx, certReqCopy, metav1.UpdateOptions{})
++		return err
++	}
++	if event != nil {
++		s.eventRecorder.Event(requestingPod, corev1.EventTypeWarning, event.Reason, event.Message)
++	}
++	if templateToSign == nil {
++		return nil
++	}
++
++	caCert, caPrivKey := s.signerCertKeyPair.CurrentCertKeyDeserialized()
++	cert, err := x509.CreateCertificate(rand.Reader, templateToSign, caCert, templateToSign.PublicKey, caPrivKey)
++	if err != nil {
++		return fmt.Errorf("failed to sign cert: %w", err)
++	}
++	caPEMBytes, err := certutil.EncodeCertificates(caCert)
++	if err != nil {
++		return err
++	}
++	certChainPEMBytes := append(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert}), '\n')
++	certChainPEMBytes = append(certChainPEMBytes, caPEMBytes...)
++
++	certReqCopy := certReq.DeepCopy()
++	certReqCopy.Status.CertificateChain = string(certChainPEMBytes)
++	certReqCopy.Status.NotBefore = &metav1.Time{Time: templateToSign.NotBefore}
++	certReqCopy.Status.NotAfter = &metav1.Time{Time: templateToSign.NotAfter}
++
++	// start refreshing certs at 60% of their lifetime
++	certLifetime := templateToSign.NotAfter.Sub(templateToSign.NotBefore)
++	certReqCopy.Status.BeginRefreshAt = &metav1.Time{Time: templateToSign.NotBefore.Add(certLifetime * 3 / 5)}
++	certReqCopy.Status.Conditions = []metav1.Condition{
++		{
++			Type:               certv1.PodCertificateRequestConditionTypeIssued,
++			Status:             metav1.ConditionTrue,
++			Reason:             "ValidRequest",
++			LastTransitionTime: metav1.NewTime(time.Now()),
++			Message:            "All is well",
++		},
++	}
++
++	_, err = s.podCertRequestsClient.PodCertificateRequests(certReqCopy.Namespace).UpdateStatus(ctx, certReqCopy, metav1.UpdateOptions{})
++	return err
++}
++
++func NewKubeServiceCATemplateMapper(
++	serviceClient corev1clients.ServicesGetter,
++	serviceInformer cache.SharedIndexInformer,
++	serviceLister corev1listers.ServiceLister,
++	clusterDomain string,
++) *KubeServiceCATemplateMapper {
++	return &KubeServiceCATemplateMapper{
++		serviceClient:   serviceClient,
++		serviceInformer: serviceInformer,
++		serviceLister:   serviceLister,
++		clusterDomain:   clusterDomain,
++
++		missingServicesLock: sync.RWMutex{},
++		missingServices:     map[types.NamespacedName][]types.NamespacedName{},
++	}
++}
++
++func (m *KubeServiceCATemplateMapper) HookEvents(q workqueue.TypedRateLimitingInterface[types.NamespacedName]) {
++	_, _ = m.serviceInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
++		AddFunc: func(obj any) {
++			svc := obj.(metav1.Object)
++			m.enqueueForService(q, svc)
++		},
++		UpdateFunc: func(oldObj, newObj any) {
++			oldSvc := oldObj.(*corev1.Service)
++			newSvc := newObj.(*corev1.Service)
++
++			// we really only care about type and selector changes as that make the difference
++			// in whether pods matched or not
++			if oldSvc.Spec.Type == newSvc.Spec.Type &&
++				equality.Semantic.DeepEqual(oldSvc.Spec.Selector, newSvc.Spec.Selector) {
++				return
++			}
++			m.enqueueForService(q, newSvc)
++
++		},
++	})
++}
++
++func (m *KubeServiceCATemplateMapper) enqueueForService(q workqueue.TypedRateLimitingInterface[types.NamespacedName], svc metav1.Object) {
++	m.missingServicesLock.Lock()
++	defer m.missingServicesLock.Unlock()
++
++	svcKey := types.NamespacedName{Namespace: svc.GetNamespace(), Name: svc.GetName()}
++	pcrs, ok := m.missingServices[svcKey]
++	if !ok {
++		return
++	}
++	for _, pcrKey := range pcrs {
++		q.AddRateLimited(pcrKey)
++	}
++	delete(m.missingServices, svcKey)
++}
++
++func (m *KubeServiceCATemplateMapper) WaitUntilReady(ctx context.Context) error {
++	if !cache.WaitForNamedCacheSyncWithContext(ctx, m.serviceInformer.HasSynced) {
++		return fmt.Errorf("failed to wait for services informer sync")
++	}
++	return nil
++}
++
++func (m *KubeServiceCATemplateMapper) MapPodCertRequestToX509Template(ctx context.Context, pcr *certv1.PodCertificateRequest, pod *corev1.Pod) (*x509.Certificate, *SigningErrorEvent, error) {
++	logger := klog.LoggerWithName(klog.FromContext(ctx), "service-ca-template-mapper")
++	logger.WithValues("podNamespace", pod.Namespace, "podName", pod.Name)
++	ctx = klog.NewContext(ctx, logger)
++
++	template, err := templateFor(pcr.Spec.StubPKCS10Request, *pcr.Spec.MaxExpirationSeconds)
++	if err != nil {
++		return nil, nil, err
++	}
++
++	dnsNames := sets.New[string]()
++
++	if addPodFQDNVal := pcr.Spec.UnverifiedUserAnnotations[internalcerts.AddPodFQDNKey]; addPodFQDNVal == "true" {
++		subdomain := pod.Spec.Subdomain
++		if len(subdomain) == 0 {
++			return nil, nil, NewTemplateMapperDeniedError(
++				fmt.Errorf("subdomain must be configured for pods requesting pod FQDN in certificates"),
++				"PodSubdomainMissing",
++			)
++		}
++
++		hostname := pod.Name
++		if len(pod.Spec.Hostname) > 0 {
++			hostname = pod.Spec.Hostname
++		}
++		fqdn := strings.Join([]string{hostname, subdomain, pod.Namespace, "svc", m.clusterDomain}, ".")
++		dnsNames.Insert(fqdn)
++	}
++
++	if serviceNames := pcr.Spec.UnverifiedUserAnnotations[internalcerts.ServiceNamesKey]; len(serviceNames) > 0 {
++		serviceNamesSlice := strings.SplitSeq(serviceNames, ",")
++		for svcName := range serviceNamesSlice {
++			event, err := m.checkServiceForPod(ctx, pcr.Namespace, svcName, pcr.Name, pod)
++			if err != nil || event != nil {
++				return nil, event, err
++			}
++			// We expect this signer to mint certificates for webhooks and APIServices.
++			// Aside from the proper FQDN for the service that contains the cluster domain,
++			// the kube-apiserver also uses the shorter form when reach out to these as
++			// webhooks/APIServices.
++			serviceDNSName := strings.Join([]string{svcName, pcr.Namespace, "svc"}, ".")
++			dnsNames.Insert(
++				serviceDNSName,
++				serviceDNSName+"."+m.clusterDomain,
++			)
++		}
++	}
++
++	if len(dnsNames) == 0 {
++		return nil, nil, NewTemplateMapperDeniedError(
++			fmt.Errorf("the config from UnverifiedUserAnnotations would end up in a certificate without any SubjectAlternativeNames, thus being unusable for TLS serving"),
++			"PodCertificateConfigurationInvalid",
++		)
++	}
++	template.DNSNames = sets.List(dnsNames)
++
++	return template, nil, nil
++}
++
++func (m *KubeServiceCATemplateMapper) checkServiceForPod(ctx context.Context, namespace, svcName, pcrName string, pod *corev1.Pod) (event *SigningErrorEvent, err error) {
++	m.missingServicesLock.Lock() // TODO: could use striped locking
++	defer m.missingServicesLock.Unlock()
++
++	defer func() {
++		if event != nil && err == nil {
++			key := types.NamespacedName{Namespace: namespace, Name: svcName}
++			m.missingServices[key] = append(m.missingServices[key], types.NamespacedName{Namespace: namespace, Name: pcrName})
++		}
++	}()
++
++	var svc *corev1.Service
++	svc, err = liveFallbackGet(ctx, m.serviceLister, m.serviceClient, namespace, svcName)
++	if apierrors.IsNotFound(err) {
++		return &SigningErrorEvent{Reason: refServiceNotFoundReason, Message: fmt.Sprintf("service %q for the pod not found", svcName)}, nil
++	} else if err != nil {
++		return nil, err
++	}
++
++	return selectorMatchesLabels(svc, pod), nil
++}
++
++// liveFallbackGet attempts to fetch a service in cache, and then in client if cache lookup fails.
++//
++// WARNING: The returned service can be a pointer to the local cache and is not safe to be written into!
++func liveFallbackGet(ctx context.Context, lister corev1listers.ServiceLister, client corev1clients.ServicesGetter, svcNamespace, svcName string) (*corev1.Service, error) {
++	svc, err := lister.Services(svcNamespace).Get(svcName)
++	if err == nil {
++		return svc, err
++	}
++	return client.Services(svcNamespace).Get(ctx, svcName, metav1.GetOptions{})
++
++}
++
++func isPCRInFinalState(pcr *certv1.PodCertificateRequestStatus) bool {
++	for _, c := range pcr.Conditions {
++		switch c.Type {
++		case certv1.PodCertificateRequestConditionTypeIssued,
++			certv1.PodCertificateRequestConditionTypeDenied,
++			certv1.PodCertificateRequestConditionTypeFailed:
++			if c.Status == metav1.ConditionTrue {
++				return true
++			}
++		}
++	}
++	return false
++}
++
++func selectorMatchesLabels(svc *corev1.Service, pod *corev1.Pod) *SigningErrorEvent {
++	selector := svc.Spec.Selector
++	matcher := labels.Set(selector).AsSelectorPreValidated()
++
++	if len(selector) == 0 || !matcher.Matches(labels.Set(pod.Labels)) {
++		return &SigningErrorEvent{Reason: serviceLabelsNotMatchedReason, Message: fmt.Sprintf("pod does not match %q service's selector", svc.Name)}
++	}
++	return nil
++}
++
++func templateFor(csrBytes []byte, requestedMaxExpirationSeconds int32) (*x509.Certificate, error) {
++	csr, err := x509.ParseCertificateRequest(csrBytes)
++	if err != nil {
++		return nil, fmt.Errorf("failed to parse CSR: %w", err)
++	}
++
++	keyUsages := x509.KeyUsageDigitalSignature
++	if _, isRSAKey := csr.PublicKey.(*rsa.PublicKey); isRSAKey {
++		keyUsages |= x509.KeyUsageKeyEncipherment
++	}
++
++	serial, err := serialGen()
++	if err != nil {
++		return nil, fmt.Errorf("failed to generate serial number: %w", err)
++	}
++
++	issuanceTime := time.Now().Add(-2 * time.Minute)
++	certLifetimeSeconds := min(requestedMaxExpirationSeconds, signerMaxExpirationSeconds)
++	template := &x509.Certificate{
++		SerialNumber:       serial,
++		Subject:            pkix.Name{},
++		NotBefore:          issuanceTime,
++		NotAfter:           issuanceTime.Add(time.Duration(certLifetimeSeconds) * time.Second),
++		PublicKeyAlgorithm: csr.PublicKeyAlgorithm,
++		PublicKey:          csr.PublicKey,
++		ExtKeyUsage:        []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
++		KeyUsage:           keyUsages,
++	}
++
++	return template, nil
++}
++
++func serialGen() (*big.Int, error) {
++	// returns a uniform random value in [0, max-1), then add 1 to serial to make it a uniform random value in [1, max).
++	serial, err := rand.Int(rand.Reader, new(big.Int).SetInt64(math.MaxInt64-1))
++	if err != nil {
++		return nil, err
++	}
++	return new(big.Int).Add(serial, big.NewInt(1)), nil
++}
+diff --git a/pkg/controller/certificates/podcertssigner/podcertssigner_test.go b/pkg/controller/certificates/podcertssigner/podcertssigner_test.go
+new file mode 100644
+index 0000000000000..e3682319a1bbe
+--- /dev/null
++++ b/pkg/controller/certificates/podcertssigner/podcertssigner_test.go
+@@ -0,0 +1,892 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package podcertssigner
++
++import (
++	"context"
++	"crypto"
++	"crypto/ecdsa"
++	"crypto/elliptic"
++	"crypto/rand"
++	"crypto/rsa"
++	"crypto/x509"
++	"errors"
++	"fmt"
++	"path/filepath"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/google/go-cmp/cmp"
++
++	certv1 "k8s.io/api/certificates/v1"
++	corev1 "k8s.io/api/core/v1"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/runtime"
++	"k8s.io/apimachinery/pkg/types"
++	"k8s.io/client-go/informers"
++	"k8s.io/client-go/kubernetes/fake"
++	corev1listers "k8s.io/client-go/listers/core/v1"
++	clienttesting "k8s.io/client-go/testing"
++	"k8s.io/client-go/tools/cache"
++	"k8s.io/client-go/tools/record"
++	certutil "k8s.io/client-go/util/cert"
++	"k8s.io/client-go/util/keyutil"
++	"k8s.io/client-go/util/workqueue"
++	internalcerts "k8s.io/kubernetes/pkg/apis/certificates"
++)
++
++const testSignerName = "test.stuff/testing-signer"
++
++func TestSelectorMatchesLabels(t *testing.T) {
++	notMatched := &SigningErrorEvent{
++		Reason:  serviceLabelsNotMatchedReason,
++		Message: `pod does not match "my-svc" service's selector`,
++	}
++
++	tests := []struct {
++		name        string
++		selector    map[string]string
++		podLabels   map[string]string
++		expectedEvt *SigningErrorEvent
++	}{
++		{
++			name:      "selector matches pod labels exactly",
++			selector:  map[string]string{"app": "foo"},
++			podLabels: map[string]string{"app": "foo"},
++		},
++		{
++			name:      "selector is a subset of pod labels",
++			selector:  map[string]string{"app": "foo"},
++			podLabels: map[string]string{"app": "foo", "tier": "backend"},
++		},
++		{
++			name:      "multi-key selector fully matches",
++			selector:  map[string]string{"app": "foo", "tier": "backend"},
++			podLabels: map[string]string{"app": "foo", "tier": "backend", "extra": "x"},
++		},
++		{
++			name:        "label value differs",
++			selector:    map[string]string{"app": "foo"},
++			podLabels:   map[string]string{"app": "bar"},
++			expectedEvt: notMatched,
++		},
++		{
++			name:        "selector key missing from pod",
++			selector:    map[string]string{"app": "foo"},
++			podLabels:   map[string]string{"tier": "backend"},
++			expectedEvt: notMatched,
++		},
++		{
++			name:        "only part of a multi-key selector matches",
++			selector:    map[string]string{"app": "foo", "tier": "backend"},
++			podLabels:   map[string]string{"app": "foo"},
++			expectedEvt: notMatched,
++		},
++		{
++			name:        "pod without labels",
++			selector:    map[string]string{"app": "foo"},
++			podLabels:   nil,
++			expectedEvt: notMatched,
++		},
++		{
++			name:        "nil selector never matches",
++			selector:    nil,
++			podLabels:   map[string]string{"app": "foo"},
++			expectedEvt: notMatched,
++		},
++		{
++			name:        "empty selector never matches",
++			selector:    map[string]string{},
++			podLabels:   nil,
++			expectedEvt: notMatched,
++		},
++	}
++
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			svc := &corev1.Service{
++				Name: "my-svc", Namespace: "ns",
++				Spec: corev1.ServiceSpec{Selector: tc.selector},
++			}
++			pod := &corev1.Pod{
++				Name: "my-pod", Namespace: "ns", Labels: tc.podLabels,
++			}
++
++			got := selectorMatchesLabels(svc, pod)
++			if diff := cmp.Diff(tc.expectedEvt, got); diff != "" {
++				t.Errorf("unexpected event (-want +got):\n%s", diff)
++			}
++		})
++	}
++}
++
++func TestKubeServiceCATemplateMapper_MapPodCertRequestToX509Template(t *testing.T) {
++	testNamespace := "test-ns"
++
++	tests := []struct {
++		name             string
++		skipServiceCache bool
++		pcr              *certv1.PodCertificateRequest
++		pod              *corev1.Pod
++		svc              *corev1.Service
++		wantCert         *x509.Certificate
++		wantLifetime     time.Duration // zero means the default of 1 hour set by newPCRBuilder
++		wantEvent        *SigningErrorEvent
++		wantErr          bool
++		wantDeniedReason string
++	}{
++		{
++			name: "pod requesting an existing service",
++			pcr:  newPCRBuilder(t, testNamespace).WithServices("my-svc").B(),
++			pod: &corev1.Pod{
++				Name: "my-pod", Namespace: testNamespace,
++				Labels: map[string]string{"app": "foo"},
++			},
++			svc: &corev1.Service{
++				Name: "my-svc", Namespace: testNamespace,
++				Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "foo"}},
++			},
++			wantCert: &x509.Certificate{
++				DNSNames: []string{
++					"my-svc.test-ns.svc",
++					"my-svc.test-ns.svc.nondefault.domain",
++				},
++				KeyUsage: x509.KeyUsageDigitalSignature,
++			},
++		},
++		{
++			name: "pod requesting a service absent from the cache",
++			pcr:  newPCRBuilder(t, testNamespace).WithServices("my-svc").B(),
++			pod: &corev1.Pod{
++				Name: "my-pod", Namespace: testNamespace,
++				Labels: map[string]string{"app": "foo"},
++			},
++			skipServiceCache: true,
++			svc: &corev1.Service{
++				Name: "my-svc", Namespace: testNamespace,
++				Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "foo"}},
++			},
++			wantCert: &x509.Certificate{
++				DNSNames: []string{
++					"my-svc.test-ns.svc",
++					"my-svc.test-ns.svc.nondefault.domain",
++				},
++				KeyUsage: x509.KeyUsageDigitalSignature,
++			},
++		},
++		{
++			name: "pod requesting a nonexistent service",
++			pcr:  newPCRBuilder(t, testNamespace).WithServices("my-svc").B(),
++			pod:  &corev1.Pod{Name: "my-pod", Namespace: testNamespace},
++			wantEvent: &SigningErrorEvent{
++				Reason:  refServiceNotFoundReason,
++				Message: `service "my-svc" for the pod not found`,
++			},
++		},
++		{
++			name: "pod requesting a service in another namespace",
++			pcr:  newPCRBuilder(t, testNamespace).WithServices("my-svc").B(),
++			pod: &corev1.Pod{
++				Name: "my-pod", Namespace: testNamespace,
++				Labels: map[string]string{"app": "foo"},
++			},
++			svc: &corev1.Service{
++				Name: "my-svc", Namespace: "other-ns",
++				Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "foo"}},
++			},
++			wantEvent: &SigningErrorEvent{
++				Reason:  refServiceNotFoundReason,
++				Message: `service "my-svc" for the pod not found`,
++			},
++		},
++		{
++			name: "pod not matching the service selector",
++			pcr:  newPCRBuilder(t, testNamespace).WithServices("my-svc").B(),
++			pod: &corev1.Pod{
++				Name: "my-pod", Namespace: testNamespace,
++				Labels: map[string]string{"app": "bar"},
++			},
++			svc: &corev1.Service{
++				Name: "my-svc", Namespace: testNamespace,
++				Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "foo"}},
++			},
++			wantEvent: &SigningErrorEvent{
++				Reason:  serviceLabelsNotMatchedReason,
++				Message: `pod does not match "my-svc" service's selector`,
++			},
++		},
++		{
++			name: "pod requesting a service without a selector",
++			pcr:  newPCRBuilder(t, testNamespace).WithServices("my-svc").B(),
++			pod:  &corev1.Pod{Name: "my-pod", Namespace: testNamespace},
++			svc:  &corev1.Service{Name: "my-svc", Namespace: testNamespace},
++			wantEvent: &SigningErrorEvent{
++				Reason:  serviceLabelsNotMatchedReason,
++				Message: `pod does not match "my-svc" service's selector`,
++			},
++		},
++		{
++			name: "pod requesting the same service multiple times",
++			pcr:  newPCRBuilder(t, testNamespace).WithServices("my-svc", "my-svc").B(),
++			pod: &corev1.Pod{
++				Name: "my-pod", Namespace: testNamespace,
++				Labels: map[string]string{"app": "foo"},
++			},
++			svc: &corev1.Service{
++				Name: "my-svc", Namespace: testNamespace,
++				Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "foo"}},
++			},
++			wantCert: &x509.Certificate{
++				DNSNames: []string{
++					"my-svc.test-ns.svc",
++					"my-svc.test-ns.svc.nondefault.domain",
++				},
++				KeyUsage: x509.KeyUsageDigitalSignature,
++			},
++		},
++		{
++			name: "pod requesting an existing and a nonexistent service",
++			pcr:  newPCRBuilder(t, testNamespace).WithServices("my-svc", "missing-svc").B(),
++			pod: &corev1.Pod{
++				Name: "my-pod", Namespace: testNamespace,
++				Labels: map[string]string{"app": "foo"},
++			},
++			svc: &corev1.Service{
++				Name: "my-svc", Namespace: testNamespace,
++				Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "foo"}},
++			},
++			wantEvent: &SigningErrorEvent{
++				Reason:  refServiceNotFoundReason,
++				Message: `service "missing-svc" for the pod not found`,
++			},
++		},
++		{
++			name: "pod requesting its FQDN using its name",
++			pcr:  newPCRBuilder(t, testNamespace).WithFQDN().B(),
++			pod: &corev1.Pod{
++				Name: "my-pod", Namespace: testNamespace,
++				Spec: corev1.PodSpec{Subdomain: "my-subdomain"},
++			},
++			wantCert: &x509.Certificate{
++				DNSNames: []string{"my-pod.my-subdomain.test-ns.svc.nondefault.domain"},
++				KeyUsage: x509.KeyUsageDigitalSignature,
++			},
++		},
++		{
++			name: "pod requesting its FQDN using an explicit hostname",
++			pcr:  newPCRBuilder(t, testNamespace).WithFQDN().B(),
++			pod: &corev1.Pod{
++				Name: "my-pod", Namespace: testNamespace,
++				Spec: corev1.PodSpec{Hostname: "my-host", Subdomain: "my-subdomain"},
++			},
++			wantCert: &x509.Certificate{
++				DNSNames: []string{"my-host.my-subdomain.test-ns.svc.nondefault.domain"},
++				KeyUsage: x509.KeyUsageDigitalSignature,
++			},
++		},
++		{
++			name: "pod requesting both its FQDN and a service",
++			pcr:  newPCRBuilder(t, testNamespace).WithFQDN().WithServices("my-svc").B(),
++			pod: &corev1.Pod{
++				Name: "my-pod", Namespace: testNamespace,
++				Labels: map[string]string{"app": "foo"},
++				Spec:   corev1.PodSpec{Subdomain: "my-subdomain"},
++			},
++			svc: &corev1.Service{
++				Name: "my-svc", Namespace: testNamespace,
++				Spec: corev1.ServiceSpec{Selector: map[string]string{"app": "foo"}},
++			},
++			wantCert: &x509.Certificate{
++				DNSNames: []string{
++					"my-pod.my-subdomain.test-ns.svc.nondefault.domain",
++					"my-svc.test-ns.svc",
++					"my-svc.test-ns.svc.nondefault.domain",
++				},
++				KeyUsage: x509.KeyUsageDigitalSignature,
++			},
++		},
++		{
++			name:             "pod requesting its FQDN without a subdomain",
++			pcr:              newPCRBuilder(t, testNamespace).WithFQDN().B(),
++			pod:              &corev1.Pod{Name: "my-pod", Namespace: testNamespace},
++			wantErr:          true,
++			wantDeniedReason: "PodSubdomainMissing",
++		},
++		{
++			name:             "pod requesting neither its FQDN nor services",
++			pcr:              newPCRBuilder(t, testNamespace).B(),
++			pod:              &corev1.Pod{Name: "my-pod", Namespace: testNamespace},
++			wantErr:          true,
++			wantDeniedReason: "PodCertificateConfigurationInvalid",
++		},
++		{
++			name: "requested expiration below the signer maximum is honored",
++			pcr:  newPCRBuilder(t, testNamespace).WithFQDN().WithRequestMaxExpiration(1800).B(),
++			pod: &corev1.Pod{
++				Name: "my-pod", Namespace: testNamespace,
++				Spec: corev1.PodSpec{Subdomain: "my-subdomain"},
++			},
++			wantCert: &x509.Certificate{
++				DNSNames: []string{"my-pod.my-subdomain.test-ns.svc.nondefault.domain"},
++				KeyUsage: x509.KeyUsageDigitalSignature,
++			},
++			wantLifetime: 30 * time.Minute,
++		},
++		{
++			name: "requested expiration above the signer maximum is capped",
++			pcr:  newPCRBuilder(t, testNamespace).WithFQDN().WithRequestMaxExpiration(30 * 24 * 60 * 60).B(),
++			pod: &corev1.Pod{
++				Name: "my-pod", Namespace: testNamespace,
++				Spec: corev1.PodSpec{Subdomain: "my-subdomain"},
++			},
++			wantCert: &x509.Certificate{
++				DNSNames: []string{"my-pod.my-subdomain.test-ns.svc.nondefault.domain"},
++				KeyUsage: x509.KeyUsageDigitalSignature,
++			},
++			wantLifetime: signerMaxExpirationSeconds * time.Second,
++		},
++		{
++			name: "RSA key request adds key encipherment usage",
++			pcr:  newPCRBuilder(t, testNamespace).WithFQDN().WithCSR(rsaCSR(t)).B(),
++			pod: &corev1.Pod{
++				Name: "my-pod", Namespace: testNamespace,
++				Spec: corev1.PodSpec{Subdomain: "my-subdomain"},
++			},
++			wantCert: &x509.Certificate{
++				DNSNames: []string{"my-pod.my-subdomain.test-ns.svc.nondefault.domain"},
++				KeyUsage: x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
++			},
++		},
++		{
++			name: "malformed stub PKCS#10 request",
++			pcr:  newPCRBuilder(t, testNamespace).WithFQDN().WithCSR([]byte("not a csr")).B(),
++			pod: &corev1.Pod{
++				Name: "my-pod", Namespace: testNamespace,
++				Spec: corev1.PodSpec{Subdomain: "my-subdomain"},
++			},
++			wantErr: true,
++		},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			objs := []runtime.Object{}
++			if tt.svc != nil {
++				objs = append(objs, tt.svc)
++			}
++			fakeClient := fake.NewClientset(objs...)
++			listerIndexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
++			if tt.svc != nil && !tt.skipServiceCache {
++				_ = listerIndexer.Add(tt.svc)
++			}
++			svcLister := corev1listers.NewServiceLister(listerIndexer)
++
++			m := NewKubeServiceCATemplateMapper(fakeClient.CoreV1(), &alwaysSyncedInformer{}, svcLister, "nondefault.domain")
++			gotTmpl, gotEvent, gotErr := m.MapPodCertRequestToX509Template(t.Context(), tt.pcr, tt.pod)
++			if gotErr != nil {
++				if !tt.wantErr {
++					t.Fatalf("MapPodCertRequestToX509Template() failed unexpectedly: %v", gotErr)
++				}
++				denied, isDenied := errors.AsType[*TemplateMapperDeniedError](gotErr)
++				switch {
++				case tt.wantDeniedReason != "":
++					if !isDenied {
++						t.Errorf("expected a TemplateMapperDeniedError, got %T: %v", gotErr, gotErr)
++					} else if denied.Reason() != tt.wantDeniedReason {
++						t.Errorf("expected denial reason %q, got %q", tt.wantDeniedReason, denied.Reason())
++					}
++				case isDenied:
++					t.Errorf("expected a retriable error, got a denial: %v", gotErr)
++				}
++				return
++			}
++			if tt.wantErr {
++				t.Fatal("MapPodCertRequestToX509Template() succeeded unexpectedly")
++			}
++			if diff := cmp.Diff(tt.wantEvent, gotEvent); diff != "" {
++				t.Errorf("unexpected event (-want +got):\n%s", diff)
++			}
++
++			if tt.wantCert == nil {
++				if gotTmpl != nil {
++					t.Errorf("expected no certificate template, got %+v", gotTmpl)
++				}
++				return
++			}
++
++			if gotTmpl == nil {
++				t.Fatal("expected a certificate template, got nil")
++			}
++
++			// Serial number, validity and public key are generated per call, so they're not compared.
++			if diff := cmp.Diff(tt.wantCert.DNSNames, gotTmpl.DNSNames); diff != "" {
++				t.Errorf("unexpected DNSNames (-want +got):\n%s", diff)
++			}
++			if tt.wantCert.KeyUsage != gotTmpl.KeyUsage {
++				t.Errorf("expected KeyUsage %v, got %v", tt.wantCert.KeyUsage, gotTmpl.KeyUsage)
++			}
++			if diff := cmp.Diff([]x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, gotTmpl.ExtKeyUsage); diff != "" {
++				t.Errorf("unexpected ExtKeyUsage (-want +got):\n%s", diff)
++			}
++			wantLifetime := tt.wantLifetime
++			if wantLifetime == 0 {
++				wantLifetime = time.Hour
++			}
++			if got := gotTmpl.NotAfter.Sub(gotTmpl.NotBefore); got != wantLifetime {
++				t.Errorf("expected certificate lifetime %v, got %v", wantLifetime, got)
++			}
++		})
++	}
++}
++
++func TestPodCertsSignerController_syncPodCertificateRequest(t *testing.T) {
++	const testNamespace = "test-namespace"
++
++	certPath, keyPath := genTmpCertKey(t)
++
++	// Any mapper call in a case that expects the sync to bail out early surfaces as an error.
++	unexpectedMapperCall := &testCertMapper{err: errors.New("mapper must not be called")}
++
++	validTmpl, err := templateFor(eccCSR(t), 3600)
++	if err != nil {
++		t.Fatalf("failed to create a certificate template: %v", err)
++	}
++	validTmpl.DNSNames = []string{"my-svc.test-namespace.svc.cluster.local"}
++
++	shortLivedTmpl := *validTmpl
++	shortLivedTmpl.NotAfter = shortLivedTmpl.NotBefore.Add(10 * time.Minute)
++	longLivedTmpl := *validTmpl
++	longLivedTmpl.NotAfter = longLivedTmpl.NotBefore.Add(14 * 24 * time.Hour)
++
++	testPod := &corev1.Pod{Name: "test-pod", Namespace: testNamespace, UID: "test-uid"}
++	podPCR := func() *pcrBuilder { return newPCRBuilder(t, testNamespace).WithPod("test-pod", "test-uid") }
++
++	tests := []struct {
++		name               string
++		certTemplateMapper X509TemplateMapper
++		pod                *corev1.Pod
++		pcr                *certv1.PodCertificateRequest
++		statusUpdateErr    error  // returned by the client on PCR status updates
++		wantErr            string // substring of the expected error, empty means success
++		wantEventReason    string
++		wantIssued         bool
++		wantDeniedReason   string // non-empty means the PCR is expected to be denied with this reason
++	}{
++		{
++			name:               "PCR is already gone",
++			certTemplateMapper: unexpectedMapperCall,
++		},
++		{
++			name:               "PCR exists but the pod's gone",
++			certTemplateMapper: unexpectedMapperCall,
++			pcr:                podPCR().B(),
++			wantErr:            "failed to find a pod",
++		},
++		{
++			name:               "PCR is being deleted",
++			certTemplateMapper: unexpectedMapperCall,
++			pod:                testPod,
++			pcr:                podPCR().WithDeletionTimestamp().B(),
++		},
++		{
++			name:               "PCR in final state: issued",
++			certTemplateMapper: unexpectedMapperCall,
++			pod:                testPod,
++			pcr:                podPCR().WithCondition(certv1.PodCertificateRequestConditionTypeIssued, metav1.ConditionTrue).B(),
++		},
++		{
++			name:               "PCR in final state: denied",
++			certTemplateMapper: unexpectedMapperCall,
++			pod:                testPod,
++			pcr:                podPCR().WithCondition(certv1.PodCertificateRequestConditionTypeDenied, metav1.ConditionTrue).B(),
++		},
++		{
++			name:               "PCR in final state: failed",
++			certTemplateMapper: unexpectedMapperCall,
++			pod:                testPod,
++			pcr:                podPCR().WithCondition(certv1.PodCertificateRequestConditionTypeFailed, metav1.ConditionTrue).B(),
++		},
++		{
++			name:               "PCR with a false final condition is still processed",
++			certTemplateMapper: &testCertMapper{tmpl: validTmpl},
++			pod:                testPod,
++			pcr:                podPCR().WithCondition(certv1.PodCertificateRequestConditionTypeIssued, metav1.ConditionFalse).B(),
++			wantIssued:         true,
++		},
++		{
++			name:               "PCR for a different signer",
++			certTemplateMapper: unexpectedMapperCall,
++			pod:                testPod,
++			pcr:                podPCR().WithSigner("other.stuff/other-signer").B(),
++			wantErr:            "signer name doesn't match",
++		},
++		{
++			name:               "pod UID differs from the one in PCR",
++			certTemplateMapper: unexpectedMapperCall,
++			pod:                &corev1.Pod{Name: "test-pod", Namespace: testNamespace, UID: "recreated-uid"},
++			pcr:                podPCR().B(),
++			wantErr:            "pod UIDs don't match",
++		},
++		{
++			name:               "mapper fails",
++			certTemplateMapper: &testCertMapper{err: errors.New("mapping went sideways")},
++			pod:                testPod,
++			pcr:                podPCR().B(),
++			wantErr:            "mapping went sideways",
++		},
++		{
++			name:               "mapper denies the request",
++			certTemplateMapper: &testCertMapper{err: NewTemplateMapperDeniedError(errors.New("bad pod config"), "BadPodConfig")},
++			pod:                testPod,
++			pcr:                podPCR().B(),
++			wantDeniedReason:   "BadPodConfig",
++		},
++		{
++			name:               "mapper denies the request with a wrapped error",
++			certTemplateMapper: &testCertMapper{err: fmt.Errorf("mapping: %w", NewTemplateMapperDeniedError(errors.New("bad pod config"), "BadPodConfig"))},
++			pod:                testPod,
++			pcr:                podPCR().B(),
++			wantDeniedReason:   "BadPodConfig",
++		},
++		{
++			name:               "fails to update PCR status on denial",
++			certTemplateMapper: &testCertMapper{err: NewTemplateMapperDeniedError(errors.New("bad pod config"), "BadPodConfig")},
++			pod:                testPod,
++			pcr:                podPCR().B(),
++			statusUpdateErr:    errors.New("oh noes"),
++			wantErr:            "oh noes",
++		},
++		{
++			name:               "mapper reports an event and no template",
++			certTemplateMapper: &testCertMapper{ev: &SigningErrorEvent{Reason: refServiceNotFoundReason, Message: "no such service"}},
++			pod:                testPod,
++			pcr:                podPCR().B(),
++			wantEventReason:    refServiceNotFoundReason,
++		},
++		{
++			name:               "mapper returns neither a template nor an event",
++			certTemplateMapper: &testCertMapper{},
++			pod:                testPod,
++			pcr:                podPCR().B(),
++		},
++		{
++			name:               "template cannot be signed",
++			certTemplateMapper: &testCertMapper{tmpl: &x509.Certificate{SerialNumber: validTmpl.SerialNumber}},
++			pod:                testPod,
++			pcr:                podPCR().B(),
++			wantErr:            "failed to sign cert",
++		},
++		{
++			name:               "valid request is issued",
++			certTemplateMapper: &testCertMapper{tmpl: validTmpl},
++			pod:                testPod,
++			pcr:                podPCR().B(),
++			wantIssued:         true,
++		},
++		{
++			name:               "short-lived certificate is issued",
++			certTemplateMapper: &testCertMapper{tmpl: &shortLivedTmpl},
++			pod:                testPod,
++			pcr:                podPCR().B(),
++			wantIssued:         true,
++		},
++		{
++			name:               "long-lived certificate is issued",
++			certTemplateMapper: &testCertMapper{tmpl: &longLivedTmpl},
++			pod:                testPod,
++			pcr:                podPCR().B(),
++			wantIssued:         true,
++		},
++		{
++			name:               "status update fails",
++			certTemplateMapper: &testCertMapper{tmpl: validTmpl},
++			pod:                testPod,
++			pcr:                podPCR().B(),
++			statusUpdateErr:    errors.New("oh noes"),
++			wantErr:            "oh noes",
++		},
++	}
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			var objs []runtime.Object
++			if tt.pcr != nil {
++				objs = append(objs, tt.pcr)
++			}
++			if tt.pod != nil {
++				objs = append(objs, tt.pod)
++			}
++			fakeClient := fake.NewClientset(objs...)
++
++			var gotUpdated *certv1.PodCertificateRequest
++			fakeClient.PrependReactor("update", "podcertificaterequests", func(action clienttesting.Action) (bool, runtime.Object, error) {
++				if tt.statusUpdateErr != nil {
++					return true, nil, tt.statusUpdateErr
++				}
++				gotUpdated = action.(clienttesting.UpdateAction).GetObject().(*certv1.PodCertificateRequest)
++				return true, gotUpdated, nil
++			})
++
++			podInformer := informers.NewSharedInformerFactory(fakeClient, 0).Core().V1().Pods()
++			if tt.pod != nil {
++				if err := podInformer.Informer().GetIndexer().Add(tt.pod); err != nil {
++					t.Fatalf("failed to add pod to the informer cache: %v", err)
++				}
++			}
++
++			s, err := NewPodCertificatesSigner(t.Context(), testSignerName, certPath, keyPath, tt.certTemplateMapper, fakeClient, podInformer)
++			if err != nil {
++				t.Fatalf("could not construct receiver type: %v", err)
++			}
++
++			// The controller sets up its own PCR informer, we need to populate it
++			if tt.pcr != nil {
++				if err := s.podCertRequestsInformer.GetIndexer().Add(tt.pcr); err != nil {
++					t.Fatalf("failed to add PodCertificateRequest to the informer cache: %v", err)
++				}
++			}
++
++			recorder := record.NewFakeRecorder(10)
++			s.eventRecorder = recorder
++
++			gotErr := s.syncPodCertificateRequest(t.Context(), types.NamespacedName{Namespace: testNamespace, Name: "pcr-req"})
++			switch {
++			case gotErr != nil && tt.wantErr == "":
++				t.Fatalf("syncPodCertificateRequest() failed unexpectedly: %v", gotErr)
++			case gotErr != nil && !strings.Contains(gotErr.Error(), tt.wantErr):
++				t.Fatalf("expected an error containing %q, got: %v", tt.wantErr, gotErr)
++			case gotErr == nil && tt.wantErr != "":
++				t.Fatalf("syncPodCertificateRequest() succeeded, expected an error containing %q", tt.wantErr)
++			}
++
++			var gotEvent string
++			select {
++			case gotEvent = <-recorder.Events:
++			default:
++			}
++			if tt.wantEventReason == "" && gotEvent != "" {
++				t.Errorf("unexpected event: %q", gotEvent)
++			}
++			if tt.wantEventReason != "" && !strings.Contains(gotEvent, tt.wantEventReason) {
++				t.Errorf("expected an event with reason %q, got %q", tt.wantEventReason, gotEvent)
++			}
++
++			if tt.wantDeniedReason != "" {
++				if gotUpdated == nil {
++					t.Fatal("expected the PodCertificateRequest status to be updated")
++				}
++				if gotUpdated.Status.CertificateChain != "" {
++					t.Errorf("expected no certificate chain on a denied PodCertificateRequest")
++				}
++				if len(gotUpdated.Status.Conditions) != 1 ||
++					gotUpdated.Status.Conditions[0].Type != certv1.PodCertificateRequestConditionTypeDenied ||
++					gotUpdated.Status.Conditions[0].Status != metav1.ConditionTrue ||
++					gotUpdated.Status.Conditions[0].Reason != tt.wantDeniedReason {
++					t.Errorf("expected a single true Denied condition with reason %q, got %+v", tt.wantDeniedReason, gotUpdated.Status.Conditions)
++				}
++				return
++			}
++
++			if !tt.wantIssued {
++				if gotUpdated != nil {
++					t.Errorf("expected no status update, got %+v", gotUpdated.Status)
++				}
++				return
++			}
++			if gotUpdated == nil {
++				t.Fatal("expected the PodCertificateRequest status to be updated")
++			}
++
++			chain, err := certutil.ParseCertsPEM([]byte(gotUpdated.Status.CertificateChain))
++			if err != nil {
++				t.Fatalf("failed to parse the issued certificate chain: %v", err)
++			}
++			if len(chain) != 2 {
++				t.Fatalf("expected the leaf and the CA in the chain, got %d certificates", len(chain))
++			}
++			if err := chain[0].CheckSignatureFrom(chain[1]); err != nil {
++				t.Errorf("leaf is not signed by the CA from the chain: %v", err)
++			}
++			if diff := cmp.Diff(validTmpl.DNSNames, chain[0].DNSNames); diff != "" {
++				t.Errorf("unexpected DNSNames (-want +got):\n%s", diff)
++			}
++			if gotUpdated.Status.NotBefore == nil || gotUpdated.Status.NotAfter == nil || gotUpdated.Status.BeginRefreshAt == nil {
++				t.Fatalf("expected validity and refresh timestamps to be set, got %+v", gotUpdated.Status)
++			}
++			lifetime := gotUpdated.Status.NotAfter.Sub(gotUpdated.Status.NotBefore.Time)
++			refreshDelay := gotUpdated.Status.BeginRefreshAt.Sub(gotUpdated.Status.NotBefore.Time)
++			if want := lifetime * 3 / 5; refreshDelay != want {
++				t.Errorf("expected refresh at 60%% of certificate lifetime (%v), got %v", want, refreshDelay)
++			}
++			if len(gotUpdated.Status.Conditions) != 1 ||
++				gotUpdated.Status.Conditions[0].Type != certv1.PodCertificateRequestConditionTypeIssued ||
++				gotUpdated.Status.Conditions[0].Status != metav1.ConditionTrue {
++				t.Errorf("expected a single true Issued condition, got %+v", gotUpdated.Status.Conditions)
++			}
++		})
++	}
++}
++
++var _ X509TemplateMapper = &testCertMapper{}
++
++type testCertMapper struct {
++	err  error
++	ev   *SigningErrorEvent
++	tmpl *x509.Certificate
++}
++
++func (m *testCertMapper) HookEvents(q workqueue.TypedRateLimitingInterface[types.NamespacedName]) {}
++func (m *testCertMapper) WaitUntilReady(_ context.Context) error                                  { return nil }
++func (m *testCertMapper) MapPodCertRequestToX509Template(_ context.Context, pcr *certv1.PodCertificateRequest, pod *corev1.Pod) (*x509.Certificate, *SigningErrorEvent, error) {
++	return m.tmpl, m.ev, m.err
++}
++
++func genTmpCertKey(t *testing.T) (certPath, keyPath string) {
++	t.Helper()
++
++	tmpDir := t.TempDir()
++	certPath = filepath.Join(tmpDir, "tls.crt")
++	keyPath = filepath.Join(tmpDir, "tls.key")
++
++	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
++	if err != nil {
++		t.Fatalf("failed to generate private key: %v", err)
++	}
++	cert, err := certutil.NewSelfSignedCACert(certutil.Config{CommonName: "pod-certs-signer-test-ca"}, key)
++	if err != nil {
++		t.Fatalf("failed to create CA certificate: %v", err)
++	}
++	keyPEM, err := keyutil.MarshalPrivateKeyToPEM(key)
++	if err != nil {
++		t.Fatalf("failed to PEM-encode the private key: %v", err)
++	}
++	certPEM, err := certutil.EncodeCertificates(cert)
++	if err != nil {
++		t.Fatalf("failed to PEM-encode the certificate: %v", err)
++	}
++	if err := keyutil.WriteKey(keyPath, keyPEM); err != nil {
++		t.Fatalf("failed to write the private key to %q: %v", keyPath, err)
++	}
++	if err := certutil.WriteCert(certPath, certPEM); err != nil {
++		t.Fatalf("failed to write the certificate  %v", err)
++	}
++	return certPath, keyPath
++}
++
++type alwaysSyncedInformer struct{ cache.SharedIndexInformer }
++
++type pcrBuilder struct {
++	*certv1.PodCertificateRequest
++}
++
++func newPCRBuilder(t *testing.T, namespace string) *pcrBuilder {
++
++	return &pcrBuilder{
++		PodCertificateRequest: &certv1.PodCertificateRequest{
++			Name: "pcr-req", Namespace: namespace,
++			Spec: certv1.PodCertificateRequestSpec{
++				SignerName:                testSignerName,
++				MaxExpirationSeconds:      new(int32(3600)),
++				StubPKCS10Request:         eccCSR(t),
++				UnverifiedUserAnnotations: map[string]string{},
++			},
++		},
++	}
++}
++
++func (b *pcrBuilder) WithRequestMaxExpiration(seconds int32) *pcrBuilder {
++	b.Spec.MaxExpirationSeconds = new(seconds)
++	return b
++}
++
++func (b *pcrBuilder) WithCSR(csr []byte) *pcrBuilder {
++	b.Spec.StubPKCS10Request = csr
++	return b
++}
++
++func (b *pcrBuilder) WithServices(s ...string) *pcrBuilder {
++	if len(s) == 0 {
++		return b
++	}
++
++	servicesString := strings.Join(s, ",")
++	b.Spec.UnverifiedUserAnnotations[internalcerts.ServiceNamesKey] = servicesString
++	return b
++}
++
++func (b *pcrBuilder) WithFQDN() *pcrBuilder {
++	b.Spec.UnverifiedUserAnnotations[internalcerts.AddPodFQDNKey] = "true"
++	return b
++}
++
++func (b *pcrBuilder) WithSigner(name string) *pcrBuilder {
++	b.Spec.SignerName = name
++	return b
++}
++
++func (b *pcrBuilder) WithDeletionTimestamp() *pcrBuilder {
++	b.DeletionTimestamp = &metav1.Time{Time: time.Now()}
++	return b
++}
++
++func (b *pcrBuilder) WithCondition(condType string, status metav1.ConditionStatus) *pcrBuilder {
++	b.Status.Conditions = append(b.Status.Conditions, metav1.Condition{Type: condType, Status: status})
++	return b
++}
++
++func (b *pcrBuilder) WithPod(podName, podUID string) *pcrBuilder {
++	b.Spec.PodName = podName
++	b.Spec.PodUID = types.UID(podUID)
++	return b
++}
++
++func (b *pcrBuilder) B() *certv1.PodCertificateRequest {
++	return b.PodCertificateRequest
++}
++
++func (*alwaysSyncedInformer) HasSynced() bool {
++	return true
++}
++
++func eccCSR(t *testing.T) []byte {
++	t.Helper()
++
++	key, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
++	if err != nil {
++		t.Fatalf("failed to generate ECDSA P-521 key: %v", err)
++	}
++	return signStubCSR(t, key)
++}
++
++func rsaCSR(t *testing.T) []byte {
++	t.Helper()
++
++	key, err := rsa.GenerateKey(rand.Reader, 2048)
++	if err != nil {
++		t.Fatalf("failed to generate RSA key: %v", err)
++	}
++	return signStubCSR(t, key)
++}
++
++func signStubCSR(t *testing.T, key crypto.Signer) []byte {
++	t.Helper()
++
++	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
++	if err != nil {
++		t.Fatalf("failed to create stub PKCS#10 request: %v", err)
++	}
++	return csr
++}
+diff --git a/pkg/features/kube_features.go b/pkg/features/kube_features.go
+index 2750d7e721d73..12339d62cd3aa 100644
+--- a/pkg/features/kube_features.go
++++ b/pkg/features/kube_features.go
+@@ -612,6 +612,12 @@ const (
+ 	// serves localhost NodePort services on IPv4 and IPv6.
+ 	KubeProxyNFTablesLocalhostNodePorts featuregate.Feature = "KubeProxyNFTablesLocalhostNodePorts"
+ 
++	// owner: @stlaz
++	// kep: https://kep.k8s.io/6283
++	//
++	// Add a signer for Pod/Service serving certificates
++	KubeServingCertificatesSigner featuregate.Feature = "KubeServingCertificatesSigner"
++
+ 	// owner: @tallclair
+ 	//
+ 	// Enables the kubelet allocated pods endpoint.
+@@ -1660,6 +1666,10 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 		{Version: version.MustParse("1.38"), Default: true, PreRelease: featuregate.Beta},
+ 	},
+ 
++	KubeServingCertificatesSigner: {
++		{Version: version.MustParse("1.38"), Default: false, PreRelease: featuregate.Alpha},
++	},
++
+ 	KubeletAllocatedPodsEndpoint: {
+ 		{Version: version.MustParse("1.37"), Default: false, PreRelease: featuregate.Alpha},
+ 	},
+@@ -2541,6 +2551,8 @@ var defaultKubernetesFeatureGateDependencies = map[featuregate.Feature][]feature
+ 
+ 	KubeProxyNFTablesLocalhostNodePorts: {},
+ 
++	KubeServingCertificatesSigner: {ClusterTrustBundle, PodCertificateRequest},
++
+ 	KubeletAllocatedPodsEndpoint: {},
+ 
+ 	KubeletCgroupDriverFromCRI: {},
+diff --git a/pkg/generated/openapi/zz_generated.openapi.go b/pkg/generated/openapi/zz_generated.openapi.go
+index dd9b4b39bc42e..6d29b90cfd5e6 100644
+--- a/pkg/generated/openapi/zz_generated.openapi.go
++++ b/pkg/generated/openapi/zz_generated.openapi.go
+@@ -1543,6 +1543,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
+ 		kubecontrollermanagerconfigv1alpha1.ResourceClaimControllerConfiguration{}.OpenAPIModelName():                   schema_k8sio_kube_controller_manager_config_v1alpha1_ResourceClaimControllerConfiguration(ref),
+ 		kubecontrollermanagerconfigv1alpha1.ResourceQuotaControllerConfiguration{}.OpenAPIModelName():                   schema_k8sio_kube_controller_manager_config_v1alpha1_ResourceQuotaControllerConfiguration(ref),
+ 		kubecontrollermanagerconfigv1alpha1.SAControllerConfiguration{}.OpenAPIModelName():                              schema_k8sio_kube_controller_manager_config_v1alpha1_SAControllerConfiguration(ref),
++		kubecontrollermanagerconfigv1alpha1.ServiceServingSignerConfiguration{}.OpenAPIModelName():                      schema_k8sio_kube_controller_manager_config_v1alpha1_ServiceServingSignerConfiguration(ref),
+ 		kubecontrollermanagerconfigv1alpha1.StatefulSetControllerConfiguration{}.OpenAPIModelName():                     schema_k8sio_kube_controller_manager_config_v1alpha1_StatefulSetControllerConfiguration(ref),
+ 		kubecontrollermanagerconfigv1alpha1.TTLAfterFinishedControllerConfiguration{}.OpenAPIModelName():                schema_k8sio_kube_controller_manager_config_v1alpha1_TTLAfterFinishedControllerConfiguration(ref),
+ 		kubecontrollermanagerconfigv1alpha1.ValidatingAdmissionPolicyStatusControllerConfiguration{}.OpenAPIModelName(): schema_k8sio_kube_controller_manager_config_v1alpha1_ValidatingAdmissionPolicyStatusControllerConfiguration(ref),
+@@ -72880,6 +72881,13 @@ func schema_k8sio_kube_controller_manager_config_v1alpha1_KubeControllerManagerC
+ 							Ref:         ref(serviceconfigv1alpha1.ServiceControllerConfiguration{}.OpenAPIModelName()),
+ 						},
+ 					},
++					"ServiceServingSigner": {
++						SchemaProps: spec.SchemaProps{
++							Description: "ServiceServingSigner holds configuration for ServiceServingSigner related features.",
++							Default:     map[string]interface{}{},
++							Ref:         ref(kubecontrollermanagerconfigv1alpha1.ServiceServingSignerConfiguration{}.OpenAPIModelName()),
++						},
++					},
+ 					"TTLAfterFinishedController": {
+ 						SchemaProps: spec.SchemaProps{
+ 							Description: "TTLAfterFinishedControllerConfiguration holds configuration for TTLAfterFinishedController related features.",
+@@ -72909,11 +72917,11 @@ func schema_k8sio_kube_controller_manager_config_v1alpha1_KubeControllerManagerC
+ 						},
+ 					},
+ 				},
+-				Required: []string{"Generic", "KubeCloudShared", "AttachDetachController", "CSRSigningController", "DaemonSetController", "DeploymentController", "DisruptionController", "StatefulSetController", "DeprecatedController", "EndpointController", "EndpointSliceController", "EndpointSliceMirroringController", "EphemeralVolumeController", "EvictionRequestController", "GarbageCollectorController", "HPAController", "ImperativeEvictionResponderController", "JobController", "CronJobController", "LegacySATokenCleaner", "NamespaceController", "NodeIPAMController", "NodeLifecycleController", "PersistentVolumeBinderController", "PodGCController", "ReplicaSetController", "ReplicationController", "ResourceQuotaController", "SAController", "ServiceController", "TTLAfterFinishedController", "ValidatingAdmissionPolicyStatusController", "DeviceTaintEvictionController", "ResourceClaimController"},
++				Required: []string{"Generic", "KubeCloudShared", "AttachDetachController", "CSRSigningController", "DaemonSetController", "DeploymentController", "DisruptionController", "StatefulSetController", "DeprecatedController", "EndpointController", "EndpointSliceController", "EndpointSliceMirroringController", "EphemeralVolumeController", "EvictionRequestController", "GarbageCollectorController", "HPAController", "ImperativeEvictionResponderController", "JobController", "CronJobController", "LegacySATokenCleaner", "NamespaceController", "NodeIPAMController", "NodeLifecycleController", "PersistentVolumeBinderController", "PodGCController", "ReplicaSetController", "ReplicationController", "ResourceQuotaController", "SAController", "ServiceController", "ServiceServingSigner", "TTLAfterFinishedController", "ValidatingAdmissionPolicyStatusController", "DeviceTaintEvictionController", "ResourceClaimController"},
+ 			},
+ 		},
+ 		Dependencies: []string{
+-			configv1alpha1.KubeCloudSharedConfiguration{}.OpenAPIModelName(), serviceconfigv1alpha1.ServiceControllerConfiguration{}.OpenAPIModelName(), controllermanagerconfigv1alpha1.GenericControllerManagerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.AttachDetachControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.CSRSigningControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.CronJobControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.DaemonSetControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.DeploymentControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.DeprecatedControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.DeviceTaintEvictionControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.DisruptionControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.EndpointControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.EndpointSliceControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.EndpointSliceMirroringControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.EphemeralVolumeControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.EvictionRequestControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.GarbageCollectorControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.HPAControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.ImperativeEvictionResponderControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.JobControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.LegacySATokenCleanerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.NamespaceControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.NodeIPAMControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.NodeLifecycleControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.PersistentVolumeBinderControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.PodGCControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.ReplicaSetControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.ReplicationControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.ResourceClaimControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.ResourceQuotaControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.SAControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.StatefulSetControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.TTLAfterFinishedControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.ValidatingAdmissionPolicyStatusControllerConfiguration{}.OpenAPIModelName()},
++			configv1alpha1.KubeCloudSharedConfiguration{}.OpenAPIModelName(), serviceconfigv1alpha1.ServiceControllerConfiguration{}.OpenAPIModelName(), controllermanagerconfigv1alpha1.GenericControllerManagerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.AttachDetachControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.CSRSigningControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.CronJobControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.DaemonSetControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.DeploymentControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.DeprecatedControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.DeviceTaintEvictionControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.DisruptionControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.EndpointControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.EndpointSliceControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.EndpointSliceMirroringControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.EphemeralVolumeControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.EvictionRequestControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.GarbageCollectorControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.HPAControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.ImperativeEvictionResponderControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.JobControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.LegacySATokenCleanerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.NamespaceControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.NodeIPAMControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.NodeLifecycleControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.PersistentVolumeBinderControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.PodGCControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.ReplicaSetControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.ReplicationControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.ResourceClaimControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.ResourceQuotaControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.SAControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.ServiceServingSignerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.StatefulSetControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.TTLAfterFinishedControllerConfiguration{}.OpenAPIModelName(), kubecontrollermanagerconfigv1alpha1.ValidatingAdmissionPolicyStatusControllerConfiguration{}.OpenAPIModelName()},
+ 	}
+ }
+ 
+@@ -73350,6 +73358,52 @@ func schema_k8sio_kube_controller_manager_config_v1alpha1_SAControllerConfigurat
+ 	}
+ }
+ 
++func schema_k8sio_kube_controller_manager_config_v1alpha1_ServiceServingSignerConfiguration(ref common.ReferenceCallback) common.OpenAPIDefinition {
++	return common.OpenAPIDefinition{
++		Schema: spec.Schema{
++			SchemaProps: spec.SchemaProps{
++				Description: "ServiceServingSignerConfiguration contains configuration knobs for a generic PodCertsSigner controller.",
++				Type:        []string{"object"},
++				Properties: map[string]spec.Schema{
++					"CACertPath": {
++						SchemaProps: spec.SchemaProps{
++							Description: "CACertPath is the path to the signer's signing certificate file. The certificate is expected to be PEM-formatted.",
++							Default:     "",
++							Type:        []string{"string"},
++							Format:      "",
++						},
++					},
++					"CAKeyPath": {
++						SchemaProps: spec.SchemaProps{
++							Description: "CAKeyPath is the path to the signner's signing key file. The key is expected to be PEM-formatted.",
++							Default:     "",
++							Type:        []string{"string"},
++							Format:      "",
++						},
++					},
++					"CABundlePath": {
++						SchemaProps: spec.SchemaProps{
++							Description: "CABundlePath is the path to the trust bundle file for the signer. Expects PEM formatted content.",
++							Default:     "",
++							Type:        []string{"string"},
++							Format:      "",
++						},
++					},
++					"ClusterDomain": {
++						SchemaProps: spec.SchemaProps{
++							Description: "ClusterDomain is the service domain for the cluster. Required for DNS SANs of the issued certificates.",
++							Default:     "",
++							Type:        []string{"string"},
++							Format:      "",
++						},
++					},
++				},
++				Required: []string{"CACertPath", "CAKeyPath", "CABundlePath", "ClusterDomain"},
++			},
++		},
++	}
++}
++
+ func schema_k8sio_kube_controller_manager_config_v1alpha1_StatefulSetControllerConfiguration(ref common.ReferenceCallback) common.OpenAPIDefinition {
+ 	return common.OpenAPIDefinition{
+ 		Schema: spec.Schema{
+diff --git a/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/controller_policy.go b/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/controller_policy.go
+index 3241f5c5cce08..54e3e3819d724 100644
+--- a/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/controller_policy.go
++++ b/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/controller_policy.go
+@@ -26,6 +26,7 @@ import (
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	genericfeatures "k8s.io/apiserver/pkg/features"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
++	"k8s.io/component-base/featuregate"
+ 	rbacv1helpers "k8s.io/kubernetes/pkg/apis/rbac/v1"
+ 	"k8s.io/kubernetes/pkg/controlplane/controller/legacytokentracking"
+ 	"k8s.io/kubernetes/pkg/features"
+@@ -52,6 +53,13 @@ func addControllerRole(controllerRoles *[]rbacv1.ClusterRole, controllerRoleBind
+ 	addClusterRoleBindingLabel(*controllerRoleBindings)
+ }
+ 
++// fgAddControllerRole is like addControllerRole but will only add the roles if fg is enabled
++func fgAddControllerRole(fg featuregate.Feature, controllerRoles *[]rbacv1.ClusterRole, controllerRoleBindings *[]rbacv1.ClusterRoleBinding, role rbacv1.ClusterRole) {
++	if utilfeature.DefaultFeatureGate.Enabled(fg) {
++		addControllerRole(controllerRoles, controllerRoleBindings, role)
++	}
++}
++
+ func eventsRule() rbacv1.PolicyRule {
+ 	return rbacv1helpers.NewRule("create", "update", "patch").Groups(legacyGroup, eventsGroup).Resources("events").RuleOrDie()
+ }
+@@ -473,6 +481,21 @@ func buildControllerRoles() ([]rbacv1.ClusterRole, []rbacv1.ClusterRoleBinding)
+ 			},
+ 		})
+ 	}
++
++	fgAddControllerRole(features.KubeServingCertificatesSigner, &controllerRoles, &controllerRoleBindings, rbacv1.ClusterRole{
++		Name: saRolePrefix + "kube-service-serving-signer",
++		Rules: []rbacv1.PolicyRule{
++			rbacv1helpers.NewRule("get", "list", "watch").Groups(legacyGroup).Resources("services").RuleOrDie(),
++			// signing rules
++			rbacv1helpers.NewRule("get", "list", "watch").Groups(certificatesGroup).Resources("podcertificaterequests").RuleOrDie(),
++			rbacv1helpers.NewRule("update").Groups(certificatesGroup).Resources("podcertificaterequests/status").RuleOrDie(),
++			// trust bundle publishing rules
++			rbacv1helpers.NewRule("attest").Groups(certificatesGroup).Resources("signers").Names("kubernetes.io/service-serving").RuleOrDie(),
++			rbacv1helpers.NewRule("sign").Groups(certificatesGroup).Resources("signers").Names("kubernetes.io/service-serving").RuleOrDie(),
++			rbacv1helpers.NewRule("create", "update", "delete", "list", "watch").Groups(certificatesGroup).Resources("clustertrustbundles").RuleOrDie(),
++			eventsRule(),
++		},
++	})
+ 	addControllerRole(&controllerRoles, &controllerRoleBindings, rbacv1.ClusterRole{
+ 		ObjectMeta: metav1.ObjectMeta{Name: saRolePrefix + "pvc-protection-controller"},
+ 		Rules: []rbacv1.PolicyRule{
+diff --git a/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/testdata/controller-roles-featuregates.yaml b/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/testdata/controller-roles-featuregates.yaml
+index 0a23d52fafdf7..5a56af11dccd6 100644
+--- a/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/testdata/controller-roles-featuregates.yaml
++++ b/plugin/pkg/auth/authorizer/rbac/bootstrappolicy/testdata/controller-roles-featuregates.yaml
+@@ -1029,6 +1029,72 @@ items:
+     - create
+     - patch
+     - update
++- apiVersion: rbac.authorization.k8s.io/v1
++  kind: ClusterRole
++  metadata:
++    annotations:
++      rbac.authorization.kubernetes.io/autoupdate: "true"
++    labels:
++      kubernetes.io/bootstrapping: rbac-defaults
++    name: system:controller:kube-service-serving-signer
++  rules:
++  - apiGroups:
++    - ""
++    resources:
++    - services
++    verbs:
++    - get
++    - list
++    - watch
++  - apiGroups:
++    - certificates.k8s.io
++    resources:
++    - podcertificaterequests
++    verbs:
++    - get
++    - list
++    - watch
++  - apiGroups:
++    - certificates.k8s.io
++    resources:
++    - podcertificaterequests/status
++    verbs:
++    - update
++  - apiGroups:
++    - certificates.k8s.io
++    resourceNames:
++    - kubernetes.io/service-serving
++    resources:
++    - signers
++    verbs:
++    - attest
++  - apiGroups:
++    - certificates.k8s.io
++    resourceNames:
++    - kubernetes.io/service-serving
++    resources:
++    - signers
++    verbs:
++    - sign
++  - apiGroups:
++    - certificates.k8s.io
++    resources:
++    - clustertrustbundles
++    verbs:
++    - create
++    - delete
++    - list
++    - update
++    - watch
++  - apiGroups:
++    - ""
++    - events.k8s.io
++    resources:
++    - events
++    verbs:
++    - create
++    - patch
++    - update
+ - apiVersion: rbac.authorization.k8s.io/v1
+   kind: ClusterRole
+   metadata:
+diff --git a/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/cert_key.go b/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/cert_key.go
+index 6a7b93ad2b471..4c1fa3fd19ed1 100644
+--- a/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/cert_key.go
++++ b/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/cert_key.go
+@@ -18,12 +18,16 @@ package dynamiccertificates
+ 
+ import (
+ 	"bytes"
++	"crypto"
++	"crypto/x509"
+ )
+ 
+ // certKeyContent holds the content for the cert and key
+ type certKeyContent struct {
+-	cert []byte
+-	key  []byte
++	cert    []byte
++	key     []byte
++	certObj *x509.Certificate
++	keyObj  crypto.PrivateKey
+ }
+ 
+ func (c *certKeyContent) Equal(rhs *certKeyContent) bool {
+@@ -31,6 +35,7 @@ func (c *certKeyContent) Equal(rhs *certKeyContent) bool {
+ 		return c == rhs
+ 	}
+ 
++	// assume certObj and keyObj are always deserialized form of cert and key
+ 	return bytes.Equal(c.key, rhs.key) && bytes.Equal(c.cert, rhs.cert)
+ }
+ 
+diff --git a/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/dynamic_serving_content.go b/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/dynamic_serving_content.go
+index 268fe70b0d5fc..5eef52aa27d01 100644
+--- a/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/dynamic_serving_content.go
++++ b/staging/src/k8s.io/apiserver/pkg/server/dynamiccertificates/dynamic_serving_content.go
+@@ -18,7 +18,9 @@ package dynamiccertificates
+ 
+ import (
+ 	"context"
++	"crypto"
+ 	"crypto/tls"
++	"crypto/x509"
+ 	"fmt"
+ 	"os"
+ 	"sync/atomic"
+@@ -96,14 +98,16 @@ func (c *DynamicCertKeyPairContent) loadCertKeyPair() error {
+ 	}
+ 
+ 	// Ensure that the key matches the cert and both are valid
+-	_, err = tls.X509KeyPair(cert, key)
++	certKeyPair, err := tls.X509KeyPair(cert, key)
+ 	if err != nil {
+ 		return err
+ 	}
+ 
+ 	newCertKey := &certKeyContent{
+-		cert: cert,
+-		key:  key,
++		cert:    cert,
++		key:     key,
++		certObj: certKeyPair.Leaf,
++		keyObj:  certKeyPair.PrivateKey,
+ 	}
+ 
+ 	// check to see if we have a change. If the values are the same, do nothing.
+@@ -234,3 +238,8 @@ func (c *DynamicCertKeyPairContent) CurrentCertKeyContent() ([]byte, []byte) {
+ 	certKeyContent := c.certKeyPair.Load().(*certKeyContent)
+ 	return certKeyContent.cert, certKeyContent.key
+ }
++
++func (c *DynamicCertKeyPairContent) CurrentCertKeyDeserialized() (*x509.Certificate, crypto.PrivateKey) {
++	certKeyContent := c.certKeyPair.Load().(*certKeyContent)
++	return certKeyContent.certObj, certKeyContent.keyObj
++}
+diff --git a/staging/src/k8s.io/kube-controller-manager/config/v1alpha1/types.go b/staging/src/k8s.io/kube-controller-manager/config/v1alpha1/types.go
+index 4381eec8b0985..2968cbe6c9b60 100644
+--- a/staging/src/k8s.io/kube-controller-manager/config/v1alpha1/types.go
++++ b/staging/src/k8s.io/kube-controller-manager/config/v1alpha1/types.go
+@@ -171,6 +171,9 @@ type KubeControllerManagerConfiguration struct {
+ 	// ServiceControllerConfiguration holds configuration for ServiceController
+ 	// related features.
+ 	ServiceController serviceconfigv1alpha1.ServiceControllerConfiguration
++	// ServiceServingSigner holds configuration for ServiceServingSigner related
++	// features.
++	ServiceServingSigner ServiceServingSignerConfiguration
+ 	// TTLAfterFinishedControllerConfiguration holds configuration for
+ 	// TTLAfterFinishedController related features.
+ 	TTLAfterFinishedController TTLAfterFinishedControllerConfiguration
+@@ -512,6 +515,23 @@ type SAControllerConfiguration struct {
+ 	RootCAFile string
+ }
+ 
++// ServiceServingSignerConfiguration contains configuration knobs for a generic PodCertsSigner
++// controller.
++type ServiceServingSignerConfiguration struct {
++	// CACertPath is the path to the signer's signing certificate file. The certificate
++	// is expected to be PEM-formatted.
++	CACertPath string
++	// CAKeyPath is the path to the signner's signing key file. The key is expected
++	// to be PEM-formatted.
++	CAKeyPath string
++	// CABundlePath is the path to the trust bundle file for the signer. Expects
++	// PEM formatted content.
++	CABundlePath string
++	// ClusterDomain is the service domain for the cluster. Required for
++	// DNS SANs of the issued certificates.
++	ClusterDomain string
++}
++
+ // TTLAfterFinishedControllerConfiguration contains elements describing TTLAfterFinishedController.
+ type TTLAfterFinishedControllerConfiguration struct {
+ 	// concurrentTTLSyncs is the number of TTL-after-finished collector workers that are
+diff --git a/staging/src/k8s.io/kube-controller-manager/config/v1alpha1/zz_generated.deepcopy.go b/staging/src/k8s.io/kube-controller-manager/config/v1alpha1/zz_generated.deepcopy.go
+index aa6927b37bfac..dfac86d825f0a 100644
+--- a/staging/src/k8s.io/kube-controller-manager/config/v1alpha1/zz_generated.deepcopy.go
++++ b/staging/src/k8s.io/kube-controller-manager/config/v1alpha1/zz_generated.deepcopy.go
+@@ -386,6 +386,7 @@ func (in *KubeControllerManagerConfiguration) DeepCopyInto(out *KubeControllerMa
+ 	out.ResourceQuotaController = in.ResourceQuotaController
+ 	out.SAController = in.SAController
+ 	out.ServiceController = in.ServiceController
++	out.ServiceServingSigner = in.ServiceServingSigner
+ 	out.TTLAfterFinishedController = in.TTLAfterFinishedController
+ 	out.ValidatingAdmissionPolicyStatusController = in.ValidatingAdmissionPolicyStatusController
+ 	out.DeviceTaintEvictionController = in.DeviceTaintEvictionController
+@@ -612,6 +613,22 @@ func (in *SAControllerConfiguration) DeepCopy() *SAControllerConfiguration {
+ 	return out
+ }
+ 
++// DeepCopyInto is an autogenerated deepcopy function, copying the receiver, writing into out. in must be non-nil.
++func (in *ServiceServingSignerConfiguration) DeepCopyInto(out *ServiceServingSignerConfiguration) {
++	*out = *in
++	return
++}
++
++// DeepCopy is an autogenerated deepcopy function, copying the receiver, creating a new ServiceServingSignerConfiguration.
++func (in *ServiceServingSignerConfiguration) DeepCopy() *ServiceServingSignerConfiguration {
++	if in == nil {
++		return nil
++	}
++	out := new(ServiceServingSignerConfiguration)
++	in.DeepCopyInto(out)
++	return out
++}
++
+ // DeepCopyInto is an autogenerated deepcopy function, copying the receiver, writing into out. in must be non-nil.
+ func (in *StatefulSetControllerConfiguration) DeepCopyInto(out *StatefulSetControllerConfiguration) {
+ 	*out = *in
+diff --git a/staging/src/k8s.io/kube-controller-manager/config/v1alpha1/zz_generated.model_name.go b/staging/src/k8s.io/kube-controller-manager/config/v1alpha1/zz_generated.model_name.go
+index f516ffc158218..005c1592ea3fc 100644
+--- a/staging/src/k8s.io/kube-controller-manager/config/v1alpha1/zz_generated.model_name.go
++++ b/staging/src/k8s.io/kube-controller-manager/config/v1alpha1/zz_generated.model_name.go
+@@ -181,6 +181,11 @@ func (in SAControllerConfiguration) OpenAPIModelName() string {
+ 	return "io.k8s.kube-controller-manager.config.v1alpha1.SAControllerConfiguration"
+ }
+ 
++// OpenAPIModelName returns the OpenAPI model name for this type.
++func (in ServiceServingSignerConfiguration) OpenAPIModelName() string {
++	return "io.k8s.kube-controller-manager.config.v1alpha1.ServiceServingSignerConfiguration"
++}
++
+ // OpenAPIModelName returns the OpenAPI model name for this type.
+ func (in StatefulSetControllerConfiguration) OpenAPIModelName() string {
+ 	return "io.k8s.kube-controller-manager.config.v1alpha1.StatefulSetControllerConfiguration"
+diff --git a/test/compatibility_lifecycle/reference/feature_list.md b/test/compatibility_lifecycle/reference/feature_list.md
+index 472ad41035186..24bcd9df29df3 100644
+--- a/test/compatibility_lifecycle/reference/feature_list.md
++++ b/test/compatibility_lifecycle/reference/feature_list.md
+@@ -124,6 +124,7 @@
+ | KubeAPIServerWorkloadsTrust |  |  | 1.38– |  |  |  | ClusterTrustBundle<br>ClusterTrustBundleProjection | [code](https://cs.k8s.io/?q=%5CbKubeAPIServerWorkloadsTrust%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbKubeAPIServerWorkloadsTrust%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | KubeProxyIPVS | :ballot_box_with_check:&nbsp;1.0+ |  |  |  | 1.0–1.36 | 1.37– |  | [code](https://cs.k8s.io/?q=%5CbKubeProxyIPVS%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbKubeProxyIPVS%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | KubeProxyNFTablesLocalhostNodePorts | :ballot_box_with_check:&nbsp;1.38+ |  | 1.37 | 1.38– |  |  |  | [code](https://cs.k8s.io/?q=%5CbKubeProxyNFTablesLocalhostNodePorts%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbKubeProxyNFTablesLocalhostNodePorts%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
++| KubeServingCertificatesSigner |  |  | 1.38– |  |  |  | ClusterTrustBundle<br>PodCertificateRequest | [code](https://cs.k8s.io/?q=%5CbKubeServingCertificatesSigner%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbKubeServingCertificatesSigner%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | KubeletAllocatedPodsEndpoint |  |  | 1.37– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbKubeletAllocatedPodsEndpoint%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbKubeletAllocatedPodsEndpoint%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | KubeletCgroupDriverFromCRI | :ballot_box_with_check:&nbsp;1.31+ | :closed_lock_with_key:&nbsp;1.34+ | 1.28–1.30 | 1.31–1.33 | 1.34– |  |  | [code](https://cs.k8s.io/?q=%5CbKubeletCgroupDriverFromCRI%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbKubeletCgroupDriverFromCRI%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | KubeletCrashLoopBackOffMax | :ballot_box_with_check:&nbsp;1.35+ |  | 1.32–1.34 | 1.35– |  |  |  | [code](https://cs.k8s.io/?q=%5CbKubeletCrashLoopBackOffMax%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbKubeletCrashLoopBackOffMax%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+diff --git a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+index 8fde16249cc0b..ff9d9b277f2b3 100644
+--- a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
++++ b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+@@ -1183,6 +1183,12 @@
+     lockToDefault: false
+     preRelease: Beta
+     version: "1.38"
++- name: KubeServingCertificatesSigner
++  versionedSpecs:
++  - default: false
++    lockToDefault: false
++    preRelease: Alpha
++    version: "1.38"
+ - name: LeaderElectionRecovery
+   versionedSpecs:
+   - default: false
+diff --git a/test/e2e/auth/service_serving_signer.go b/test/e2e/auth/service_serving_signer.go
+new file mode 100644
+index 0000000000000..4509bcb4e99ee
+--- /dev/null
++++ b/test/e2e/auth/service_serving_signer.go
+@@ -0,0 +1,249 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package auth
++
++import (
++	"context"
++	"fmt"
++	"time"
++
++	"github.com/onsi/ginkgo/v2"
++	"github.com/onsi/gomega"
++
++	appsv1 "k8s.io/api/apps/v1"
++	v1 "k8s.io/api/core/v1"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/labels"
++	"k8s.io/apimachinery/pkg/util/intstr"
++	"k8s.io/kubernetes/pkg/features"
++
++	"k8s.io/kubernetes/test/e2e/feature"
++	"k8s.io/kubernetes/test/e2e/framework"
++	e2edeployment "k8s.io/kubernetes/test/e2e/framework/deployment"
++	e2epod "k8s.io/kubernetes/test/e2e/framework/pod"
++	e2eservice "k8s.io/kubernetes/test/e2e/framework/service"
++	testutils "k8s.io/kubernetes/test/utils"
++	imageutils "k8s.io/kubernetes/test/utils/image"
++	admissionapi "k8s.io/pod-security-admission/api"
++)
++
++const serviceServingSignerName = "kubernetes.io/service-serving"
++
++var _ = SIGDescribe("Service Serving Signer",
++	framework.WithFeatureGate(features.PodCertificateRequest),
++	framework.WithFeatureGate(features.ClusterTrustBundle),
++	framework.WithFeatureGate(features.ClusterTrustBundleProjection),
++	framework.WithFeatureGate(features.KubeServingCertificatesSigner),
++	feature.ServiceServingSigner,
++	func() {
++		f := framework.NewDefaultFramework("serviceservingsigner")
++		f.NamespacePodSecurityLevel = admissionapi.LevelBaseline
++
++		framework.It("signs Pod certificates and its ClusterTrustBundle can be used to trust them [MinimumKubeletVersion:1.37]", func(ctx context.Context) {
++			namespace := f.Namespace.Name
++
++			serverDeploy := serverDeployment(namespace)
++			ginkgo.By("Creating server deployment...")
++			_, err := f.ClientSet.AppsV1().Deployments(namespace).Create(ctx, serverDeploy, metav1.CreateOptions{})
++			if err != nil {
++				framework.Failf("failed to create server deployment: %v", err)
++			}
++
++			serverSvc := serverService(namespace)
++			ginkgo.By("Creating server service...")
++			_, err = f.ClientSet.CoreV1().Services(namespace).Create(ctx, serverSvc, metav1.CreateOptions{})
++			if err != nil {
++				framework.Failf("failed to create server service: %v", err)
++			}
++
++			ginkgo.By("Waiting for server deployment to complete...")
++			framework.ExpectNoError(testutils.WaitForDeploymentComplete(f.ClientSet, serverDeploy, framework.Logf, time.Second, time.Minute))
++
++			ginkgo.By("Checking server cert is valid for signer's trust bundle")
++			serviceAddress := fmt.Sprintf("test-service.%s.svc.%s", namespace, framework.TestContext.ClusterDNSDomain)
++			framework.ExpectNoError(checkTLS(ctx, f, serviceAddress, ""), "server cert verification failed")
++		})
++
++		framework.It("signs Pod certificate only after the pod-referenced service matches the Pod [MinimumKubeletVersion:1.37]", func(ctx context.Context) {
++			namespace := f.Namespace.Name
++			serverSvc := serverService(namespace)
++			serverSvc.Spec.Selector = map[string]string{
++				"something-that": "simply-does-not-match",
++			}
++
++			svc, err := f.ClientSet.CoreV1().Services(namespace).Create(ctx, serverSvc, metav1.CreateOptions{})
++			framework.ExpectNoError(err, "creating server service")
++
++			serverDeploy := serverDeployment(namespace)
++			_, err = f.ClientSet.AppsV1().Deployments(namespace).Create(ctx, serverDeploy, metav1.CreateOptions{})
++			framework.ExpectNoError(err, "creating server deployment")
++
++			label := labels.SelectorFromSet(labels.Set(map[string]string{"test-role": "tls-server"}))
++			podList, err := e2epod.WaitForPodsWithLabel(ctx, f.ClientSet, namespace, label)
++			framework.ExpectNoError(err, "fetching server pod")
++			gomega.Expect(podList.Items).To(gomega.HaveLen(1), "unexpected number of server pods")
++			gomega.Expect(podList.Items[0].Status.Phase).To(gomega.Equal(v1.PodPending), "the pod should not be able to start without the certificate volume")
++
++			gomega.Eventually(ctx, func(ctx context.Context) bool {
++				events, err := f.ClientSet.CoreV1().Events(namespace).List(ctx, metav1.ListOptions{
++					FieldSelector: fmt.Sprintf("involvedObject.name=%s,involvedObject.kind=Pod", podList.Items[0].Name),
++				})
++				framework.ExpectNoError(err, "fetching server pod events")
++
++				foundSignerEvent := false
++				for _, e := range events.Items {
++					f.Logf("event: %#v", e)
++					if e.Type == v1.EventTypeWarning && e.Reason == "ServiceNotMatched" {
++						foundSignerEvent = true
++						break
++					}
++				}
++				return foundSignerEvent
++			}).To(gomega.BeTrueBecause("ServiceNotMatched event is expected"), "looking for events mentioning the service did not match the server pod")
++
++			svc.Spec.Selector = map[string]string{"test-role": "tls-server"}
++			_, err = f.ClientSet.CoreV1().Services(namespace).Update(ctx, svc, metav1.UpdateOptions{})
++			framework.ExpectNoError(err, "updating the service to match the server pod")
++
++			framework.ExpectNoError(e2epod.WaitForPodRunningInNamespace(ctx, f.ClientSet, &podList.Items[0]), "the pod recovers when the service starts matching")
++		})
++		framework.It("signs Pod certificate requesting an FQDN SAN [MinimumKubeletVersion:1.37]", func(ctx context.Context) {
++			namespace := f.Namespace.Name
++
++			serverDeploy := serverDeployment(namespace)
++			modifyServerToAddFQDN(serverDeploy)
++			_, err := f.ClientSet.AppsV1().Deployments(namespace).Create(ctx, serverDeploy, metav1.CreateOptions{})
++			framework.ExpectNoError(err, "creating server deployment")
++
++			ginkgo.By("Waiting for server deployment to complete...")
++			framework.ExpectNoError(testutils.WaitForDeploymentComplete(f.ClientSet, serverDeploy, framework.Logf, time.Second, time.Minute))
++
++			ginkgo.By("Checking server cert is valid for signer's trust bundle")
++			label := labels.SelectorFromSet(labels.Set(map[string]string{"test-role": "tls-server"}))
++			podList, err := e2epod.WaitForPodsWithLabel(ctx, f.ClientSet, namespace, label)
++			framework.ExpectNoError(err, "fetching server pod")
++			gomega.Expect(podList.Items).To(gomega.HaveLen(1), "unexpected number of server pods")
++
++			serverPod := podList.Items[0]
++			podAddress := fmt.Sprintf("%s.%s.%s.svc.%s:8443", serverPod.Spec.Hostname, serverPod.Spec.Subdomain, namespace, framework.TestContext.ClusterDNSDomain)
++			framework.ExpectNoError(checkTLS(ctx, f, podAddress, serverPod.Status.PodIP), "server cert verification failed")
++		})
++	})
++
++func checkTLS(ctx context.Context, f *framework.Framework, address string, podIP string) error {
++	namespace := f.Namespace.Name
++	pod := e2epod.CreateExecPodOrFail(ctx, f.ClientSet, namespace, "tls-client-", func(pod *v1.Pod) {
++		pod.Spec.Containers[0].VolumeMounts = []v1.VolumeMount{{
++			Name:      "certs",
++			ReadOnly:  true,
++			MountPath: "/run/tls-config",
++		}}
++		signerName := serviceServingSignerName
++		pod.Spec.Volumes = []v1.Volume{{
++			Name: "certs",
++			Projected: &v1.ProjectedVolumeSource{
++				Sources: []v1.VolumeProjection{{
++					ClusterTrustBundle: &v1.ClusterTrustBundleProjection{
++						SignerName:    &signerName,
++						LabelSelector: &metav1.LabelSelector{},
++						Path:          "trust-bundle.pem",
++					},
++				}},
++			},
++		}}
++	})
++
++	command := []string{
++		"curl", "-v", "--silent", "--show-error",
++		"--cacert", "/run/tls-config/trust-bundle.pem",
++		"https://" + address,
++	}
++
++	if len(podIP) != 0 {
++		// we'll specify custom resolution to imitate SNI
++		command = append(command, "--resolve", fmt.Sprintf("%s:%s", address, podIP))
++	}
++	_, stderr, err := e2epod.Exec(f.TContext(ctx), e2epod.ExecOptions{
++		Command:            command,
++		Namespace:          namespace,
++		PodName:            pod.Name,
++		ContainerName:      pod.Spec.Containers[0].Name,
++		CaptureStderr:      true,
++		PreserveWhitespace: true,
++	})
++	framework.Logf("\ncurl stderr:\n%s", stderr)
++	if err != nil {
++		return fmt.Errorf("curl failed to verify the server TLS connection: %w", err)
++	}
++	return nil
++}
++
++func serverDeployment(namespace string) *appsv1.Deployment {
++	d := e2edeployment.NewDeployment("test-server", int32(1), map[string]string{"test-role": "tls-server"}, "tls-server", imageutils.GetE2EImage(imageutils.Agnhost), appsv1.RollingUpdateDeploymentStrategyType)
++	d.Namespace = namespace
++
++	container := &d.Spec.Template.Spec.Containers[0]
++	container.Args = []string{"webhook", "--port=8443", "--tls-cert-file=/run/tls-config/tls.crt", "--tls-private-key-file=/run/tls-config/tls.key"}
++	container.Ports = []v1.ContainerPort{{
++		Name:          "https",
++		ContainerPort: 8443,
++		Protocol:      v1.ProtocolTCP,
++	}}
++	container.VolumeMounts = []v1.VolumeMount{{
++		Name:      "certs",
++		ReadOnly:  true,
++		MountPath: "/run/tls-config",
++	}}
++	d.Spec.Template.Spec.Volumes = []v1.Volume{{
++		Name: "certs",
++		Projected: &v1.ProjectedVolumeSource{
++			Sources: []v1.VolumeProjection{{
++				PodCertificate: &v1.PodCertificateProjection{
++					SignerName:           serviceServingSignerName,
++					KeyType:              "RSA4096",
++					CertificateChainPath: "tls.crt",
++					KeyPath:              "tls.key",
++					UserAnnotations: map[string]string{
++						"kubernetes.io/service-names": "test-service",
++					},
++				},
++			}},
++		},
++	}}
++
++	return d
++}
++
++func modifyServerToAddFQDN(d *appsv1.Deployment) {
++	d.Spec.Template.Spec.Hostname = "test-hostname"
++	d.Spec.Template.Spec.Subdomain = "test-subdomain"
++	d.Spec.Template.Spec.Volumes[0].Projected.Sources[0].PodCertificate.UserAnnotations = map[string]string{"kubernetes.io/add-pod-fqdn": "true"}
++}
++
++func serverService(namespace string) *v1.Service {
++	s := e2eservice.CreateServiceSpec("test-service", "", false, map[string]string{"test-role": "tls-server"})
++	s.Namespace = namespace
++
++	s.Spec.Ports = []v1.ServicePort{{
++		Name:       "https",
++		Port:       443,
++		TargetPort: intstr.FromString("https"),
++		Protocol:   v1.ProtocolTCP,
++	}}
++
++	return s
++}
+diff --git a/test/e2e/feature/feature.go b/test/e2e/feature/feature.go
+index 0e5f6a0e10877..9fd39450cdc7c 100644
+--- a/test/e2e/feature/feature.go
++++ b/test/e2e/feature/feature.go
+@@ -382,6 +382,12 @@ var (
+ 	// the PullSecurityProfile CRI call.
+ 	SecurityProfileOCI = framework.WithFeature(framework.ValidFeatures.Add("SecurityProfileOCI"))
+ 
++	// Owner: sig-auth
++	// Marks tests of the service-serving certificate signer, which need kube-controller-manager
++	// to be given a signer CA keypair and trust bundle (--service-serving-signer-cert,
++	// --service-serving-signer-key and --service-serving-trust-bundle).
++	ServiceServingSigner = framework.WithFeature(framework.ValidFeatures.Add("ServiceServingSigner"))
++
+ 	// Owner: sig-storage
+ 	// KEP: https://kep.k8s.io/3314
+ 	// Tests marked with this feature require:

@@ -1,0 +1,3222 @@
+diff --git a/pkg/api/pod/util_test.go b/pkg/api/pod/util_test.go
+index 1e3fdce7d95d4..31462e552bccf 100644
+--- a/pkg/api/pod/util_test.go
++++ b/pkg/api/pod/util_test.go
+@@ -3444,6 +3444,101 @@ func TestDropSELinuxChangePolicy(t *testing.T) {
+ 	}
+ }
+ 
++func TestDefaultPodLevelResourcesLimitOnly(t *testing.T) {
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, true)
++
++	containersWithResources := []api.Container{
++		{
++			Name: "c1",
++			Resources: api.ResourceRequirements{
++				Requests: api.ResourceList{
++					api.ResourceCPU:    resource.MustParse("100m"),
++					api.ResourceMemory: resource.MustParse("100Mi"),
++				},
++				Limits: api.ResourceList{
++					api.ResourceCPU:    resource.MustParse("100m"),
++					api.ResourceMemory: resource.MustParse("100Mi"),
++				},
++			},
++		},
++	}
++	containersWithHugePages := []api.Container{
++		{
++			Name: "c1",
++			Resources: api.ResourceRequirements{
++				Requests: api.ResourceList{
++					api.ResourceCPU:                   resource.MustParse("100m"),
++					api.ResourceName("hugepages-2Mi"): resource.MustParse("4Mi"),
++					api.ResourceMemory:                resource.MustParse("100Mi"),
++				},
++				Limits: api.ResourceList{
++					api.ResourceCPU:                   resource.MustParse("100m"),
++					api.ResourceName("hugepages-2Mi"): resource.MustParse("4Mi"),
++					api.ResourceMemory:                resource.MustParse("100Mi"),
++				},
++			},
++		},
++	}
++
++	testCases := []struct {
++		name              string
++		containers        []api.Container
++		podResources      *api.ResourceRequirements
++		expectedResources *api.ResourceRequirements
++	}{
++		{
++			// A pod whose only pod-level entry is limits.pids must come out of
++			// defaulting untouched: no requests materialized from container
++			// aggregates, no hugepage limits added.
++			name:         "pids-only pod-level limits are not expanded",
++			containers:   containersWithResources,
++			podResources: &api.ResourceRequirements{Limits: api.ResourceList{api.ResourcePID: resource.MustParse("2048")}},
++			expectedResources: &api.ResourceRequirements{
++				Limits: api.ResourceList{api.ResourcePID: resource.MustParse("2048")},
++			},
++		},
++		{
++			name:         "pids-only pod-level limits with hugepage containers are not expanded",
++			containers:   containersWithHugePages,
++			podResources: &api.ResourceRequirements{Limits: api.ResourceList{api.ResourcePID: resource.MustParse("2048")}},
++			expectedResources: &api.ResourceRequirements{
++				Limits: api.ResourceList{api.ResourcePID: resource.MustParse("2048")},
++			},
++		},
++		{
++			// Control: a pod-level cpu limit still triggers normal defaulting
++			// (requests from container aggregates, then the memory limit from
++			// aggregated container limits).
++			name:         "pod-level cpu limit still defaults requests",
++			containers:   containersWithResources,
++			podResources: &api.ResourceRequirements{Limits: api.ResourceList{api.ResourceCPU: resource.MustParse("200m")}},
++			expectedResources: &api.ResourceRequirements{
++				Requests: api.ResourceList{
++					api.ResourceCPU:    resource.MustParse("100m"),
++					api.ResourceMemory: resource.MustParse("100Mi"),
++				},
++				Limits: api.ResourceList{
++					api.ResourceCPU:    resource.MustParse("200m"),
++					api.ResourceMemory: resource.MustParse("100Mi"),
++				},
++			},
++		},
++	}
++
++	for _, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			pod := &api.Pod{
++				Spec: api.PodSpec{
++					Containers: tc.containers,
++					Resources:  tc.podResources,
++				},
++			}
++			DefaultPodLevelResources(pod)
++			assert.Equal(t, tc.expectedResources, pod.Spec.Resources)
++		})
++	}
++}
++
+ func TestHasAPIReferences(t *testing.T) {
+ 	tests := []struct {
+ 		name            string
+diff --git a/pkg/api/v1/resource/helpers.go b/pkg/api/v1/resource/helpers.go
+index 4b9e1d6694aaf..723ca2d5b4ba3 100644
+--- a/pkg/api/v1/resource/helpers.go
++++ b/pkg/api/v1/resource/helpers.go
+@@ -29,6 +29,13 @@ import (
+ 	"k8s.io/kubernetes/pkg/features"
+ )
+ 
++// MinPodPIDLimit and MaxPodPIDLimit define the valid range for
++// spec.resources.limits.pids.
++const (
++	MinPodPIDLimit = 128
++	MaxPodPIDLimit = 16384
++)
++
+ // GetResourceRequestQuantity finds and returns the request quantity for a specific resource.
+ func GetResourceRequestQuantity(pod *v1.Pod, resourceName v1.ResourceName) resource.Quantity {
+ 	requestQuantity := resource.Quantity{}
+diff --git a/pkg/apis/core/helper/helpers.go b/pkg/apis/core/helper/helpers.go
+index 2e13171964b04..319a8d265d718 100644
+--- a/pkg/apis/core/helper/helpers.go
++++ b/pkg/apis/core/helper/helpers.go
+@@ -328,6 +328,7 @@ var integerResources = sets.New(
+ 	core.ResourcePersistentVolumeClaims,
+ 	core.ResourceServicesNodePorts,
+ 	core.ResourceServicesLoadBalancers,
++	core.ResourcePID,
+ )
+ 
+ // IsIntegerResourceName returns true if the resource is measured in integer values
+diff --git a/pkg/apis/core/helper/helpers_test.go b/pkg/apis/core/helper/helpers_test.go
+index 25494e12b3423..3f37b44f87574 100644
+--- a/pkg/apis/core/helper/helpers_test.go
++++ b/pkg/apis/core/helper/helpers_test.go
+@@ -58,6 +58,7 @@ func TestIsStandardResource(t *testing.T) {
+ 		{"x.y.z", false},
+ 		{"hugepages-2Mi", true},
+ 		{"requests.hugepages-2Mi", true},
++		{"pids", false},
+ 	}
+ 	for i, tc := range testCases {
+ 		if IsStandardResourceName(core.ResourceName(tc.input)) != tc.output {
+@@ -75,6 +76,7 @@ func TestIsStandardContainerResource(t *testing.T) {
+ 		{"memory", true},
+ 		{"disk", false},
+ 		{"hugepages-2Mi", true},
++		{"pids", false},
+ 	}
+ 	for i, tc := range testCases {
+ 		if IsStandardContainerResourceName(core.ResourceName(tc.input)) != tc.output {
+diff --git a/pkg/apis/core/types.go b/pkg/apis/core/types.go
+index cc4d1a4782fac..4289a8252f075 100644
+--- a/pkg/apis/core/types.go
++++ b/pkg/apis/core/types.go
+@@ -6326,6 +6326,14 @@ const (
+ 	// Swap limit, in bytes. Only valid in limits (containers[*].resources.limits.swap
+ 	// and pod.spec.resources.limits.swap); requests.swap is forbidden.
+ 	ResourceSwap ResourceName = "swap"
++	// PID limit for a pod (integer count of processes).
++	// ResourcePID is a pod-level PID limit set via spec.resources.limits.pids.
++	// Valid range: 128-16384. Only limits are accepted; requests.pids is
++	// forbidden. The effective limit enforced by the kubelet is
++	// min(node podPidsLimit, pod pid limit). Requires the PerPodPIDLimit
++	// feature gate and cgroupsv2.
++	// When omitted, the node-level --pod-pids-limit applies.
++	ResourcePID ResourceName = "pids"
+ )
+ 
+ const (
+diff --git a/pkg/apis/core/v1/defaults_test.go b/pkg/apis/core/v1/defaults_test.go
+index 32047b2b6c860..fd61d6aafe122 100644
+--- a/pkg/apis/core/v1/defaults_test.go
++++ b/pkg/apis/core/v1/defaults_test.go
+@@ -1590,6 +1590,48 @@ func TestPodResourcesDefaults(t *testing.T) {
+ 					},
+ 				},
+ 			},
++		}, {
++			// pids is limit-only: a pod whose only pod-level entry is
++			// limits.pids must not have pod-level requests materialized from
++			// container aggregates (that would alter QOS classification).
++			name:                     "pod limits=pids only, container requests=set",
++			podLevelResourcesEnabled: true,
++			containers: []v1.Container{
++				{
++					Resources: v1.ResourceRequirements{
++						Requests: v1.ResourceList{
++							"cpu":    resource.MustParse("2m"),
++							"memory": resource.MustParse("1Mi"),
++						},
++						Limits: v1.ResourceList{
++							"cpu":    resource.MustParse("2m"),
++							"memory": resource.MustParse("1Mi"),
++						},
++					},
++				},
++			},
++			podResources: &v1.ResourceRequirements{
++				Limits: v1.ResourceList{v1.ResourcePID: resource.MustParse("2048")},
++			},
++			expectedPodSpec: v1.PodSpec{
++				Resources: &v1.ResourceRequirements{
++					Limits: v1.ResourceList{v1.ResourcePID: resource.MustParse("2048")},
++				},
++				Containers: []v1.Container{
++					{
++						Resources: v1.ResourceRequirements{
++							Requests: v1.ResourceList{
++								"cpu":    resource.MustParse("2m"),
++								"memory": resource.MustParse("1Mi"),
++							},
++							Limits: v1.ResourceList{
++								"cpu":    resource.MustParse("2m"),
++								"memory": resource.MustParse("1Mi"),
++							},
++						},
++					},
++				},
++			},
+ 		}}
+ 
+ 	for _, tc := range cases {
+diff --git a/pkg/apis/core/v1/helper/qos/qos_test.go b/pkg/apis/core/v1/helper/qos/qos_test.go
+index 1ce2feca5a14c..1160df315516c 100644
+--- a/pkg/apis/core/v1/helper/qos/qos_test.go
++++ b/pkg/apis/core/v1/helper/qos/qos_test.go
+@@ -374,6 +374,62 @@ func TestComputePodQOS(t *testing.T) {
+ 			podLevelResourcesEnabled: true,
+ 			podLevelResourcesFixKubeletQOSClassEnabled: true,
+ 		},
++		{
++			// pids is a limit-only pod-level resource and must not affect QOS:
++			// a pod with only a pod-level pids limit keeps its container-derived class.
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{Name: "guaranteed-with-pod-level-pids-only"},
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{
++						{Name: "guaranteed", Resources: v1.ResourceRequirements{Requests: getResourceList("100m", "100Mi"), Limits: getResourceList("100m", "100Mi")}},
++					},
++					Resources: &v1.ResourceRequirements{
++						Limits: v1.ResourceList{v1.ResourcePID: resource.MustParse("2048")},
++					},
++				},
++			},
++			expected:                 v1.PodQOSGuaranteed,
++			podLevelResourcesEnabled: true,
++			podLevelResourcesFixKubeletQOSClassEnabled: true,
++		},
++		{
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{Name: "burstable-with-pod-level-pids-only"},
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{
++						{Name: "burstable", Resources: v1.ResourceRequirements{Requests: getResourceList("100m", "100Mi"), Limits: getResourceList("200m", "200Mi")}},
++					},
++					Resources: &v1.ResourceRequirements{
++						Limits: v1.ResourceList{v1.ResourcePID: resource.MustParse("2048")},
++					},
++				},
++			},
++			expected:                 v1.PodQOSBurstable,
++			podLevelResourcesEnabled: true,
++			podLevelResourcesFixKubeletQOSClassEnabled: true,
++		},
++		{
++			// pids alongside pod-level cpu/memory keeps the pod-level derivation.
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{Name: "guaranteed-with-pod-level-resources-and-pids"},
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{
++						{Name: "best-effort"},
++					},
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("100m", "100Mi"),
++						Limits: v1.ResourceList{
++							v1.ResourceCPU:    resource.MustParse("100m"),
++							v1.ResourceMemory: resource.MustParse("100Mi"),
++							v1.ResourcePID:    resource.MustParse("2048"),
++						},
++					},
++				},
++			},
++			expected:                 v1.PodQOSGuaranteed,
++			podLevelResourcesEnabled: true,
++			podLevelResourcesFixKubeletQOSClassEnabled: true,
++		},
+ 		{
+ 			pod: &v1.Pod{
+ 				ObjectMeta: metav1.ObjectMeta{Name: "best-effort-with-swap-limits"},
+diff --git a/pkg/apis/core/validation/pod_validation_options.go b/pkg/apis/core/validation/pod_validation_options.go
+index 6591e5dc51b7d..758dc54e9b728 100644
+--- a/pkg/apis/core/validation/pod_validation_options.go
++++ b/pkg/apis/core/validation/pod_validation_options.go
+@@ -47,6 +47,8 @@ type PodValidationOptions struct {
+ 	AllowOnlyRecursiveSELinuxChangePolicy bool
+ 	// Indicates whether PodLevelResources feature is enabled or disabled.
+ 	PodLevelResourcesEnabled bool
++	// Allow pod-level PID limits (spec.resources.limits.pids).
++	AllowPodPIDLimit bool
+ 	// Indicates whether InPlacePodLevelResourcesVerticalScaling feature is enabled
+ 	// or disabled.
+ 	InPlacePodLevelResourcesVerticalScalingEnabled bool
+@@ -200,6 +202,7 @@ func GetValidationOptionsFromPodSpecAndMeta(podSpec, oldPodSpec *core.PodSpec, p
+ 		AllowNamespacedSysctlsForHostNetAndHostIPC:          false,
+ 		AllowNonLocalProjectedTokenPath:                     false,
+ 		PodLevelResourcesEnabled:                            utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources),
++		AllowPodPIDLimit:                                    utilfeature.DefaultFeatureGate.Enabled(features.PerPodPIDLimit),
+ 		AllowInvalidLabelValueInRequiredNodeAffinity:        false,
+ 		AllowMatchLabelKeysInPodTopologySpread:              utilfeature.DefaultFeatureGate.Enabled(features.MatchLabelKeysInPodTopologySpread),
+ 		AllowMatchLabelKeysInPodTopologySpreadSelectorMerge: utilfeature.DefaultFeatureGate.Enabled(features.MatchLabelKeysInPodTopologySpreadSelectorMerge),
+@@ -258,6 +261,9 @@ func GetValidationOptionsFromPodSpecAndMeta(podSpec, oldPodSpec *core.PodSpec, p
+ 			}
+ 		}
+ 
++		// If old pod already has a PID limit, allow it even if the gate is now off
++		opts.AllowPodPIDLimit = opts.AllowPodPIDLimit || podPIDLimitInUse(oldPodSpec)
++
+ 		opts.AllowContainerRestartPolicyRules = opts.AllowContainerRestartPolicyRules || podutil.ContainerRestartRulesInUse(oldPodSpec)
+ 		opts.AllowRestartAllContainers = opts.AllowRestartAllContainers || restartAllContainersActionInUse(oldPodSpec)
+ 
+@@ -382,6 +388,15 @@ func hasMLDSAPodCertificateProjection(volumes []core.Volume) bool {
+ 	return false
+ }
+ 
++// podPIDLimitInUse returns true if the pod spec has a pid limit set at the pod level.
++func podPIDLimitInUse(podSpec *core.PodSpec) bool {
++	if podSpec == nil || podSpec.Resources == nil {
++		return false
++	}
++	_, ok := podSpec.Resources.Limits[core.ResourcePID]
++	return ok
++}
++
+ // GetValidationOptionsFromPodTemplate will return pod validation options for specified template.
+ func GetValidationOptionsFromPodTemplate(podTemplate, oldPodTemplate *core.PodTemplateSpec) PodValidationOptions {
+ 	var newPodSpec, oldPodSpec *core.PodSpec
+diff --git a/pkg/apis/core/validation/pod_validation_options_test.go b/pkg/apis/core/validation/pod_validation_options_test.go
+index e5dee2766d8d0..ec419ce32ba6b 100644
+--- a/pkg/apis/core/validation/pod_validation_options_test.go
++++ b/pkg/apis/core/validation/pod_validation_options_test.go
+@@ -1533,6 +1533,58 @@ func TestValidateAllowInitContainerLimitsExceedingPodLimitsOption(t *testing.T)
+ 	}
+ }
+ 
++func TestValidateAllowPodPIDLimit(t *testing.T) {
++	testCases := []struct {
++		name       string
++		oldPodSpec *core.PodSpec
++		wantOption bool
++	}{
++		{
++			name:       "old pod spec is nil",
++			wantOption: false,
++		},
++		{
++			name:       "old pod spec has no pod-level resources",
++			oldPodSpec: &core.PodSpec{},
++			wantOption: false,
++		},
++		{
++			name: "old pod spec has pod-level resources without pids",
++			oldPodSpec: &core.PodSpec{
++				Resources: &core.ResourceRequirements{
++					Limits: core.ResourceList{core.ResourceCPU: resource.MustParse("100m")},
++				},
++			},
++			wantOption: false,
++		},
++		{
++			name: "old pod spec has a pod-level pid limit",
++			oldPodSpec: &core.PodSpec{
++				Resources: &core.ResourceRequirements{
++					Limits: core.ResourceList{core.ResourcePID: resource.MustParse("2048")},
++				},
++			},
++			wantOption: true,
++		},
++	}
++
++	for _, tc := range testCases {
++		for _, gateEnabled := range []bool{true, false} {
++			t.Run(fmt.Sprintf("%s/gate=%t", tc.name, gateEnabled), func(t *testing.T) {
++				featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PerPodPIDLimit, gateEnabled)
++
++				gotOptions := GetValidationOptionsFromPodSpecAndMeta(&core.PodSpec{}, tc.oldPodSpec, nil, nil)
++				// The gate enables the option; an old pod already using the
++				// field ratchets it on even with the gate disabled.
++				expected := tc.wantOption || gateEnabled
++				if gotOptions.AllowPodPIDLimit != expected {
++					t.Errorf("Got AllowPodPIDLimit=%t, want %t", gotOptions.AllowPodPIDLimit, expected)
++				}
++			})
++		}
++	}
++}
++
+ func TestGetValidationOptionsWorkloadControlledSwap(t *testing.T) {
+ 	containerSwapSpec := &core.PodSpec{
+ 		Containers: []core.Container{
+diff --git a/pkg/apis/core/validation/validation.go b/pkg/apis/core/validation/validation.go
+index 7e01ef80631fd..f9e304179568b 100644
+--- a/pkg/apis/core/validation/validation.go
++++ b/pkg/apis/core/validation/validation.go
+@@ -62,6 +62,7 @@ import (
+ 	podutil "k8s.io/kubernetes/pkg/api/pod"
+ 	apiservice "k8s.io/kubernetes/pkg/api/service"
+ 	podutilv1 "k8s.io/kubernetes/pkg/api/v1/pod"
++	v1resource "k8s.io/kubernetes/pkg/api/v1/resource"
+ 	"k8s.io/kubernetes/pkg/apis/core"
+ 	"k8s.io/kubernetes/pkg/apis/core/helper"
+ 	"k8s.io/kubernetes/pkg/apis/core/helper/qos"
+@@ -6653,7 +6654,7 @@ func ValidatePodResize(newPod, oldPod *core.Pod, opts PodValidationOptions) fiel
+ 		allErrs = append(allErrs, field.Invalid(specPath, newPod.Status.QOSClass, "Pod QOS Class may not change as a result of resizing"))
+ 	}
+ 
+-	if isPodLevelResourcesSet(oldPod) || isPodLevelResourcesSet(newPod) {
++	if hasPodLevelResizeResources(oldPod) || hasPodLevelResizeResources(newPod) {
+ 		// pods with pod-level resources cannot be resized without
+ 		// InPlacePodLevelResourcesVerticalScaling feature gate being enabled.
+ 		if !opts.InPlacePodLevelResourcesVerticalScalingEnabled {
+@@ -6715,9 +6716,16 @@ func ValidatePodResize(newPod, oldPod *core.Pod, opts PodValidationOptions) fiel
+ 	return allErrs
+ }
+ 
+-func isPodLevelResourcesSet(pod *core.Pod) bool {
+-	return pod.Spec.Resources != nil &&
+-		(len(pod.Spec.Resources.Requests)+len(pod.Spec.Resources.Limits) > 0)
++func hasPodLevelResizeResources(pod *core.Pod) bool {
++	if pod.Spec.Resources == nil {
++		return false
++	}
++	if helper.IsPodLevelResourcesSet(pod) {
++		return true
++	}
++	// Swap is resizable without pod-level compute resources, unlike PID limits.
++	_, hasSwapLimit := pod.Spec.Resources.Limits[core.ResourceSwap]
++	return hasSwapLimit
+ }
+ 
+ func isInitContainerResizable(ctr *core.Container) bool {
+@@ -6731,7 +6739,7 @@ func validateResizableSpecChanges(newPod, oldPod *core.Pod, specPath *field.Path
+ 	var allErrs field.ErrorList
+ 
+ 	var mungedPodSpec core.PodSpec
+-	if opts.InPlacePodLevelResourcesVerticalScalingEnabled && (isPodLevelResourcesSet(oldPod) || isPodLevelResourcesSet(newPod)) {
++	if opts.InPlacePodLevelResourcesVerticalScalingEnabled && (hasPodLevelResizeResources(oldPod) || hasPodLevelResizeResources(newPod)) {
+ 		var errs field.ErrorList
+ 		errs, mungedPodSpec = validatePodLevelResourcesResize(newPod, oldPod, specPath, opts)
+ 		allErrs = append(allErrs, errs...)
+@@ -6851,7 +6859,7 @@ func ValidatePodDynamicUpdate(newPod, oldPod *core.Pod, opts PodValidationOption
+ // validateResizeAllowed validates that the pod may be resized.
+ func validateResizeAllowed(newPod, oldPod *core.Pod, specPath *field.Path, opts PodValidationOptions) field.ErrorList {
+ 	var allErrs field.ErrorList
+-	if !opts.InPlacePodLevelResourcesVerticalScalingEnabled && (isPodLevelResourcesSet(oldPod) || isPodLevelResourcesSet(newPod)) {
++	if !opts.InPlacePodLevelResourcesVerticalScalingEnabled && (hasPodLevelResizeResources(oldPod) || hasPodLevelResizeResources(newPod)) {
+ 		allErrs = append(allErrs, field.Forbidden(field.NewPath(""), "resize of pods with pod-level resources is forbidden when InPlacePodLevelResourcesVerticalScalingEnabled feature gate is disabled"))
+ 	}
+ 	return allErrs
+@@ -8627,7 +8635,30 @@ func validateBasicResource(quantity resource.Quantity, fldPath *field.Path) fiel
+ }
+ 
+ func validatePodResourceRequirements(requirements *core.ResourceRequirements, podClaimNames sets.Set[string], fldPath *field.Path, opts PodValidationOptions) field.ErrorList {
+-	return validateResourceRequirements(requirements, validatePodResourceName, podClaimNames, fldPath, opts)
++	allErrs := validateResourceRequirements(requirements, func(resourceName core.ResourceName, fldPath *field.Path, opts PodValidationOptions) field.ErrorList {
++		// pids is not a supported pod-level resource for accounting purposes,
++		// but is accepted here as a pod-level limit; it is validated below.
++		if resourceName == core.ResourcePID {
++			return nil
++		}
++		return validatePodResourceName(resourceName, fldPath, opts)
++	}, podClaimNames, fldPath, opts)
++
++	// PID-specific validation: these checks only apply at the pod level so
++	// that containers never see misleading "pids limit must be between …"
++	// errors when pids is already rejected as a non-standard container resource.
++	limPath := fldPath.Child("limits")
++	for resourceName, quantity := range requirements.Limits {
++		if resourceName == core.ResourcePID {
++			fldPath := limPath.Key(string(resourceName))
++			if !opts.AllowPodPIDLimit {
++				allErrs = append(allErrs, field.Forbidden(fldPath, "requires the PerPodPIDLimit feature gate"))
++				continue
++			}
++			allErrs = append(allErrs, validatePIDResourceValue(resourceName, quantity, fldPath)...)
++		}
++	}
++	return allErrs
+ }
+ 
+ func ValidateContainerResourceRequirements(requirements *core.ResourceRequirements, podClaimNames sets.Set[string], fldPath *field.Path, opts PodValidationOptions) field.ErrorList {
+@@ -8784,6 +8815,18 @@ func validateResourceQuantityHugePageValue(name core.ResourceName, quantity reso
+ 	return nil
+ }
+ 
++// validatePIDResourceValue validates that pids resource values are within the allowed range.
++func validatePIDResourceValue(name core.ResourceName, quantity resource.Quantity, fldPath *field.Path) field.ErrorList {
++	if name != core.ResourcePID {
++		return nil
++	}
++	val := quantity.Value()
++	if val < v1resource.MinPodPIDLimit || val > v1resource.MaxPodPIDLimit {
++		return field.ErrorList{field.Invalid(fldPath, quantity.String(), fmt.Sprintf("pids limit must be between %d and %d", v1resource.MinPodPIDLimit, v1resource.MaxPodPIDLimit))}
++	}
++	return nil
++}
++
+ // validateResourceQuotaScopes ensures that each enumerated hard resource constraint is valid for set of scopes
+ func validateResourceQuotaScopes(resourceQuotaSpec *core.ResourceQuotaSpec, fld *field.Path) field.ErrorList {
+ 	allErrs := field.ErrorList{}
+diff --git a/pkg/apis/core/validation/validation_test.go b/pkg/apis/core/validation/validation_test.go
+index ea320337d5f6f..35a06a19f04ae 100644
+--- a/pkg/apis/core/validation/validation_test.go
++++ b/pkg/apis/core/validation/validation_test.go
+@@ -22652,6 +22652,151 @@ func TestValidateResourceNames(t *testing.T) {
+ 	}
+ }
+ 
++func TestValidateContainerResourceName_PID(t *testing.T) {
++	fldPath := field.NewPath("resources")
++
++	// ValidateContainerResourceName does not consult the PerPodPIDLimit
++	// feature gate: pids is rejected at the container level unconditionally.
++	tests := []struct {
++		name      string
++		resource  core.ResourceName
++		expectErr field.ErrorList
++	}{
++		{
++			name:      "pids rejected at container level",
++			resource:  core.ResourcePID,
++			expectErr: field.ErrorList{field.Invalid(fldPath, core.ResourcePID, "must be a standard resource type or fully qualified")},
++		},
++		{
++			name:     "cpu still works",
++			resource: core.ResourceCPU,
++		},
++	}
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			errs := ValidateContainerResourceName(tc.resource, fldPath)
++			if len(tc.expectErr) > 0 && len(errs) == 0 {
++				t.Errorf("expected error, got none")
++			} else if len(tc.expectErr) == 0 && len(errs) != 0 {
++				t.Errorf("unexpected error(s): %v", errs)
++			} else if len(tc.expectErr) > 0 {
++				if tc.expectErr[0].Error() != errs[0].Error() {
++					t.Errorf("expected error %q, got %q", tc.expectErr[0], errs[0])
++				}
++			}
++		})
++	}
++}
++
++func TestValidateLimitRangeResourceName_PID(t *testing.T) {
++	fldPath := field.NewPath("spec", "limits").Index(0).Child("max")
++
++	for _, limitType := range []core.LimitType{core.LimitTypePod, core.LimitTypeContainer, core.LimitTypePersistentVolumeClaim} {
++		t.Run(string(limitType), func(t *testing.T) {
++			errs := validateLimitRangeResourceName(limitType, core.ResourcePID, fldPath)
++			if len(errs) == 0 {
++				t.Errorf("expected pids to be rejected for LimitRange type %q", limitType)
++			}
++		})
++	}
++}
++
++func TestValidatePodResourceRequirements_PID(t *testing.T) {
++	fldPath := field.NewPath("spec", "resources")
++	limPath := fldPath.Child("limits")
++	reqPath := fldPath.Child("requests")
++
++	tests := []struct {
++		name         string
++		requirements core.ResourceRequirements
++		expectErr    field.ErrorList
++	}{
++		{
++			name: "valid pid limit only",
++			requirements: core.ResourceRequirements{
++				Limits: core.ResourceList{core.ResourcePID: resource.MustParse("2048")},
++			},
++		},
++		{
++			name: "requests.pid is forbidden even when equal to limits",
++			requirements: core.ResourceRequirements{
++				Limits:   core.ResourceList{core.ResourcePID: resource.MustParse("2048")},
++				Requests: core.ResourceList{core.ResourcePID: resource.MustParse("2048")},
++			},
++			expectErr: field.ErrorList{field.Forbidden(reqPath.Key("pids"), "pids may only be specified in limits, not requests")},
++		},
++		{
++			name: "requests.pid alone is forbidden",
++			requirements: core.ResourceRequirements{
++				Requests: core.ResourceList{core.ResourcePID: resource.MustParse("2048")},
++			},
++			expectErr: field.ErrorList{field.Forbidden(reqPath.Key("pids"), "pids may only be specified in limits, not requests")},
++		},
++		{
++			name: "pid below minimum (128) rejected",
++			requirements: core.ResourceRequirements{
++				Limits: core.ResourceList{core.ResourcePID: resource.MustParse("64")},
++			},
++			expectErr: field.ErrorList{field.Invalid(limPath.Key("pids"), "64", fmt.Sprintf("pids limit must be between %d and %d", 128, 16384))},
++		},
++		{
++			name: "pid above maximum (16384) rejected",
++			requirements: core.ResourceRequirements{
++				Limits: core.ResourceList{core.ResourcePID: resource.MustParse("32768")},
++			},
++			expectErr: field.ErrorList{field.Invalid(limPath.Key("pids"), "32768", fmt.Sprintf("pids limit must be between %d and %d", 128, 16384))},
++		},
++		{
++			name: "pid at minimum boundary (128) valid",
++			requirements: core.ResourceRequirements{
++				Limits: core.ResourceList{core.ResourcePID: resource.MustParse("128")},
++			},
++		},
++		{
++			name: "pid at maximum boundary (16384) valid",
++			requirements: core.ResourceRequirements{
++				Limits: core.ResourceList{core.ResourcePID: resource.MustParse("16384")},
++			},
++		},
++		{
++			name: "zero pid value rejected",
++			requirements: core.ResourceRequirements{
++				Limits: core.ResourceList{core.ResourcePID: resource.MustParse("0")},
++			},
++			expectErr: field.ErrorList{field.Invalid(limPath.Key("pids"), "0", fmt.Sprintf("pids limit must be between %d and %d", 128, 16384))},
++		},
++		{
++			name: "negative pid value rejected",
++			requirements: core.ResourceRequirements{
++				Limits: core.ResourceList{core.ResourcePID: resource.MustParse("-1")},
++			},
++			expectErr: field.ErrorList{field.Invalid(limPath.Key("pids"), "-1", "must be greater than or equal to 0")},
++		},
++		{
++			name: "fractional pid value rejected as non-integer",
++			requirements: core.ResourceRequirements{
++				Limits: core.ResourceList{core.ResourcePID: resource.MustParse("2500m")},
++			},
++			expectErr: field.ErrorList{field.Invalid(limPath.Key("pids"), "2500m", "must be an integer")},
++		},
++	}
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			reqs := tc.requirements
++			errs := validatePodResourceRequirements(&reqs, nil, fldPath, PodValidationOptions{AllowPodPIDLimit: true})
++			if len(tc.expectErr) > 0 && len(errs) == 0 {
++				t.Errorf("Unexpected success")
++			} else if len(tc.expectErr) == 0 && len(errs) != 0 {
++				t.Errorf("Unexpected error(s): %v", errs)
++			} else if len(tc.expectErr) > 0 {
++				if tc.expectErr[0].Error() != errs[0].Error() {
++					t.Errorf("Expected error %q, got %q", tc.expectErr[0], errs[0])
++				}
++			}
++		})
++	}
++}
++
+ func TestValidateLimitRangeForLocalStorage(t *testing.T) {
+ 	testCases := []struct {
+ 		name string
+@@ -31914,6 +32059,217 @@ func TestValidatePodResize(t *testing.T) {
+ 	}
+ }
+ 
++func TestValidatePodLevelSwapResize(t *testing.T) {
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.WorkloadControlledSwap, true)
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PerPodPIDLimit, true)
++
++	for _, tc := range []struct {
++		name   string
++		limits core.ResourceList
++	}{
++		{name: "swap only", limits: core.ResourceList{core.ResourceSwap: resource.MustParse("100Mi")}},
++		{name: "swap and pids", limits: core.ResourceList{core.ResourceSwap: resource.MustParse("100Mi"), core.ResourcePID: resource.MustParse("256")}},
++		{name: "swap and memory", limits: core.ResourceList{core.ResourceSwap: resource.MustParse("100Mi"), core.ResourceMemory: resource.MustParse("400Mi")}},
++	} {
++		t.Run(tc.name, func(t *testing.T) {
++			oldPod := podtest.MakePod("pod",
++				podtest.SetContainers(podtest.MakeContainer("container",
++					podtest.SetContainerResources(core.ResourceRequirements{
++						Requests: getResources("100m", "100Mi", "", ""),
++						Limits:   getResources("200m", "200Mi", "", ""),
++					}),
++				)),
++				podtest.SetPodResources(&core.ResourceRequirements{Limits: tc.limits}),
++			)
++			oldPod.Namespace = "ns"
++			oldPod.ResourceVersion = "1"
++			oldPod.Spec.DNSPolicy = core.DNSClusterFirst
++			oldPod.Spec.RestartPolicy = core.RestartPolicyAlways
++			newPod := oldPod.DeepCopy()
++			newPod.ResourceVersion = "2"
++			newPod.Spec.Resources.Limits[core.ResourceSwap] = resource.MustParse("200Mi")
++
++			for name, validator := range map[string]struct {
++				validate            func(*core.Pod, *core.Pod, PodValidationOptions) field.ErrorList
++				resizeDisabledError *field.Error
++			}{
++				"resize": {
++					validate:            ValidatePodResize,
++					resizeDisabledError: field.Forbidden(field.NewPath(""), "resize of pods with pod-level resources is forbidden when InPlacePodLevelResourcesVerticalScalingEnabled feature gate is disabled"),
++				},
++				"dynamic": {
++					validate:            ValidatePodDynamicUpdate,
++					resizeDisabledError: field.Forbidden(field.NewPath("spec"), "pod updates may not change fields other than"),
++				},
++			} {
++				t.Run(name, func(t *testing.T) {
++					opts := PodValidationOptions{
++						InPlacePodLevelResourcesVerticalScalingEnabled: true,
++						PodLevelResourcesEnabled:                       true,
++						AllowWorkloadControlledSwap:                    true,
++						AllowPodPIDLimit:                               true,
++					}
++					if errs := validator.validate(newPod, oldPod, opts); len(errs) != 0 {
++						t.Errorf("pod-level swap resize should be allowed, got: %v", errs)
++					}
++
++					matcher := field.ErrorMatcher{}.ByType().ByField().ByDetailSubstring()
++					opts.InPlacePodLevelResourcesVerticalScalingEnabled = false
++					matcher.Test(t, field.ErrorList{validator.resizeDisabledError}, validator.validate(newPod, oldPod, opts))
++
++					if _, hasPIDLimit := tc.limits[core.ResourcePID]; hasPIDLimit {
++						opts.InPlacePodLevelResourcesVerticalScalingEnabled = true
++						pidResize := newPod.DeepCopy()
++						pidResize.Spec.Resources.Limits[core.ResourcePID] = resource.MustParse("512")
++						matcher.Test(t, field.ErrorList{
++							field.Forbidden(field.NewPath("spec"), "only cpu and memory resources are mutable at pod-level"),
++						}, validator.validate(pidResize, oldPod, opts))
++					}
++				})
++			}
++		})
++	}
++}
++
++// TestValidatePodResize_PIDOnlyPodDoesNotBlockContainerResize verifies that a
++// pod whose only pod-level resource is limits.pids is NOT treated as having
++// pod-level resources for resize purposes.  pids is a limit-only resource that
++// does not participate in QOS, scheduling, or cgroup cpu/memory accounting, so
++// its presence must not gate container-level resize behind the
++// InPlacePodLevelResourcesVerticalScaling feature gate.
++func TestValidatePodResize_PIDOnlyPodDoesNotBlockContainerResize(t *testing.T) {
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PerPodPIDLimit, true)
++
++	oldPod := podtest.MakePod("pod",
++		podtest.SetContainers(podtest.MakeContainer("container",
++			podtest.SetContainerResources(core.ResourceRequirements{
++				Requests: getResources("100m", "100Mi", "", ""),
++				Limits:   getResources("200m", "200Mi", "", ""),
++			}),
++			podtest.SetContainerResizePolicy(
++				core.ContainerResizePolicy{ResourceName: core.ResourceCPU, RestartPolicy: core.NotRequired},
++				core.ContainerResizePolicy{ResourceName: core.ResourceMemory, RestartPolicy: core.NotRequired},
++			),
++		)),
++		podtest.SetPodResources(&core.ResourceRequirements{
++			Limits: core.ResourceList{
++				core.ResourcePID: resource.MustParse("256"),
++			},
++		}),
++	)
++	oldPod.ObjectMeta.Name = "pod"
++	oldPod.ObjectMeta.Namespace = "ns"
++	oldPod.ObjectMeta.ResourceVersion = "1"
++	oldPod.Spec.DNSPolicy = core.DNSClusterFirst
++	oldPod.Spec.RestartPolicy = core.RestartPolicyAlways
++
++	newPod := oldPod.DeepCopy()
++	newPod.ObjectMeta.ResourceVersion = "2"
++	// Resize container CPU from 200m -> 300m.
++	newPod.Spec.Containers[0].Resources.Limits[core.ResourceCPU] = resource.MustParse("300m")
++
++	errs := ValidatePodResize(newPod, oldPod, PodValidationOptions{
++		// Deliberately OFF — the bug was that pids-only pods hit this gate.
++		InPlacePodLevelResourcesVerticalScalingEnabled: false,
++		PodLevelResourcesEnabled:                       true,
++		AllowPodPIDLimit:                               true,
++	})
++	if len(errs) != 0 {
++		t.Errorf("container resize on a pids-only pod should be allowed when InPlacePodLevelResourcesVerticalScaling is off, got: %v", errs)
++	}
++}
++
++// TestValidatePodResize_PIDLimitIsImmutableOnResize verifies that changing
++// spec.resources.limits.pids via a resize request is rejected, even for a
++// pids-only pod that does not trigger the InPlacePodLevelResourcesVerticalScaling
++// gate (since IsPodLevelResourcesSet excludes pids). Such a pod skips
++// validatePodLevelResourcesResize, so the change is caught by the final
++// spec-equality check in ValidatePodResize.
++func TestValidatePodResize_PIDLimitIsImmutableOnResize(t *testing.T) {
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PerPodPIDLimit, true)
++
++	oldPod := podtest.MakePod("pod",
++		podtest.SetContainers(podtest.MakeContainer("container",
++			podtest.SetContainerResources(core.ResourceRequirements{
++				Requests: getResources("100m", "100Mi", "", ""),
++				Limits:   getResources("200m", "200Mi", "", ""),
++			}),
++		)),
++		podtest.SetPodResources(&core.ResourceRequirements{
++			Limits: core.ResourceList{
++				core.ResourcePID: resource.MustParse("256"),
++			},
++		}),
++	)
++	oldPod.ObjectMeta.Name = "pod"
++	oldPod.ObjectMeta.Namespace = "ns"
++	oldPod.ObjectMeta.ResourceVersion = "1"
++	oldPod.Spec.DNSPolicy = core.DNSClusterFirst
++	oldPod.Spec.RestartPolicy = core.RestartPolicyAlways
++
++	newPod := oldPod.DeepCopy()
++	newPod.ObjectMeta.ResourceVersion = "2"
++	// Attempt to resize the pod-level pids limit from 256 -> 512.
++	newPod.Spec.Resources.Limits[core.ResourcePID] = resource.MustParse("512")
++
++	errs := ValidatePodResize(newPod, oldPod, PodValidationOptions{
++		InPlacePodLevelResourcesVerticalScalingEnabled: false,
++		PodLevelResourcesEnabled:                       true,
++		AllowPodPIDLimit:                               true,
++	})
++	if len(errs) == 0 {
++		t.Fatal("expected an error rejecting the pids limit change on resize, got none")
++	}
++	if !strings.Contains(errs.ToAggregate().Error(), "only cpu and memory resources are mutable") {
++		t.Errorf("unexpected error message: %v", errs)
++	}
++}
++
++// TestValidatePodResize_PIDLimitIsImmutableWithPodLevelCPU verifies that a pids
++// change is rejected for a pod that also sets pod-level cpu/memory, which goes
++// through validatePodLevelResourcesResize.
++func TestValidatePodResize_PIDLimitIsImmutableWithPodLevelCPU(t *testing.T) {
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PerPodPIDLimit, true)
++
++	oldPod := podtest.MakePod("pod",
++		podtest.SetContainers(podtest.MakeContainer("container",
++			podtest.SetContainerResources(core.ResourceRequirements{
++				Requests: getResources("100m", "100Mi", "", ""),
++				Limits:   getResources("200m", "200Mi", "", ""),
++			}),
++		)),
++		podtest.SetPodResources(&core.ResourceRequirements{
++			Requests: getResources("200m", "200Mi", "", ""),
++			Limits: core.ResourceList{
++				core.ResourceCPU:    resource.MustParse("400m"),
++				core.ResourceMemory: resource.MustParse("400Mi"),
++				core.ResourcePID:    resource.MustParse("256"),
++			},
++		}),
++	)
++	oldPod.ObjectMeta.Name = "pod"
++	oldPod.ObjectMeta.Namespace = "ns"
++	oldPod.ObjectMeta.ResourceVersion = "1"
++	oldPod.Spec.DNSPolicy = core.DNSClusterFirst
++	oldPod.Spec.RestartPolicy = core.RestartPolicyAlways
++
++	newPod := oldPod.DeepCopy()
++	newPod.ObjectMeta.ResourceVersion = "2"
++	newPod.Spec.Resources.Limits[core.ResourcePID] = resource.MustParse("512")
++
++	errs := ValidatePodResize(newPod, oldPod, PodValidationOptions{
++		InPlacePodLevelResourcesVerticalScalingEnabled: true,
++		PodLevelResourcesEnabled:                       true,
++		AllowPodPIDLimit:                               true,
++	})
++	if len(errs) == 0 {
++		t.Fatal("expected an error rejecting the pids limit change on resize, got none")
++	}
++	if !strings.Contains(errs.ToAggregate().Error(), "only cpu and memory resources are mutable at pod-level") {
++		t.Errorf("unexpected error message: %v", errs)
++	}
++}
++
+ func TestValidateNodeSwapStatus(t *testing.T) {
+ 	makeNode := func(nodeSwapStatus *core.NodeSwapStatus) core.Node {
+ 		node := makeNode("test-node", nil)
+@@ -34529,6 +34885,70 @@ func TestValidatePodDynamicUpdate(t *testing.T) {
+ 	}
+ }
+ 
++func TestValidatePIDResource(t *testing.T) {
++	fldPath := field.NewPath("spec", "resources", "limits").Key("pids")
++
++	tests := []struct {
++		name      string
++		gateOn    bool
++		pidValue  string
++		expectErr field.ErrorList
++	}{
++		{
++			name:     "pid allowed when gate is on, valid value",
++			gateOn:   true,
++			pidValue: "2048",
++		},
++		{
++			name:      "pid rejected when gate is off",
++			gateOn:    false,
++			pidValue:  "2048",
++			expectErr: field.ErrorList{field.Forbidden(fldPath, "requires the PerPodPIDLimit feature gate")},
++		},
++		{
++			name:     "pid at minimum boundary (128)",
++			gateOn:   true,
++			pidValue: "128",
++		},
++		{
++			name:     "pid at maximum boundary (16384)",
++			gateOn:   true,
++			pidValue: "16384",
++		},
++		{
++			name:      "pid below minimum rejected",
++			gateOn:    true,
++			pidValue:  "64",
++			expectErr: field.ErrorList{field.Invalid(fldPath, "64", fmt.Sprintf("pids limit must be between %d and %d", 128, 16384))},
++		},
++		{
++			name:      "pid above maximum rejected",
++			gateOn:    true,
++			pidValue:  "32768",
++			expectErr: field.ErrorList{field.Invalid(fldPath, "32768", fmt.Sprintf("pids limit must be between %d and %d", 128, 16384))},
++		},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			requirements := &core.ResourceRequirements{
++				Limits: core.ResourceList{core.ResourcePID: resource.MustParse(tt.pidValue)},
++			}
++			errs := validatePodResourceRequirements(requirements, nil, field.NewPath("spec", "resources"), PodValidationOptions{AllowPodPIDLimit: tt.gateOn})
++
++			if len(tt.expectErr) > 0 && len(errs) == 0 {
++				t.Errorf("Unexpected success")
++			} else if len(tt.expectErr) == 0 && len(errs) != 0 {
++				t.Errorf("Unexpected error(s): %v", errs)
++			} else if len(tt.expectErr) > 0 {
++				if tt.expectErr[0].Error() != errs[0].Error() {
++					t.Errorf("Expected error %q, got %q", tt.expectErr[0], errs[0])
++				}
++			}
++		})
++	}
++}
++
+ // Container add/remove must remain exclusive to the pods/dynamic subresource.
+ func TestPodUpdateAndResizeForbidContainerAddRemove(t *testing.T) {
+ 	oldPod := podtest.MakePod("pod",
+diff --git a/pkg/features/kube_features.go b/pkg/features/kube_features.go
+index d520a4844d380..4283aeaf27a29 100644
+--- a/pkg/features/kube_features.go
++++ b/pkg/features/kube_features.go
+@@ -877,6 +877,13 @@ const (
+ 	// Enables relisting individual pods on-demand.
+ 	PLEGOnDemandRelist featuregate.Feature = "PLEGOnDemandRelist"
+ 
++	// owner: @BhargaviGudi
++	// kep: https://kep.k8s.io/6063
++	//
++	// Enables per-pod PID limits via spec.resources.limits.pids.
++	// Depends on the PodLevelResources feature gate.
++	PerPodPIDLimit featuregate.Feature = "PerPodPIDLimit"
++
+ 	// owner: @ArvindParekh
+ 	// kep: https://kep.k8s.io/5541
+ 	//
+@@ -1927,6 +1934,10 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 		{Version: version.MustParse("1.37"), Default: true, PreRelease: featuregate.GA, LockToDefault: true}, // remove in v1.40
+ 	},
+ 
++	PerPodPIDLimit: {
++		{Version: version.MustParse("1.38"), Default: false, PreRelease: featuregate.Alpha},
++	},
++
+ 	PersistentVolumeClaimUnusedSinceTime: {
+ 		{Version: version.MustParse("1.36"), Default: false, PreRelease: featuregate.Alpha},
+ 		{Version: version.MustParse("1.37"), Default: true, PreRelease: featuregate.Beta},
+@@ -2743,6 +2754,11 @@ var defaultKubernetesFeatureGateDependencies = map[featuregate.Feature][]feature
+ 
+ 	PLEGOnDemandRelist: {},
+ 
++	// PodLevelResourcesFixKubeletQOSClass is required so that a pod-level
++	// pids limit cannot alter the pod's QOS class through the legacy
++	// pod-level QOS derivation path.
++	PerPodPIDLimit: {PodLevelResources},
++
+ 	PersistentVolumeClaimUnusedSinceTime: {},
+ 
+ 	PodAndContainerStatsFromCRI: {},
+diff --git a/pkg/kubelet/cm/container_manager_linux.go b/pkg/kubelet/cm/container_manager_linux.go
+index dd22cb7862dac..b898a49eae1b5 100644
+--- a/pkg/kubelet/cm/container_manager_linux.go
++++ b/pkg/kubelet/cm/container_manager_linux.go
+@@ -430,6 +430,7 @@ func (cm *containerManagerImpl) NewPodContainerManager() PodContainerManager {
+ 			memoryCapacity:             cm.internalCapacity.Memory().Value(),
+ 			swapCapacity:               cm.internalCapacity.Name(internalSwapResourceName, resource.BinarySI).Value(),
+ 			getSwapControllerAvailable: cm.getSwapControllerAvailable,
++			recorder:                   cm.recorder,
+ 		}
+ 	}
+ 	return &podContainerManagerNoop{
+diff --git a/pkg/kubelet/cm/pod_container_manager_linux.go b/pkg/kubelet/cm/pod_container_manager_linux.go
+index a9492918df4a5..e776054cd40b0 100644
+--- a/pkg/kubelet/cm/pod_container_manager_linux.go
++++ b/pkg/kubelet/cm/pod_container_manager_linux.go
+@@ -28,11 +28,13 @@ import (
+ 	"k8s.io/apimachinery/pkg/types"
+ 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
++	"k8s.io/client-go/tools/record"
+ 	"k8s.io/klog/v2"
+ 	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
+ 	v1qos "k8s.io/kubernetes/pkg/apis/core/v1/helper/qos"
+ 	kubefeatures "k8s.io/kubernetes/pkg/features"
+ 	kubeletconfig "k8s.io/kubernetes/pkg/kubelet/apis/config"
++	kubeevents "k8s.io/kubernetes/pkg/kubelet/events"
+ 	kubetypes "k8s.io/kubernetes/pkg/kubelet/types"
+ )
+ 
+@@ -71,6 +73,8 @@ type podContainerManagerImpl struct {
+ 	swapCapacity   int64
+ 	// getSwapControllerAvailable reports whether the swap cgroup controller is available on the host
+ 	getSwapControllerAvailable func() bool
++	// recorder is used to emit Kubernetes events
++	recorder record.EventRecorder
+ }
+ 
+ var isCgroup2UnifiedMode = libcontainercgroups.IsCgroup2UnifiedMode
+@@ -110,8 +114,21 @@ func (m *podContainerManagerImpl) EnsureExists(logger klog.Logger, pod *v1.Pod)
+ 		if !m.isNodeSwapEnabled() {
+ 			containerConfig.ResourceParameters.Unified = UnifiedWithoutSwap(containerConfig.ResourceParameters.Unified)
+ 		}
+-		if m.podPidsLimit > 0 {
+-			containerConfig.ResourceParameters.PidsLimit = &m.podPidsLimit
++		effectivePidLimit := m.podPidsLimit
++		pidLimitCapped := false
++		var requestedPidLimit int64
++		if utilfeature.DefaultFeatureGate.Enabled(kubefeatures.PerPodPIDLimit) {
++			if podPid := getPodPIDLimit(pod); podPid > 0 {
++				if podPid < effectivePidLimit || effectivePidLimit <= 0 {
++					effectivePidLimit = podPid
++				} else if podPid > effectivePidLimit {
++					pidLimitCapped = true
++					requestedPidLimit = podPid
++				}
++			}
++		}
++		if effectivePidLimit > 0 {
++			containerConfig.ResourceParameters.PidsLimit = &effectivePidLimit
+ 		}
+ 		if enforceMemoryQoS {
+ 			m.applyPodLevelMemoryHigh(pod, containerConfig.ResourceParameters)
+@@ -122,7 +139,14 @@ func (m *podContainerManagerImpl) EnsureExists(logger klog.Logger, pod *v1.Pod)
+ 		if err := m.cgroupManager.Create(logger, containerConfig); err != nil {
+ 			return fmt.Errorf("failed to create container for %v : %v", podContainerName, err)
+ 		}
+-
++		// Report capping only once the limit has actually been applied, so a
++		// failing cgroup creation does not emit misleading (and repeated) events.
++		if pidLimitCapped {
++			logger.V(4).Info("Pod PID limit capped by node podPidsLimit", "pod", klog.KObj(pod), "requested", requestedPidLimit, "effective", effectivePidLimit)
++			m.recorder.Eventf(pod, v1.EventTypeWarning, kubeevents.PIDLimitCapped,
++				"Requested PID limit %d exceeds node podPidsLimit; capped to %d",
++				requestedPidLimit, effectivePidLimit)
++		}
+ 	}
+ 	return nil
+ }
+@@ -451,3 +475,13 @@ func (m *podContainerManagerNoop) GetPodCgroupConfig(_ *v1.Pod, _ v1.ResourceNam
+ func (m *podContainerManagerNoop) SetPodCgroupConfig(_ klog.Logger, _ *v1.Pod, _ *ResourceConfig) error {
+ 	return nil
+ }
++
++// getPodPIDLimit extracts the pod-level PID limit from spec.resources.limits.pids.
++// It returns 0 if the pod does not specify a PID limit.
++func getPodPIDLimit(pod *v1.Pod) int64 {
++	if pod.Spec.Resources == nil {
++		return 0
++	}
++	pid := pod.Spec.Resources.Limits[v1.ResourcePID]
++	return pid.Value()
++}
+diff --git a/pkg/kubelet/cm/pod_container_manager_linux_test.go b/pkg/kubelet/cm/pod_container_manager_linux_test.go
+index 719fd6ae30cbf..b963d95bb4c17 100644
+--- a/pkg/kubelet/cm/pod_container_manager_linux_test.go
++++ b/pkg/kubelet/cm/pod_container_manager_linux_test.go
+@@ -19,6 +19,7 @@ limitations under the License.
+ package cm
+ 
+ import (
++	"fmt"
+ 	"strconv"
+ 	"strings"
+ 	"testing"
+@@ -27,7 +28,9 @@ import (
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
++	"k8s.io/client-go/tools/record"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
++	"k8s.io/klog/v2"
+ 	"k8s.io/klog/v2/ktesting"
+ 	kubefeatures "k8s.io/kubernetes/pkg/features"
+ 	kubetypes "k8s.io/kubernetes/pkg/kubelet/types"
+@@ -349,6 +352,146 @@ func TestPodRequestsWritableCgroups(t *testing.T) {
+ 	}
+ }
+ 
++func TestGetPodPIDLimit(t *testing.T) {
++	tests := []struct {
++		name     string
++		pod      *v1.Pod
++		expected int64
++	}{
++		{
++			name: "no pid limit set",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{
++						{Name: "c1"},
++					},
++				},
++			},
++			expected: 0,
++		},
++		{
++			name: "nil pod resources",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources:  nil,
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			expected: 0,
++		},
++		{
++			name: "pod-level pid limit set",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Limits: v1.ResourceList{
++							v1.ResourcePID: resource.MustParse("2048"),
++						},
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			expected: 2048,
++		},
++		{
++			name: "pod-level resources set but no pid",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Limits: v1.ResourceList{
++							v1.ResourceCPU: resource.MustParse("2"),
++						},
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			expected: 0,
++		},
++		{
++			name: "multiple containers share single pod-level pid limit",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Limits: v1.ResourceList{
++							v1.ResourcePID: resource.MustParse("4096"),
++						},
++					},
++					Containers: []v1.Container{
++						{Name: "app"},
++						{Name: "sidecar"},
++						{Name: "logger"},
++					},
++				},
++			},
++			expected: 4096,
++		},
++		{
++			name: "multiple containers with init containers share pod-level pid limit",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Limits: v1.ResourceList{
++							v1.ResourcePID: resource.MustParse("2048"),
++						},
++					},
++					InitContainers: []v1.Container{
++						{Name: "init1"},
++					},
++					Containers: []v1.Container{
++						{Name: "app"},
++						{Name: "sidecar"},
++					},
++				},
++			},
++			expected: 2048,
++		},
++		{
++			name: "static pod (mirror pod) with pid limit",
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{
++					Name:      "kube-apiserver-master-0",
++					Namespace: "kube-system",
++					Annotations: map[string]string{
++						"kubernetes.io/config.mirror": "abc123",
++					},
++				},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Limits: v1.ResourceList{
++							v1.ResourcePID: resource.MustParse("4096"),
++						},
++					},
++					Containers: []v1.Container{{Name: "kube-apiserver"}},
++				},
++			},
++			expected: 4096,
++		},
++		{
++			name: "static pod without pid limit",
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{
++					Name:      "etcd-master-0",
++					Namespace: "kube-system",
++					Annotations: map[string]string{
++						"kubernetes.io/config.mirror": "def456",
++					},
++				},
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{{Name: "etcd"}},
++				},
++			},
++			expected: 0,
++		},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			result := getPodPIDLimit(tt.pod)
++			require.Equal(t, tt.expected, result)
++		})
++	}
++}
++
+ func TestEnsureExistsWritableCgroupLimits(t *testing.T) {
+ 	tests := []struct {
+ 		name                 string
+@@ -723,3 +866,153 @@ func TestEnsureExistsPodLevelSwapLimit(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// failingCgroupManager is a fakeCgroupManager whose Create always fails.
++type failingCgroupManager struct {
++	fakeCgroupManager
++}
++
++func (f *failingCgroupManager) Create(klog.Logger, *CgroupConfig) error {
++	return fmt.Errorf("cgroup create failed")
++}
++
++func TestEnsureExistsPodPIDLimit(t *testing.T) {
++	tests := []struct {
++		name            string
++		featureEnabled  bool
++		nodePidsLimit   int64
++		podPidsLimit    string // empty means unset
++		expectPidsLimit *int64
++		expectCapped    bool
++	}{
++		{
++			name:            "pod limit below node limit is applied",
++			featureEnabled:  true,
++			nodePidsLimit:   4096,
++			podPidsLimit:    "2048",
++			expectPidsLimit: new(int64(2048)),
++		},
++		{
++			name:            "pod limit above node limit is capped and reported",
++			featureEnabled:  true,
++			nodePidsLimit:   4096,
++			podPidsLimit:    "8192",
++			expectPidsLimit: new(int64(4096)),
++			expectCapped:    true,
++		},
++		{
++			name:            "pod limit equal to node limit is applied without event",
++			featureEnabled:  true,
++			nodePidsLimit:   4096,
++			podPidsLimit:    "4096",
++			expectPidsLimit: new(int64(4096)),
++		},
++		{
++			name:            "pod limit applied when node limit is unlimited",
++			featureEnabled:  true,
++			nodePidsLimit:   -1,
++			podPidsLimit:    "2048",
++			expectPidsLimit: new(int64(2048)),
++		},
++		{
++			name:            "no pod limit falls back to node limit",
++			featureEnabled:  true,
++			nodePidsLimit:   4096,
++			expectPidsLimit: new(int64(4096)),
++		},
++		{
++			name:            "feature disabled ignores pod limit",
++			featureEnabled:  false,
++			nodePidsLimit:   4096,
++			podPidsLimit:    "2048",
++			expectPidsLimit: new(int64(4096)),
++		},
++		{
++			name:           "feature disabled with unlimited node limit sets nothing",
++			featureEnabled: false,
++			nodePidsLimit:  -1,
++			podPidsLimit:   "2048",
++		},
++	}
++
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, kubefeatures.PerPodPIDLimit, tc.featureEnabled)
++			logger, _ := ktesting.NewTestContext(t)
++
++			pod := &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{Name: "test-pod", Namespace: "default", UID: "fake-uid"},
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			}
++			if tc.podPidsLimit != "" {
++				pod.Spec.Resources = &v1.ResourceRequirements{
++					Limits: v1.ResourceList{
++						v1.ResourcePID: resource.MustParse(tc.podPidsLimit),
++					},
++				}
++			}
++
++			fakeRecorder := record.NewFakeRecorder(10)
++			fakeCM := &fakeCgroupManager{}
++			pcm := &podContainerManagerImpl{
++				podPidsLimit:        tc.nodePidsLimit,
++				cgroupManager:       fakeCM,
++				qosContainersInfo:   QOSContainersInfo{Guaranteed: RootCgroupName, Burstable: NewCgroupName(RootCgroupName, "burstable"), BestEffort: NewCgroupName(RootCgroupName, "besteffort")},
++				podContainerManager: NewFakeContainerManager(logger),
++				recorder:            fakeRecorder,
++			}
++
++			require.NoError(t, pcm.EnsureExists(logger, pod))
++			require.Len(t, fakeCM.created, 1)
++			gotPidsLimit := fakeCM.created[0].ResourceParameters.PidsLimit
++			if tc.expectPidsLimit == nil {
++				require.Nil(t, gotPidsLimit)
++			} else {
++				require.NotNil(t, gotPidsLimit)
++				require.Equal(t, *tc.expectPidsLimit, *gotPidsLimit)
++			}
++
++			select {
++			case event := <-fakeRecorder.Events:
++				require.True(t, tc.expectCapped, "unexpected event: %s", event)
++				require.Contains(t, event, "PIDLimitCapped")
++				require.Contains(t, event, tc.podPidsLimit)
++			default:
++				require.False(t, tc.expectCapped, "expected PIDLimitCapped event but none was emitted")
++			}
++		})
++	}
++}
++
++func TestEnsureExistsNoCappedEventOnCreateFailure(t *testing.T) {
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, kubefeatures.PerPodPIDLimit, true)
++	logger, _ := ktesting.NewTestContext(t)
++
++	pod := &v1.Pod{
++		ObjectMeta: metav1.ObjectMeta{Name: "test-pod", Namespace: "default", UID: "fake-uid"},
++		Spec: v1.PodSpec{
++			Resources: &v1.ResourceRequirements{
++				Limits: v1.ResourceList{v1.ResourcePID: resource.MustParse("8192")},
++			},
++			Containers: []v1.Container{{Name: "c1"}},
++		},
++	}
++
++	fakeRecorder := record.NewFakeRecorder(10)
++	pcm := &podContainerManagerImpl{
++		podPidsLimit:        4096,
++		cgroupManager:       &failingCgroupManager{},
++		qosContainersInfo:   QOSContainersInfo{Guaranteed: RootCgroupName, Burstable: NewCgroupName(RootCgroupName, "burstable"), BestEffort: NewCgroupName(RootCgroupName, "besteffort")},
++		podContainerManager: NewFakeContainerManager(logger),
++		recorder:            fakeRecorder,
++	}
++
++	require.Error(t, pcm.EnsureExists(logger, pod))
++	select {
++	case event := <-fakeRecorder.Events:
++		t.Fatalf("no event should be emitted when cgroup creation fails, got: %s", event)
++	default:
++	}
++}
+diff --git a/pkg/kubelet/config/common_test.go b/pkg/kubelet/config/common_test.go
+index d6e9d25158b53..370915df6da67 100644
+--- a/pkg/kubelet/config/common_test.go
++++ b/pkg/kubelet/config/common_test.go
+@@ -25,9 +25,11 @@ import (
+ 	"github.com/stretchr/testify/assert"
+ 
+ 	v1 "k8s.io/api/core/v1"
++	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/types"
++	"k8s.io/apimachinery/pkg/util/validation/field"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	clientscheme "k8s.io/client-go/kubernetes/scheme"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+@@ -532,6 +534,36 @@ func TestGetStaticPodPriorityWarning(t *testing.T) {
+ 	}
+ }
+ 
++func TestValidateStaticPodPIDLimit(t *testing.T) {
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PerPodPIDLimit, true)
++	logger, _ := ktesting.NewTestContext(t)
++	fldPath := field.NewPath("spec", "resources", "limits").Key("pids")
++	matcher := field.ErrorMatcher{}.ByType().ByField().ByDetailSubstring()
++	for _, tc := range []struct {
++		limit   string
++		wantErr string
++	}{
++		{limit: "64", wantErr: "pids limit must be between 128 and 16384"},
++		{limit: "128"},
++		{limit: "16384"},
++		{limit: "32768", wantErr: "pids limit must be between 128 and 16384"},
++		{limit: "128500m", wantErr: "must be an integer"},
++	} {
++		t.Run(tc.limit, func(t *testing.T) {
++			pod := podtest.MakePod("test",
++				podtest.SetPodResources(&core.ResourceRequirements{
++					Limits: core.ResourceList{core.ResourcePID: resource.MustParse(tc.limit)},
++				}),
++			)
++			var wantErrs field.ErrorList
++			if tc.wantErr != "" {
++				wantErrs = field.ErrorList{field.Invalid(fldPath, tc.limit, tc.wantErr)}
++			}
++			matcher.Test(t, wantErrs, validateStaticPod(logger, pod))
++		})
++	}
++}
++
+ func TestDecodeStaticPodRunsDeclarativeValidation(t *testing.T) {
+ 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.EvictionRequestAPI, true)
+ 	logger, _ := ktesting.NewTestContext(t)
+diff --git a/pkg/kubelet/events/event.go b/pkg/kubelet/events/event.go
+index a72e3c488a0ef..3c50df8b01d5b 100644
+--- a/pkg/kubelet/events/event.go
++++ b/pkg/kubelet/events/event.go
+@@ -40,6 +40,7 @@ const (
+ 	ResizeStarted                   = "ResizeStarted"
+ 	ResizeError                     = "ResizeError"
+ 	FailedNodeDeclaredFeaturesCheck = "FailedNodeDeclaredFeaturesCheck"
++	PIDLimitCapped                  = "PIDLimitCapped"
+ 	// SwapLimitNotEnforced is emitted when a pod declares resources.limits.swap
+ 	// but the node cannot honor it (NoSwap, cgroup v1, or no swap controller), or
+ 	// when the LimitedSwap limit of the pod cgroup caps a container's limit.
+diff --git a/pkg/kubelet/eviction/eviction_manager_test.go b/pkg/kubelet/eviction/eviction_manager_test.go
+index 169e8f5f7df53..0eed295f6485e 100644
+--- a/pkg/kubelet/eviction/eviction_manager_test.go
++++ b/pkg/kubelet/eviction/eviction_manager_test.go
+@@ -1150,6 +1150,103 @@ func TestPIDPressure(t *testing.T) {
+ 	}
+ }
+ 
++func TestPIDPressureUnaffectedByPerPodPIDLimits(t *testing.T) {
++	if goruntime.GOOS == "windows" {
++		t.Skip("PID pressure is not supported on Windows")
++	}
++
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PerPodPIDLimit, true)
++
++	tCtx := ktesting.Init(t)
++
++	podWithPIDLimit, podWithPIDLimitStats := makePodWithPIDStats("pod-with-pid-limit", defaultPriority, 600)
++	podWithPIDLimit.Spec.Resources = &v1.ResourceRequirements{
++		Limits: v1.ResourceList{
++			v1.ResourcePID: resource.MustParse("2048"),
++		},
++	}
++
++	podWithoutPIDLimit, podWithoutPIDLimitStats := makePodWithPIDStats("pod-without-pid-limit", defaultPriority, 400)
++
++	podLowPriority, podLowPriorityStats := makePodWithPIDStats("low-priority-pod", lowPriority, 800)
++	podLowPriority.Spec.Resources = &v1.ResourceRequirements{
++		Limits: v1.ResourceList{
++			v1.ResourcePID: resource.MustParse("1024"),
++		},
++	}
++
++	pods := []*v1.Pod{podWithPIDLimit, podWithoutPIDLimit, podLowPriority}
++	podStats := map[*v1.Pod]statsapi.PodStats{
++		podWithPIDLimit:    podWithPIDLimitStats,
++		podWithoutPIDLimit: podWithoutPIDLimitStats,
++		podLowPriority:     podLowPriorityStats,
++	}
++
++	activePodsFunc := func() []*v1.Pod { return pods }
++	fakeClock := testingclock.NewFakeClock(time.Now())
++	podKiller := &mockPodKiller{}
++	diskInfoProvider := &mockDiskInfoProvider{dedicatedImageFs: new(bool)}
++	diskGC := &mockDiskGC{err: nil}
++	nodeRef := &v1.ObjectReference{Kind: "Node", Name: "test", UID: types.UID("test"), Namespace: ""}
++
++	config := Config{
++		MaxPodGracePeriodSeconds: 5,
++		PressureTransitionPeriod: time.Minute * 5,
++		Thresholds: []evictionapi.Threshold{
++			{
++				Signal:   evictionapi.SignalPIDAvailable,
++				Operator: evictionapi.OpLessThan,
++				Value: evictionapi.ThresholdValue{
++					Quantity: quantityMustParse("500"),
++				},
++			},
++		},
++	}
++
++	// Node has 2000 max PIDs, 1500 running = 500 available (at threshold boundary)
++	summaryProvider := &fakeSummaryProvider{result: makePIDStats("2000", "1500", podStats)}
++	manager := &managerImpl{
++		clock:                        fakeClock,
++		killPodFunc:                  podKiller.killPodNow,
++		imageGC:                      diskGC,
++		containerGC:                  diskGC,
++		config:                       config,
++		recorder:                     &record.FakeRecorder{},
++		summaryProvider:              summaryProvider,
++		nodeRef:                      nodeRef,
++		nodeConditionsLastObservedAt: nodeConditionsObservedAt{},
++		thresholdsFirstObservedAt:    thresholdsObservedAt{},
++	}
++
++	// No pressure yet (500 available, threshold < 500)
++	_, err := manager.synchronize(tCtx, diskInfoProvider, activePodsFunc)
++	if err != nil {
++		t.Fatalf("Manager expects no error but got %v", err)
++	}
++	if manager.IsUnderPIDPressure() {
++		t.Fatalf("Manager should not report PID pressure when available PIDs are at threshold boundary")
++	}
++
++	// Induce PID pressure: 1600 running = 400 available (below 500 threshold)
++	fakeClock.Step(1 * time.Minute)
++	summaryProvider.result = makePIDStats("2000", "1600", podStats)
++	_, err = manager.synchronize(tCtx, diskInfoProvider, activePodsFunc)
++	if err != nil {
++		t.Fatalf("Manager expects no error but got %v", err)
++	}
++
++	if !manager.IsUnderPIDPressure() {
++		t.Errorf("Manager should report PID pressure when node-level available PIDs drop below threshold")
++	}
++
++	// Eviction manager should evict the low-priority pod (highest process count
++	// among lowest priority), regardless of whether it has spec.resources.limits.pids
++	if podKiller.pod != podLowPriority {
++		t.Errorf("Manager chose to kill pod: %v, but should have chosen %v (lowest priority, highest PID usage)",
++			podKiller.pod.Name, podLowPriority.Name)
++	}
++}
++
+ func TestAdmitUnderNodeConditions(t *testing.T) {
+ 	tCtx := ktesting.Init(t)
+ 	manager := &managerImpl{}
+diff --git a/pkg/kubelet/lifecycle/features_linux.go b/pkg/kubelet/lifecycle/features_linux.go
+index c4b6c4ec03e71..58c36519f26a3 100644
+--- a/pkg/kubelet/lifecycle/features_linux.go
++++ b/pkg/kubelet/lifecycle/features_linux.go
+@@ -19,12 +19,20 @@ limitations under the License.
+ package lifecycle
+ 
+ import (
++	"fmt"
++
++	libcontainercgroups "github.com/opencontainers/cgroups"
++
+ 	v1 "k8s.io/api/core/v1"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	"k8s.io/component-helpers/resource"
+ 	"k8s.io/kubernetes/pkg/features"
+ )
+ 
++// isCgroupV2 is a package-level variable that defaults to the real cgroup check.
++// Tests can override it to simulate cgroupsv1 environments.
++var isCgroupV2 = libcontainercgroups.IsCgroup2UnifiedMode
++
+ func isPodLevelResourcesSupported(pod *v1.Pod) PodAdmitResult {
+ 	podLevelResourcesEnabled := utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources)
+ 	if resource.IsPodLevelResourcesSet(pod) && !podLevelResourcesEnabled {
+@@ -37,3 +45,31 @@ func isPodLevelResourcesSupported(pod *v1.Pod) PodAdmitResult {
+ 	}
+ 	return PodAdmitResult{Admit: true}
+ }
++
++// Leave range checks to API validation (including static pods) to allow version skew.
++func isPerPodPIDLimitSupported(pod *v1.Pod) PodAdmitResult {
++	if pod.Spec.Resources == nil {
++		return PodAdmitResult{Admit: true}
++	}
++	_, ok := pod.Spec.Resources.Limits[v1.ResourcePID]
++	if !ok {
++		return PodAdmitResult{Admit: true}
++	}
++	// Fail closed: a pod that requested a PID limit must not run without it.
++	// This mirrors isPodLevelResourcesSupported above.
++	if !utilfeature.DefaultFeatureGate.Enabled(features.PerPodPIDLimit) {
++		return PodAdmitResult{
++			Admit:   false,
++			Reason:  PerPodPIDLimitNotAdmittedReason,
++			Message: fmt.Sprintf("pod %s specifies spec.resources.limits.pids, but the PerPodPIDLimit feature gate is disabled on this node", pod.Name),
++		}
++	}
++	if !isCgroupV2() {
++		return PodAdmitResult{
++			Admit:   false,
++			Reason:  PerPodPIDLimitNotAdmittedReason,
++			Message: fmt.Sprintf("per-pod PID limit requires cgroupsv2, but this node is running cgroupsv1; pod %s specifies spec.resources.limits.pids", pod.Name),
++		}
++	}
++	return PodAdmitResult{Admit: true}
++}
+diff --git a/pkg/kubelet/lifecycle/features_linux_test.go b/pkg/kubelet/lifecycle/features_linux_test.go
+new file mode 100644
+index 0000000000000..eb56cb41b81ab
+--- /dev/null
++++ b/pkg/kubelet/lifecycle/features_linux_test.go
+@@ -0,0 +1,164 @@
++//go:build linux
++
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package lifecycle
++
++import (
++	"context"
++	"testing"
++
++	libcontainercgroups "github.com/opencontainers/cgroups"
++
++	v1 "k8s.io/api/core/v1"
++	"k8s.io/apimachinery/pkg/api/resource"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	utilfeature "k8s.io/apiserver/pkg/util/feature"
++	featuregatetesting "k8s.io/component-base/featuregate/testing"
++	"k8s.io/kubernetes/pkg/features"
++)
++
++func TestIsPerPodPIDLimitSupported(t *testing.T) {
++	podWithPIDLimit := &v1.Pod{
++		ObjectMeta: metav1.ObjectMeta{Name: "pid-pod"},
++		Spec: v1.PodSpec{
++			Resources: &v1.ResourceRequirements{
++				Limits: v1.ResourceList{v1.ResourcePID: resource.MustParse("2048")},
++			},
++			Containers: []v1.Container{{Name: "c1"}},
++		},
++	}
++	podWithoutPIDLimit := &v1.Pod{
++		ObjectMeta: metav1.ObjectMeta{Name: "plain-pod"},
++		Spec: v1.PodSpec{
++			Containers: []v1.Container{{Name: "c1"}},
++		},
++	}
++
++	tests := []struct {
++		name          string
++		gateEnabled   bool
++		pod           *v1.Pod
++		mockCgroupsV2 *bool // nil means use real check, non-nil overrides
++		expectAdmit   bool
++	}{
++		{
++			name:        "pod without pid limit admitted with gate on",
++			gateEnabled: true,
++			pod:         podWithoutPIDLimit,
++			expectAdmit: true,
++		},
++		{
++			name:        "pod without pid limit admitted with gate off",
++			gateEnabled: false,
++			pod:         podWithoutPIDLimit,
++			expectAdmit: true,
++		},
++		{
++			name:        "pod with pid limit rejected when gate is off",
++			gateEnabled: false,
++			pod:         podWithPIDLimit,
++			expectAdmit: false,
++		},
++		{
++			name:        "pod with pid limit with gate on admitted iff cgroupsv2",
++			gateEnabled: true,
++			pod:         podWithPIDLimit,
++			// The cgroup mode of the host running the test decides the outcome.
++			expectAdmit: libcontainercgroups.IsCgroup2UnifiedMode(),
++		},
++		{
++			name:          "pod with pid limit rejected on cgroupsv1 (mocked)",
++			gateEnabled:   true,
++			pod:           podWithPIDLimit,
++			mockCgroupsV2: new(bool), // false (zero value) - simulate cgroupsv1
++			expectAdmit:   false,
++		},
++		{
++			name:          "pod with pid limit admitted on cgroupsv2 (mocked)",
++			gateEnabled:   true,
++			pod:           podWithPIDLimit,
++			mockCgroupsV2: new(true), //nolint:modernize // simulate cgroupsv2
++			expectAdmit:   true,
++		},
++		{
++			name:        "pid limit below this kubelet's API range is not revalidated",
++			gateEnabled: true,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{Name: "pid-pod-low"},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Limits: v1.ResourceList{v1.ResourcePID: resource.MustParse("64")},
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			mockCgroupsV2: new(true),
++			expectAdmit:   true,
++		},
++		{
++			name:        "pid limit above this kubelet's API range is not revalidated",
++			gateEnabled: true,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{Name: "pid-pod-high"},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Limits: v1.ResourceList{v1.ResourcePID: resource.MustParse("32768")},
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			mockCgroupsV2: new(true),
++			expectAdmit:   true,
++		},
++	}
++
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PerPodPIDLimit, tc.gateEnabled)
++
++			// Override cgroup check if mock is specified.
++			if tc.mockCgroupsV2 != nil {
++				origIsCgroupV2 := isCgroupV2
++				isCgroupV2 = func() bool { return *tc.mockCgroupsV2 }
++				defer func() { isCgroupV2 = origIsCgroupV2 }()
++			}
++
++			result := isPerPodPIDLimitSupported(tc.pod)
++			if result.Admit != tc.expectAdmit {
++				t.Errorf("expected Admit=%v, got Admit=%v (reason=%q message=%q)", tc.expectAdmit, result.Admit, result.Reason, result.Message)
++			}
++			if !result.Admit && result.Reason != PerPodPIDLimitNotAdmittedReason {
++				t.Errorf("expected reason %q, got %q", PerPodPIDLimitNotAdmittedReason, result.Reason)
++			}
++		})
++	}
++
++	// The pid-limit check must also be reachable through the combined
++	// podFeaturesAdmitHandler, after the pod-level-resources check.
++	t.Run("via podFeaturesAdmitHandler", func(t *testing.T) {
++		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PerPodPIDLimit, false)
++		handler := NewPodFeaturesAdmitHandler()
++		result := handler.Admit(context.Background(), &PodAdmitAttributes{Pod: podWithPIDLimit})
++		if result.Admit {
++			t.Fatal("expected handler to reject pod with pid limit when the gate is disabled")
++		}
++		if result.Reason != PerPodPIDLimitNotAdmittedReason {
++			t.Fatalf("expected reason %q, got %q", PerPodPIDLimitNotAdmittedReason, result.Reason)
++		}
++	})
++}
+diff --git a/pkg/kubelet/lifecycle/features_unsupported.go b/pkg/kubelet/lifecycle/features_unsupported.go
+index f4156a17da95d..9a6928fb6e5ca 100644
+--- a/pkg/kubelet/lifecycle/features_unsupported.go
++++ b/pkg/kubelet/lifecycle/features_unsupported.go
+@@ -34,3 +34,19 @@ func isPodLevelResourcesSupported(pod *v1.Pod) PodAdmitResult {
+ 	}
+ 	return PodAdmitResult{Admit: true}
+ }
++
++func isPerPodPIDLimitSupported(pod *v1.Pod) PodAdmitResult {
++	// This platform can never enforce a pod-level PID limit, so reject
++	// regardless of feature gate state rather than run the pod without its
++	// requested limit.
++	if pod.Spec.Resources != nil {
++		if _, ok := pod.Spec.Resources.Limits[v1.ResourcePID]; ok {
++			return PodAdmitResult{
++				Admit:   false,
++				Reason:  PerPodPIDLimitNotAdmittedReason,
++				Message: "per-pod PID limits are not supported on this platform",
++			}
++		}
++	}
++	return PodAdmitResult{Admit: true}
++}
+diff --git a/pkg/kubelet/lifecycle/features_windows.go b/pkg/kubelet/lifecycle/features_windows.go
+index 5bbc32c379ed2..7bc6fd19b7ffc 100644
+--- a/pkg/kubelet/lifecycle/features_windows.go
++++ b/pkg/kubelet/lifecycle/features_windows.go
+@@ -34,3 +34,18 @@ func isPodLevelResourcesSupported(pod *v1.Pod) PodAdmitResult {
+ 	}
+ 	return PodAdmitResult{Admit: true}
+ }
++
++func isPerPodPIDLimitSupported(pod *v1.Pod) PodAdmitResult {
++	// Windows can never enforce a pod-level PID limit, so reject regardless of
++	// feature gate state rather than run the pod without its requested limit.
++	if pod.Spec.Resources != nil {
++		if _, ok := pod.Spec.Resources.Limits[v1.ResourcePID]; ok {
++			return PodAdmitResult{
++				Admit:   false,
++				Reason:  PerPodPIDLimitNotAdmittedReason,
++				Message: "per-pod PID limits are not supported on Windows",
++			}
++		}
++	}
++	return PodAdmitResult{Admit: true}
++}
+diff --git a/pkg/kubelet/lifecycle/features_windows_test.go b/pkg/kubelet/lifecycle/features_windows_test.go
+new file mode 100644
+index 0000000000000..755ab17467c74
+--- /dev/null
++++ b/pkg/kubelet/lifecycle/features_windows_test.go
+@@ -0,0 +1,64 @@
++//go:build windows
++
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package lifecycle
++
++import (
++	"testing"
++
++	v1 "k8s.io/api/core/v1"
++	"k8s.io/apimachinery/pkg/api/resource"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	utilfeature "k8s.io/apiserver/pkg/util/feature"
++	featuregatetesting "k8s.io/component-base/featuregate/testing"
++	"k8s.io/kubernetes/pkg/features"
++)
++
++func TestIsPerPodPIDLimitSupportedWindows(t *testing.T) {
++	podWithPIDLimit := &v1.Pod{
++		ObjectMeta: metav1.ObjectMeta{Name: "pid-pod"},
++		Spec: v1.PodSpec{
++			Resources: &v1.ResourceRequirements{
++				Limits: v1.ResourceList{v1.ResourcePID: resource.MustParse("2048")},
++			},
++			Containers: []v1.Container{{Name: "c1"}},
++		},
++	}
++	podWithoutPIDLimit := &v1.Pod{
++		ObjectMeta: metav1.ObjectMeta{Name: "plain-pod"},
++		Spec: v1.PodSpec{
++			Containers: []v1.Container{{Name: "c1"}},
++		},
++	}
++
++	// Windows can never enforce pod-level PID limits: pods specifying one are
++	// rejected regardless of feature gate state.
++	for _, gateEnabled := range []bool{true, false} {
++		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PerPodPIDLimit, gateEnabled)
++
++		if result := isPerPodPIDLimitSupported(podWithPIDLimit); result.Admit {
++			t.Errorf("gate=%t: expected pod with pid limit to be rejected on Windows", gateEnabled)
++		} else if result.Reason != PerPodPIDLimitNotAdmittedReason {
++			t.Errorf("gate=%t: expected reason %q, got %q", gateEnabled, PerPodPIDLimitNotAdmittedReason, result.Reason)
++		}
++
++		if result := isPerPodPIDLimitSupported(podWithoutPIDLimit); !result.Admit {
++			t.Errorf("gate=%t: expected pod without pid limit to be admitted, got reason %q", gateEnabled, result.Reason)
++		}
++	}
++}
+diff --git a/pkg/kubelet/lifecycle/handlers.go b/pkg/kubelet/lifecycle/handlers.go
+index b6da983686948..c47bc03a43891 100644
+--- a/pkg/kubelet/lifecycle/handlers.go
++++ b/pkg/kubelet/lifecycle/handlers.go
+@@ -45,6 +45,7 @@ const (
+ 
+ 	AppArmorNotAdmittedReason          = "AppArmor"
+ 	PodLevelResourcesNotAdmittedReason = "PodLevelResourcesNotSupported"
++	PerPodPIDLimitNotAdmittedReason    = "PerPodPIDLimitNotSupported"
+ 
+ 	// Reasons for pod features admission failure
+ 	PodFeatureUnsupported = "PodFeatureUnsupported"
+@@ -267,7 +268,10 @@ func NewPodFeaturesAdmitHandler() PodAdmitHandler {
+ type podFeaturesAdmitHandler struct{}
+ 
+ func (h *podFeaturesAdmitHandler) Admit(_ context.Context, attrs *PodAdmitAttributes) PodAdmitResult {
+-	return isPodLevelResourcesSupported(attrs.Pod)
++	if result := isPodLevelResourcesSupported(attrs.Pod); !result.Admit {
++		return result
++	}
++	return isPerPodPIDLimitSupported(attrs.Pod)
+ }
+ 
+ // declaredFeaturesAdmitHandler is a PodAdmitHandler that checks a pod's feature requirements.
+diff --git a/pkg/quota/v1/evaluator/core/pods_test.go b/pkg/quota/v1/evaluator/core/pods_test.go
+index 7941b9de19195..adf9bf059272f 100644
+--- a/pkg/quota/v1/evaluator/core/pods_test.go
++++ b/pkg/quota/v1/evaluator/core/pods_test.go
+@@ -361,6 +361,25 @@ func TestPodConstraintsFunc(t *testing.T) {
+ 			podLevelResourcesEnabled: true,
+ 			err:                      `must specify cpu for: foo; memory for: foo`,
+ 		},
++		"pod-level pids limit only does not bypass required container resources": {
++			// pids is limit-only and does not participate in requests
++			// accounting, so its presence at the pod level must not skip the
++			// enforcement that containers explicitly request quota'd resources.
++			pod: &api.Pod{
++				Spec: api.PodSpec{
++					Resources: &api.ResourceRequirements{
++						Limits: api.ResourceList{api.ResourcePID: resource.MustParse("2048")},
++					},
++					Containers: []api.Container{{
++						Name:      "foo",
++						Resources: api.ResourceRequirements{},
++					}},
++				},
++			},
++			required:                 []corev1.ResourceName{corev1.ResourceCPU},
++			podLevelResourcesEnabled: true,
++			err:                      `must specify cpu for: foo`,
++		},
+ 	}
+ 	evaluator := NewPodEvaluator(nil, clock.RealClock{})
+ 	for testName, test := range testCases {
+diff --git a/staging/src/k8s.io/api/core/v1/types.go b/staging/src/k8s.io/api/core/v1/types.go
+index b1791b5154fa3..9d4c072c5a485 100644
+--- a/staging/src/k8s.io/api/core/v1/types.go
++++ b/staging/src/k8s.io/api/core/v1/types.go
+@@ -7676,6 +7676,14 @@ const (
+ 	// Swap limit, in bytes. Only valid in limits (containers[*].resources.limits.swap
+ 	// and pod.spec.resources.limits.swap); requests.swap is forbidden.
+ 	ResourceSwap ResourceName = "swap"
++	// PID limit for a pod (integer count of processes).
++	// ResourcePID is a pod-level PID limit set via spec.resources.limits.pids.
++	// Valid range: 128-16384.
++	// Only limits are accepted; requests.pids is forbidden. The effective
++	// limit enforced by the kubelet is min(node podPidsLimit, pod pid limit).
++	// Requires the PerPodPIDLimit feature gate and cgroupsv2.
++	// When omitted, the node-level --pod-pids-limit applies.
++	ResourcePID ResourceName = "pids"
+ )
+ 
+ const (
+diff --git a/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/perpodpidlimit/feature.go b/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/perpodpidlimit/feature.go
+new file mode 100644
+index 0000000000000..4d3391e0cde15
+--- /dev/null
++++ b/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/perpodpidlimit/feature.go
+@@ -0,0 +1,65 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package perpodpidlimit
++
++import (
++	v1 "k8s.io/api/core/v1"
++	"k8s.io/apimachinery/pkg/util/version"
++	"k8s.io/component-helpers/nodedeclaredfeatures/types"
++)
++
++var _ types.Feature = &perPodPIDLimitFeature{}
++
++const (
++	PerPodPIDLimitFeatureGate = "PerPodPIDLimit"
++)
++
++// Feature is the implementation of the PerPodPIDLimit declared feature.
++var Feature = &perPodPIDLimitFeature{}
++
++type perPodPIDLimitFeature struct{}
++
++func (f *perPodPIDLimitFeature) Name() string {
++	return PerPodPIDLimitFeatureGate
++}
++
++func (f *perPodPIDLimitFeature) Requirements() *types.FeatureRequirements {
++	return &types.FeatureRequirements{
++		EnabledFeatureGates: []string{PerPodPIDLimitFeatureGate},
++	}
++}
++
++func (f *perPodPIDLimitFeature) Discover(cfg *types.NodeConfiguration) bool {
++	return cfg.FeatureGates.Enabled(PerPodPIDLimitFeatureGate)
++}
++
++func (f *perPodPIDLimitFeature) InferForScheduling(podInfo *types.PodInfo) bool {
++	if podInfo.Spec.Resources == nil {
++		return false
++	}
++	_, hasPID := podInfo.Spec.Resources.Limits[v1.ResourcePID]
++	return hasPID
++}
++
++func (f *perPodPIDLimitFeature) InferForUpdate(oldPodInfo, newPodInfo *types.PodInfo) bool {
++	// PID limits are immutable after pod creation.
++	return false
++}
++
++func (f *perPodPIDLimitFeature) MaxVersion() *version.Version {
++	return nil
++}
+diff --git a/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/perpodpidlimit/feature_test.go b/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/perpodpidlimit/feature_test.go
+new file mode 100644
+index 0000000000000..663e71e90e1cd
+--- /dev/null
++++ b/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/perpodpidlimit/feature_test.go
+@@ -0,0 +1,151 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package perpodpidlimit
++
++import (
++	"testing"
++
++	v1 "k8s.io/api/core/v1"
++	"k8s.io/apimachinery/pkg/api/resource"
++	"k8s.io/component-helpers/nodedeclaredfeatures/types"
++)
++
++func TestPerPodPIDLimitFeature_Requirements(t *testing.T) {
++	feature := &perPodPIDLimitFeature{}
++	reqs := feature.Requirements()
++	if reqs == nil {
++		t.Fatalf("Feature %s returned nil Requirements", feature.Name())
++	}
++	if len(reqs.EnabledFeatureGates) != 1 || reqs.EnabledFeatureGates[0] != PerPodPIDLimitFeatureGate {
++		t.Fatalf("Feature %s Requirements should declare exactly the %s feature gate", feature.Name(), PerPodPIDLimitFeatureGate)
++	}
++}
++
++func TestPerPodPIDLimitFeature_Discover(t *testing.T) {
++	tests := []struct {
++		name        string
++		featureGate bool
++		expected    bool
++	}{
++		{
++			name:        "GateEnabled",
++			featureGate: true,
++			expected:    true,
++		},
++		{
++			name:        "GateDisabled",
++			featureGate: false,
++			expected:    false,
++		},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			cfg := &types.NodeConfiguration{
++				FeatureGates: types.FeatureGateMap{PerPodPIDLimitFeatureGate: tt.featureGate},
++			}
++			if got := Feature.Discover(cfg); got != tt.expected {
++				t.Fatalf("Discover() = %v, want %v", got, tt.expected)
++			}
++		})
++	}
++}
++
++func TestPerPodPIDLimitFeature_InferForScheduling(t *testing.T) {
++	tests := []struct {
++		name     string
++		podInfo  *types.PodInfo
++		expected bool
++	}{
++		{
++			name: "PodWithPIDLimit",
++			podInfo: &types.PodInfo{
++				Spec: &v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Limits: v1.ResourceList{v1.ResourcePID: resource.MustParse("2048")},
++					},
++				},
++			},
++			expected: true,
++		},
++		{
++			name: "PodWithoutPIDLimit",
++			podInfo: &types.PodInfo{
++				Spec: &v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Limits: v1.ResourceList{v1.ResourceCPU: resource.MustParse("1")},
++					},
++				},
++			},
++			expected: false,
++		},
++		{
++			name: "PodWithNilResources",
++			podInfo: &types.PodInfo{
++				Spec: &v1.PodSpec{},
++			},
++			expected: false,
++		},
++		{
++			name: "PodWithEmptyLimits",
++			podInfo: &types.PodInfo{
++				Spec: &v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Limits: v1.ResourceList{},
++					},
++				},
++			},
++			expected: false,
++		},
++		{
++			name: "PodWithPIDAndOtherLimits",
++			podInfo: &types.PodInfo{
++				Spec: &v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Limits: v1.ResourceList{
++							v1.ResourceCPU: resource.MustParse("2"),
++							v1.ResourcePID: resource.MustParse("4096"),
++						},
++					},
++				},
++			},
++			expected: true,
++		},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			if got := Feature.InferForScheduling(tt.podInfo); got != tt.expected {
++				t.Fatalf("InferForScheduling() = %v, want %v", got, tt.expected)
++			}
++		})
++	}
++}
++
++func TestPerPodPIDLimitFeature_InferForUpdate(t *testing.T) {
++	oldPodInfo := &types.PodInfo{Spec: &v1.PodSpec{}}
++	newPodInfo := &types.PodInfo{
++		Spec: &v1.PodSpec{
++			Resources: &v1.ResourceRequirements{
++				Limits: v1.ResourceList{v1.ResourcePID: resource.MustParse("2048")},
++			},
++		},
++	}
++	if Feature.InferForUpdate(oldPodInfo, newPodInfo) {
++		t.Fatal("InferForUpdate should always return false (PID limits are immutable)")
++	}
++}
+diff --git a/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/registry.go b/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/registry.go
+index 92113f0012b70..d04c9ccb2eeb8 100644
+--- a/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/registry.go
++++ b/staging/src/k8s.io/component-helpers/nodedeclaredfeatures/features/registry.go
+@@ -24,6 +24,7 @@ import (
+ 	"k8s.io/component-helpers/nodedeclaredfeatures/features/extendwebsocketstokubelet"
+ 	"k8s.io/component-helpers/nodedeclaredfeatures/features/inplacepodresize"
+ 	"k8s.io/component-helpers/nodedeclaredfeatures/features/networkisolatedpods"
++	"k8s.io/component-helpers/nodedeclaredfeatures/features/perpodpidlimit"
+ 	"k8s.io/component-helpers/nodedeclaredfeatures/features/podcertificatesmldsa"
+ 	"k8s.io/component-helpers/nodedeclaredfeatures/features/restartallcontainers"
+ 	"k8s.io/component-helpers/nodedeclaredfeatures/features/securityprofileoci"
+@@ -41,6 +42,7 @@ var AllFeatures = []types.Feature{
+ 	extendwebsocketstokubelet.Feature,
+ 	inplacepodresize.NonSidecarInitContainerResizeFeature,
+ 	inplacepodresize.MemoryBackedVolumesResizeFeature,
++	perpodpidlimit.Feature,
+ 	usernamespaceshostnetwork.Feature,
+ 	dranodeallocatableresources.Feature,
+ 	volumebindmountoptions.Feature,
+diff --git a/staging/src/k8s.io/component-helpers/resource/helpers.go b/staging/src/k8s.io/component-helpers/resource/helpers.go
+index 105fa96373277..b5c029880e8e1 100644
+--- a/staging/src/k8s.io/component-helpers/resource/helpers.go
++++ b/staging/src/k8s.io/component-helpers/resource/helpers.go
+@@ -62,17 +62,10 @@ type PodResourcesOptions struct {
+ 	UseExtraNodeAllocatableResources bool
+ }
+ 
+-var supportedPodLevelResources = sets.New(v1.ResourceCPU, v1.ResourceMemory)
+-
+-// limitOnlyResources are resources that only support cgroup limits (e.g. swap).
+-// Requests must not be set and must not be defaulted from limits for these resources.
+-// Keeping limitOnlyResources disjoint from supportedPodLevelResources and
+-// standardContainerResources ensures that QoS, PodRequests/PodLimits aggregation,
+-// defaultPodRequests, LimitRange, and ResourceQuota invariants remain untouched for all callers.
+-var limitOnlyResources = sets.New(v1.ResourceSwap)
++var supportedPodLevelResources = sets.New(v1.ResourceCPU, v1.ResourceMemory, v1.ResourceHugePagesPrefix)
+ 
+ func SupportedPodLevelResources() sets.Set[v1.ResourceName] {
+-	return supportedPodLevelResources.Clone().Insert(v1.ResourceHugePagesPrefix)
++	return supportedPodLevelResources.Clone()
+ }
+ 
+ // IsSupportedPodLevelResources checks if a given resource is supported by pod-level
+@@ -82,12 +75,6 @@ func IsSupportedPodLevelResource(name v1.ResourceName) bool {
+ 	return supportedPodLevelResources.Has(name) || strings.HasPrefix(string(name), v1.ResourceHugePagesPrefix)
+ }
+ 
+-// IsLimitOnlyResource returns true for resources that only support limits
+-// (e.g. swap). Requests must not be set or defaulted for these resources.
+-func IsLimitOnlyResource(name v1.ResourceName) bool {
+-	return limitOnlyResources.Has(name)
+-}
+-
+ // IsPodLevelResourcesSet check if PodLevelResources pod-level resources are set.
+ // It returns true if either the Requests or Limits maps are non-empty.
+ // Note: keep this in sync with k8s.io/kubernetes/pkg/apis/core/helper.IsPodLevelResourcesSet
+@@ -155,6 +142,19 @@ func IsPodLevelLimitsSet(pod *v1.Pod) bool {
+ 	return false
+ }
+ 
++// limitOnlyResources are resources that only support cgroup limits (e.g. swap, pids).
++// Requests must not be set and must not be defaulted from limits for these resources.
++// Keeping limitOnlyResources disjoint from supportedPodLevelResources and
++// standardContainerResources ensures that QoS, PodRequests/PodLimits aggregation,
++// defaultPodRequests, LimitRange, and ResourceQuota invariants remain untouched for all callers.
++var limitOnlyResources = sets.New(v1.ResourceSwap, v1.ResourcePID)
++
++// IsLimitOnlyResource returns true for resources that only support limits
++// (e.g. swap, pids). Requests must not be set or defaulted for these resources.
++func IsLimitOnlyResource(name v1.ResourceName) bool {
++	return limitOnlyResources.Has(name)
++}
++
+ // PodRequests computes the total pod requests per the PodResourcesOptions supplied.
+ // If PodResourcesOptions is nil, then the requests are returned including pod overhead.
+ // If the PodLevelResources feature is enabled AND the pod-level resources are set,
+diff --git a/staging/src/k8s.io/component-helpers/resource/helpers_test.go b/staging/src/k8s.io/component-helpers/resource/helpers_test.go
+index ce89bb48cc3e6..e39568d2239c2 100644
+--- a/staging/src/k8s.io/component-helpers/resource/helpers_test.go
++++ b/staging/src/k8s.io/component-helpers/resource/helpers_test.go
+@@ -1677,6 +1677,26 @@ func TestIsPodLevelResourcesSet(t *testing.T) {
+ 			},
+ 			expected: true,
+ 		},
++		{
++			// pids is limit-only and not a supported pod-level resource: on its
++			// own it must not flip a pod onto pod-level resource code paths
++			// (QOS, quota, cgroup cpu/memory computations).
++			name: "only limit-only resource (pids) limits set",
++			podResources: &v1.ResourceRequirements{
++				Limits: v1.ResourceList{v1.ResourcePID: resource.MustParse("2048")},
++			},
++			expected: false,
++		},
++		{
++			name: "limit-only resource (pids) alongside supported resource limits set",
++			podResources: &v1.ResourceRequirements{
++				Limits: v1.ResourceList{
++					v1.ResourcePID: resource.MustParse("2048"),
++					v1.ResourceCPU: resource.MustParse("1m"),
++				},
++			},
++			expected: true,
++		},
+ 	}
+ 
+ 	for _, tc := range testCases {
+@@ -1690,6 +1710,64 @@ func TestIsPodLevelResourcesSet(t *testing.T) {
+ 
+ }
+ 
++func TestPodResourcesWithPIDLimit(t *testing.T) {
++	// pids is limit-only and non-accountable: it must never surface in the
++	// PodRequests/PodLimits aggregation helpers, whether it is the only
++	// pod-level entry or set alongside cpu/memory.
++	containerResources := v1.ResourceRequirements{
++		Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("100m")},
++		Limits:   v1.ResourceList{v1.ResourceCPU: resource.MustParse("100m")},
++	}
++
++	testCases := []struct {
++		name            string
++		podResources    *v1.ResourceRequirements
++		expectedCPULims string
++	}{
++		{
++			name: "pids-only pod-level limits",
++			podResources: &v1.ResourceRequirements{
++				Limits: v1.ResourceList{v1.ResourcePID: resource.MustParse("2048")},
++			},
++			expectedCPULims: "100m", // aggregated from containers; pod-level branch not taken
++		},
++		{
++			name: "pids alongside pod-level cpu limits",
++			podResources: &v1.ResourceRequirements{
++				Limits: v1.ResourceList{
++					v1.ResourceCPU: resource.MustParse("200m"),
++					v1.ResourcePID: resource.MustParse("2048"),
++				},
++			},
++			expectedCPULims: "200m", // pod-level limit wins; pids still excluded
++		},
++	}
++
++	for _, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			pod := &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources:  tc.podResources,
++					Containers: []v1.Container{{Name: "c1", Resources: containerResources}},
++				},
++			}
++
++			requests := PodRequests(pod, PodResourcesOptions{})
++			if _, ok := requests[v1.ResourcePID]; ok {
++				t.Errorf("PodRequests must never contain pids, got: %v", requests)
++			}
++
++			limits := PodLimits(pod, PodResourcesOptions{})
++			if _, ok := limits[v1.ResourcePID]; ok {
++				t.Errorf("PodLimits must not contain the limit-only pids resource, got: %v", limits)
++			}
++			if cpu := limits[v1.ResourceCPU]; cpu.String() != tc.expectedCPULims {
++				t.Errorf("expected cpu limit %s, got %s", tc.expectedCPULims, cpu.String())
++			}
++		})
++	}
++}
++
+ func TestIsPodLevelLimitsSet(t *testing.T) {
+ 	testCases := []struct {
+ 		name         string
+@@ -3253,6 +3331,13 @@ func TestIsSupportedPodLevelResource(t *testing.T) {
+ 			resource: v1.ResourceHugePagesPrefix + "1Gi",
+ 			expected: true,
+ 		},
++		{
++			// pids is limit-only and deliberately not a supported pod-level
++			// resource, so it never feeds pod-level accounting.
++			name:     v1.ResourcePID.String(),
++			resource: v1.ResourcePID,
++			expected: false,
++		},
+ 	}
+ 	for _, tc := range testCases {
+ 		t.Run(tc.name, func(t *testing.T) {
+@@ -3263,6 +3348,29 @@ func TestIsSupportedPodLevelResource(t *testing.T) {
+ 	}
+ }
+ 
++func TestIsLimitOnlyResource(t *testing.T) {
++	testCases := []struct {
++		resource v1.ResourceName
++		expected bool
++	}{
++		{resource: v1.ResourcePID, expected: true},
++		{resource: v1.ResourceCPU, expected: false},
++		{resource: v1.ResourceMemory, expected: false},
++		{resource: v1.ResourceEphemeralStorage, expected: false},
++		{resource: v1.ResourceHugePagesPrefix + "2Mi", expected: false},
++	}
++	for _, tc := range testCases {
++		t.Run(tc.resource.String(), func(t *testing.T) {
++			if got := IsLimitOnlyResource(tc.resource); got != tc.expected {
++				t.Errorf("IsLimitOnlyResource(%s): got=%t, want=%t", tc.resource, got, tc.expected)
++			}
++			if tc.expected && IsSupportedPodLevelResource(tc.resource) {
++				t.Errorf("limit-only resource %s must not be a supported pod-level resource", tc.resource)
++			}
++		})
++	}
++}
++
+ var hugePageResource1Gi = v1.ResourceName(v1.ResourceHugePagesPrefix + "1Gi")
+ 
+ func TestPodRequestsAndLimitsWithDRA(t *testing.T) {
+diff --git a/test/compatibility_lifecycle/reference/feature_list.md b/test/compatibility_lifecycle/reference/feature_list.md
+index 9794b06db9081..b318d11bea8fa 100644
+--- a/test/compatibility_lifecycle/reference/feature_list.md
++++ b/test/compatibility_lifecycle/reference/feature_list.md
+@@ -169,6 +169,7 @@
+ | OpenAPIV2LazyBuild | :ballot_box_with_check:&nbsp;1.38+ |  |  | 1.38– |  |  |  | [code](https://cs.k8s.io/?q=%5CbOpenAPIV2LazyBuild%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbOpenAPIV2LazyBuild%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | OpportunisticBatching | :ballot_box_with_check:&nbsp;1.35+ |  |  | 1.35– |  |  |  | [code](https://cs.k8s.io/?q=%5CbOpportunisticBatching%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbOpportunisticBatching%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | PLEGOnDemandRelist | :ballot_box_with_check:&nbsp;1.36+ | :closed_lock_with_key:&nbsp;1.37+ |  | 1.36 | 1.37– |  |  | [code](https://cs.k8s.io/?q=%5CbPLEGOnDemandRelist%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPLEGOnDemandRelist%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
++| PerPodPIDLimit |  |  | 1.38– |  |  |  | PodLevelResources | [code](https://cs.k8s.io/?q=%5CbPerPodPIDLimit%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPerPodPIDLimit%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | PersistentVolumeClaimUnusedSinceTime | :ballot_box_with_check:&nbsp;1.37+ |  | 1.36 | 1.37– |  |  |  | [code](https://cs.k8s.io/?q=%5CbPersistentVolumeClaimUnusedSinceTime%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPersistentVolumeClaimUnusedSinceTime%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | PodAndContainerStatsFromCRI |  |  | 1.23–1.36 | 1.37– |  |  |  | [code](https://cs.k8s.io/?q=%5CbPodAndContainerStatsFromCRI%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPodAndContainerStatsFromCRI%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | PodCertificateMLDSA | :ballot_box_with_check:&nbsp;1.38+ |  |  | 1.38– |  |  |  | [code](https://cs.k8s.io/?q=%5CbPodCertificateMLDSA%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPodCertificateMLDSA%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+diff --git a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+index 3cf3e566ad30f..ee09a5eb5110d 100644
+--- a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
++++ b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+@@ -1512,6 +1512,12 @@
+     lockToDefault: false
+     preRelease: Beta
+     version: "1.35"
++- name: PerPodPIDLimit
++  versionedSpecs:
++  - default: false
++    lockToDefault: false
++    preRelease: Alpha
++    version: "1.38"
+ - name: PersistentVolumeClaimUnusedSinceTime
+   versionedSpecs:
+   - default: false
+diff --git a/test/e2e_node/pids_test.go b/test/e2e_node/pids_test.go
+index 84a7b118d0358..1cf3123f0e8a0 100644
+--- a/test/e2e_node/pids_test.go
++++ b/test/e2e_node/pids_test.go
+@@ -19,6 +19,11 @@ package e2enode
+ import (
+ 	"context"
+ 	"fmt"
++	"os"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"time"
+ 
+ 	v1 "k8s.io/api/core/v1"
+ 	"k8s.io/apimachinery/pkg/api/resource"
+@@ -26,13 +31,18 @@ import (
+ 	"k8s.io/apimachinery/pkg/util/uuid"
+ 	admissionapi "k8s.io/pod-security-admission/api"
+ 
++	"k8s.io/kubernetes/pkg/features"
+ 	kubeletconfig "k8s.io/kubernetes/pkg/kubelet/apis/config"
+ 	"k8s.io/kubernetes/pkg/kubelet/cm"
++	"k8s.io/kubernetes/test/e2e/feature"
+ 	"k8s.io/kubernetes/test/e2e/framework"
+ 	e2epod "k8s.io/kubernetes/test/e2e/framework/pod"
++	e2eskipper "k8s.io/kubernetes/test/e2e/framework/skipper"
++	testutils "k8s.io/kubernetes/test/utils"
+ 	imageutils "k8s.io/kubernetes/test/utils/image"
+ 
+ 	"github.com/onsi/ginkgo/v2"
++	"github.com/onsi/gomega"
+ )
+ 
+ // makePodToVerifyPids returns a pod that verifies specified cgroup with pids
+@@ -87,6 +97,82 @@ func makePodToVerifyPids(baseName string, pidsLimit resource.Quantity) *v1.Pod {
+ 	return pod
+ }
+ 
++// makePodToVerifyForkBlocked returns a pod that checks the target pod cgroup
++// (and its descendants) for evidence that the kernel blocked a fork:
++// pids.max matches the requested limit and pids.events max > 0 somewhere in
++// the tree (the counter may be on the pod cgroup or a child container cgroup).
++func makePodToVerifyForkBlocked(baseName string, pidLimit int) *v1.Pod {
++	cgroupName := cm.NewCgroupName(cm.RootCgroupName, defaultNodeAllocatableCgroup, baseName)
++	cgroupFsName := ""
++	if kubeletCfg.CgroupDriver == "systemd" {
++		cgroupFsName = cgroupName.ToSystemd()
++	} else {
++		cgroupFsName = cgroupName.ToCgroupfs()
++	}
++	// HostPath mounts /sys/fs/cgroup at /tmp; tolerate a leading '/' in the
++	// cgroup path the same way makePodToVerifyPids does.
++	command := fmt.Sprintf(`
++cgroup_root=/tmp/%s
++if [ ! -d "$cgroup_root" ]; then
++  echo "FAIL: missing cgroup dir $cgroup_root"
++  exit 1
++fi
++actual_max=$(cat "$cgroup_root/pids.max")
++echo "pids.max=$actual_max (expected %d)"
++if [ "$actual_max" != "%d" ]; then
++  echo "FAIL: unexpected pids.max"
++  exit 1
++fi
++# Sum 'max' counters across the pod cgroup tree; runc may place events on a child.
++events_max=0
++for f in $(find "$cgroup_root" -name pids.events 2>/dev/null); do
++  n=$(awk '/^max /{print $2}' "$f")
++  if [ -n "$n" ]; then
++    events_max=$((events_max + n))
++  fi
++done
++current=$(cat "$cgroup_root/pids.current")
++echo "pids.current=$current pids.events.max_sum=$events_max"
++if [ "$events_max" -gt 0 ]; then
++  echo "PASS: kernel blocked fork ($events_max time(s))"
++  exit 0
++fi
++echo "FAIL: pids.events max still 0"
++exit 1
++`, cgroupFsName, pidLimit, pidLimit)
++
++	framework.Logf("Pod to run fork-blocked check: %v", command)
++	return &v1.Pod{
++		ObjectMeta: metav1.ObjectMeta{
++			Name: "verify-fork-blocked-" + string(uuid.NewUUID()),
++		},
++		Spec: v1.PodSpec{
++			RestartPolicy: v1.RestartPolicyNever,
++			Containers: []v1.Container{
++				{
++					Image:   busyboxImage,
++					Name:    "verify-" + string(uuid.NewUUID()),
++					Command: []string{"sh", "-c", command},
++					VolumeMounts: []v1.VolumeMount{
++						{
++							Name:      "sysfscgroup",
++							MountPath: "/tmp",
++						},
++					},
++				},
++			},
++			Volumes: []v1.Volume{
++				{
++					Name: "sysfscgroup",
++					VolumeSource: v1.VolumeSource{
++						HostPath: &v1.HostPathVolumeSource{Path: "/sys/fs/cgroup"},
++					},
++				},
++			},
++		},
++	}
++}
++
+ func runPodPidsLimitTests(f *framework.Framework) {
+ 	ginkgo.It("should set pids.max for Pod", func(ctx context.Context) {
+ 		ginkgo.By("by creating a G pod")
+@@ -131,3 +217,622 @@ var _ = SIGDescribe("PodPidsLimit", framework.WithSerial(), func() {
+ 		addAfterEachForCleaningUpPods(f)
+ 	})
+ })
++
++// Non-Serial: tests that verify per-pod PID limits without changing kubelet config.
++// These assume the node podPidsLimit is either unlimited (-1, the default) or at
++// least as large as the pod limits used below; otherwise the effective limit would
++// be the node's, and the assertions would not hold.
++var _ = SIGDescribe("PerPodPIDLimit", framework.WithFeatureGate(features.PerPodPIDLimit), func() {
++	f := framework.NewDefaultFramework("per-pod-pid-limit-test")
++	f.NamespacePodSecurityLevel = admissionapi.LevelPrivileged
++
++	ginkgo.BeforeEach(func() {
++		if !IsCgroup2UnifiedMode() {
++			e2eskipper.Skipf("per-pod PID limits require cgroupsv2")
++		}
++		if kubeletCfg.PodPidsLimit > 0 && kubeletCfg.PodPidsLimit < 2048 {
++			e2eskipper.Skipf("node podPidsLimit %d is lower than the pod limits exercised by this test; requires podPidsLimit >= 2048 or unlimited", kubeletCfg.PodPidsLimit)
++		}
++	})
++
++	ginkgo.It("should apply per-pod PID limit lower than node default", func(ctx context.Context) {
++		ginkgo.By("creating a pod with pid limit below the node default")
++		pod := e2epod.NewPodClient(f).CreateSync(ctx, &v1.Pod{
++			ObjectMeta: metav1.ObjectMeta{
++				Name:      "pod" + string(uuid.NewUUID()),
++				Namespace: f.Namespace.Name,
++			},
++			Spec: v1.PodSpec{
++				Resources: &v1.ResourceRequirements{
++					Limits: v1.ResourceList{
++						v1.ResourcePID: resource.MustParse("2048"),
++					},
++				},
++				Containers: []v1.Container{
++					{
++						Image: imageutils.GetPauseImageName(),
++						Name:  "container" + string(uuid.NewUUID()),
++						Resources: v1.ResourceRequirements{
++							Limits: v1.ResourceList{
++								v1.ResourceCPU:    resource.MustParse("10m"),
++								v1.ResourceMemory: resource.MustParse("100Mi"),
++							},
++						},
++					},
++				},
++			},
++		})
++		podUID := string(pod.UID)
++		ginkgo.By("checking if the per-pod PID limit was applied")
++		verifyPod := makePodToVerifyPids("pod"+podUID, resource.MustParse("2048"))
++		e2epod.NewPodClient(f).Create(ctx, verifyPod)
++		err := e2epod.WaitForPodSuccessInNamespace(ctx, f.ClientSet, verifyPod.Name, f.Namespace.Name)
++		framework.ExpectNoError(err)
++	})
++
++	ginkgo.It("should apply single pod-level PID limit shared by multiple containers", func(ctx context.Context) {
++		ginkgo.By("creating a multi-container pod with a pod-level pid limit")
++		pod := e2epod.NewPodClient(f).CreateSync(ctx, &v1.Pod{
++			ObjectMeta: metav1.ObjectMeta{
++				Name:      "pod" + string(uuid.NewUUID()),
++				Namespace: f.Namespace.Name,
++			},
++			Spec: v1.PodSpec{
++				Resources: &v1.ResourceRequirements{
++					Limits: v1.ResourceList{
++						v1.ResourcePID: resource.MustParse("2048"),
++					},
++				},
++				Containers: []v1.Container{
++					{
++						Image: imageutils.GetPauseImageName(),
++						Name:  "app" + string(uuid.NewUUID()),
++						Resources: v1.ResourceRequirements{
++							Limits: v1.ResourceList{
++								v1.ResourceCPU:    resource.MustParse("10m"),
++								v1.ResourceMemory: resource.MustParse("50Mi"),
++							},
++						},
++					},
++					{
++						Image: imageutils.GetPauseImageName(),
++						Name:  "sidecar" + string(uuid.NewUUID()),
++						Resources: v1.ResourceRequirements{
++							Limits: v1.ResourceList{
++								v1.ResourceCPU:    resource.MustParse("10m"),
++								v1.ResourceMemory: resource.MustParse("50Mi"),
++							},
++						},
++					},
++				},
++			},
++		})
++		podUID := string(pod.UID)
++		ginkgo.By("checking that both containers share the same pod-level PID limit (2048)")
++		verifyPod := makePodToVerifyPids("pod"+podUID, resource.MustParse("2048"))
++		e2epod.NewPodClient(f).Create(ctx, verifyPod)
++		err := e2epod.WaitForPodSuccessInNamespace(ctx, f.ClientSet, verifyPod.Name, f.Namespace.Name)
++		framework.ExpectNoError(err)
++	})
++
++	ginkgo.It("should enforce per-pod PID limit with hostPID enabled", func(ctx context.Context) {
++		ginkgo.By("creating a hostPID pod with per-pod PID limit to verify cgroup pids.max")
++		pod := e2epod.NewPodClient(f).CreateSync(ctx, &v1.Pod{
++			ObjectMeta: metav1.ObjectMeta{
++				Name:      "hostpid-cgroup-" + string(uuid.NewUUID()),
++				Namespace: f.Namespace.Name,
++			},
++			Spec: v1.PodSpec{
++				HostPID: true,
++				Resources: &v1.ResourceRequirements{
++					Limits: v1.ResourceList{
++						v1.ResourcePID: resource.MustParse("1024"),
++					},
++				},
++				Containers: []v1.Container{
++					{
++						Image: imageutils.GetPauseImageName(),
++						Name:  "container" + string(uuid.NewUUID()),
++						Resources: v1.ResourceRequirements{
++							Limits: v1.ResourceList{
++								v1.ResourceCPU:    resource.MustParse("10m"),
++								v1.ResourceMemory: resource.MustParse("100Mi"),
++							},
++						},
++					},
++				},
++			},
++		})
++		podUID := string(pod.UID)
++		ginkgo.By("verifying pids.max is set to 1024 in the pod cgroup despite hostPID")
++		verifyPod := makePodToVerifyPids("pod"+podUID, resource.MustParse("1024"))
++		e2epod.NewPodClient(f).Create(ctx, verifyPod)
++		err := e2epod.WaitForPodSuccessInNamespace(ctx, f.ClientSet, verifyPod.Name, f.Namespace.Name)
++		framework.ExpectNoError(err)
++	})
++
++	ginkgo.It("should enforce per-pod PID limit via cgroup", func(ctx context.Context) {
++		ginkgo.By("creating a pod with a per-pod PID limit of 256")
++		// This test creates a pod with a per-pod PID limit and then
++		// verifies (via a host-path mount of /sys/fs/cgroup) that the
++		// kernel's cgroup pids.max knob is set to the requested value.
++		// This value differs from the per-container limits already
++		// validated above, confirming that the kubelet wrote the pod-level
++		// cgroup correctly.
++		pod := e2epod.NewPodClient(f).CreateSync(ctx, &v1.Pod{
++			ObjectMeta: metav1.ObjectMeta{
++				Name:      "perpod-pid-enforce-" + string(uuid.NewUUID()),
++				Namespace: f.Namespace.Name,
++			},
++			Spec: v1.PodSpec{
++				Resources: &v1.ResourceRequirements{
++					Limits: v1.ResourceList{
++						v1.ResourcePID: resource.MustParse("256"),
++					},
++				},
++				Containers: []v1.Container{
++					{
++						Image: imageutils.GetPauseImageName(),
++						Name:  "container" + string(uuid.NewUUID()),
++						Resources: v1.ResourceRequirements{
++							Limits: v1.ResourceList{
++								v1.ResourceCPU:    resource.MustParse("100m"),
++								v1.ResourceMemory: resource.MustParse("100Mi"),
++							},
++						},
++					},
++				},
++			},
++		})
++		podUID := string(pod.UID)
++		ginkgo.By("verifying pids.max is set to 256 in the pod cgroup")
++		verifyPod := makePodToVerifyPids("pod"+podUID, resource.MustParse("256"))
++		e2epod.NewPodClient(f).Create(ctx, verifyPod)
++		err := e2epod.WaitForPodSuccessInNamespace(ctx, f.ClientSet, verifyPod.Name, f.Namespace.Name)
++		framework.ExpectNoError(err, "expected pod-level cgroup pids.max to be 256")
++	})
++
++	ginkgo.It("should block fork when per-pod PID limit is exhausted", func(ctx context.Context) {
++		if !IsCgroup2UnifiedMode() {
++			ginkgo.Skip("pids.events is only available on cgroupsv2")
++		}
++		const pidLimit = 128 // minimum allowed by MinPodPIDLimit
++		ginkgo.By("creating a pod that exhausts its pid limit and stays running")
++		// Prove kernel enforcement: after the pod tries to create more
++		// processes than limits.pids, pids.events 'max' must be > 0.
++		//
++		// Exhaust runs in a child shell so busybox ash exiting with status 2
++		// on fork failure does not kill the pod. The parent just sleeps so
++		// the pod cgroup remains observable via the same hostPath pattern
++		// used by makePodToVerifyPids.
++		pod := e2epod.NewPodClient(f).CreateSync(ctx, &v1.Pod{
++			ObjectMeta: metav1.ObjectMeta{
++				Name:      "fork-exhaust-" + string(uuid.NewUUID()),
++				Namespace: f.Namespace.Name,
++			},
++			Spec: v1.PodSpec{
++				RestartPolicy: v1.RestartPolicyNever,
++				Resources: &v1.ResourceRequirements{
++					Limits: v1.ResourceList{
++						v1.ResourcePID: resource.MustParse(strconv.Itoa(pidLimit)),
++					},
++				},
++				Containers: []v1.Container{
++					{
++						Image: busyboxImage,
++						Name:  "fork-exhaust-" + string(uuid.NewUUID()),
++						Command: []string{"sh", "-c", `
++# Child shell does the forking; it may die with status 2 when the limit is hit.
++# Sustain fork attempts for the whole observation window (time-based, not a
++# fixed burst count) so pressure is still being applied whenever the verify
++# pod checks, regardless of scheduling delays. Avoid $SECONDS (bash-ism, not
++# guaranteed in busybox ash); use date +%s instead.
++/bin/sh -c '
++  end=$(( $(date +%s) + 80 ))
++  while [ "$(date +%s)" -lt "$end" ]; do
++    /bin/sleep 3600 &
++  done
++  wait
++' &
++# Keep the pod alive so the cgroup can be inspected.
++sleep 3600
++`},
++						Resources: v1.ResourceRequirements{
++							Limits: v1.ResourceList{
++								v1.ResourceCPU:    resource.MustParse("100m"),
++								v1.ResourceMemory: resource.MustParse("100Mi"),
++							},
++						},
++					},
++				},
++			},
++		})
++		podUID := string(pod.UID)
++
++		ginkgo.By("verifying pids.max is set and pids.events shows blocked forks")
++		// Retry: the exhaust loop needs a moment after CreateSync, and events
++		// are recorded on the pod cgroup or a child container cgroup.
++		gomega.Eventually(ctx, func() error {
++			verifyPod := makePodToVerifyForkBlocked("pod"+podUID, pidLimit)
++			e2epod.NewPodClient(f).Create(ctx, verifyPod)
++			err := e2epod.WaitForPodSuccessInNamespaceTimeout(ctx, f.ClientSet, verifyPod.Name, f.Namespace.Name, 20*time.Second)
++			// Surface the verify pod's diagnostic output (pids.max, pids.current,
++			// pids.events sum) in the test log on every attempt, so a failure
++			// shows what was actually observed instead of just a timeout.
++			if logs, logErr := e2epod.GetPodLogs(ctx, f.ClientSet, f.Namespace.Name, verifyPod.Name, verifyPod.Spec.Containers[0].Name); logErr == nil {
++				framework.Logf("verify-fork-blocked pod output:\n%s", logs)
++			} else {
++				framework.Logf("failed to fetch verify-fork-blocked pod logs: %v", logErr)
++			}
++			return err
++		}, 90*time.Second, 5*time.Second).Should(gomega.Succeed(),
++			"expected kernel to block forks after exhausting PID limit %d", pidLimit)
++	})
++
++	ginkgo.It("should preserve container-derived QOS class for a pod with only a PID limit", func(ctx context.Context) {
++		ginkgo.By("creating a pod with guaranteed containers and only a pod-level pid limit")
++		pod := e2epod.NewPodClient(f).CreateSync(ctx, &v1.Pod{
++			ObjectMeta: metav1.ObjectMeta{
++				Name:      "pod" + string(uuid.NewUUID()),
++				Namespace: f.Namespace.Name,
++			},
++			Spec: v1.PodSpec{
++				Resources: &v1.ResourceRequirements{
++					Limits: v1.ResourceList{
++						v1.ResourcePID: resource.MustParse("2048"),
++					},
++				},
++				Containers: []v1.Container{
++					{
++						Image: imageutils.GetPauseImageName(),
++						Name:  "container" + string(uuid.NewUUID()),
++						Resources: v1.ResourceRequirements{
++							Requests: v1.ResourceList{
++								v1.ResourceCPU:    resource.MustParse("100m"),
++								v1.ResourceMemory: resource.MustParse("100Mi"),
++							},
++							Limits: v1.ResourceList{
++								v1.ResourceCPU:    resource.MustParse("100m"),
++								v1.ResourceMemory: resource.MustParse("100Mi"),
++							},
++						},
++					},
++				},
++			},
++		})
++
++		ginkgo.By("verifying the pid limit did not change the QOS class or default pod-level requests")
++		gomega.Expect(pod.Status.QOSClass).To(gomega.Equal(v1.PodQOSGuaranteed),
++			"a pod-level pids limit must not change the container-derived QOS class")
++		gomega.Expect(pod.Spec.Resources.Requests).To(gomega.BeEmpty(),
++			"pod-level requests must not be defaulted for a pod that only sets limits.pids")
++
++		ginkgo.By("verifying pids.max at the Guaranteed-tier pod cgroup path")
++		pidsMax, err := getPodCgroupPidsMax(pod)
++		framework.ExpectNoError(err)
++		gomega.Expect(pidsMax).To(gomega.Equal(int64(2048)))
++	})
++
++	addAfterEachForCleaningUpPods(f)
++})
++
++// Serial because the test updates kubelet configuration to set a specific podPidsLimit.
++var _ = SIGDescribe("PerPodPIDLimit", framework.WithSerial(), framework.WithFeatureGate(features.PerPodPIDLimit), func() {
++	f := framework.NewDefaultFramework("per-pod-pid-limit-serial-test")
++	f.NamespacePodSecurityLevel = admissionapi.LevelPrivileged
++
++	ginkgo.BeforeEach(func() {
++		if !IsCgroup2UnifiedMode() {
++			e2eskipper.Skipf("per-pod PID limits require cgroupsv2")
++		}
++	})
++
++	ginkgo.Context("With podPidsLimit=4096", func() {
++		tempSetCurrentKubeletConfig(f, func(ctx context.Context, initialConfig *kubeletconfig.KubeletConfiguration) {
++			initialConfig.PodPidsLimit = int64(4096)
++		})
++
++		ginkgo.It("should cap per-pod PID limit at node default when pod requests more", func(ctx context.Context) {
++			ginkgo.By("creating a pod with pid limit above the node default")
++			pod := e2epod.NewPodClient(f).CreateSync(ctx, &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{
++					Name:      "pod" + string(uuid.NewUUID()),
++					Namespace: f.Namespace.Name,
++				},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Limits: v1.ResourceList{
++							v1.ResourcePID: resource.MustParse("8192"),
++						},
++					},
++					Containers: []v1.Container{
++						{
++							Image: imageutils.GetPauseImageName(),
++							Name:  "container" + string(uuid.NewUUID()),
++							Resources: v1.ResourceRequirements{
++								Limits: v1.ResourceList{
++									v1.ResourceCPU:    resource.MustParse("10m"),
++									v1.ResourceMemory: resource.MustParse("100Mi"),
++								},
++							},
++						},
++					},
++				},
++			})
++			podUID := string(pod.UID)
++			ginkgo.By("checking that the node default (4096) was applied since it is lower")
++			verifyPod := makePodToVerifyPids("pod"+podUID, resource.MustParse("4096"))
++			e2epod.NewPodClient(f).Create(ctx, verifyPod)
++			err := e2epod.WaitForPodSuccessInNamespace(ctx, f.ClientSet, verifyPod.Name, f.Namespace.Name)
++			framework.ExpectNoError(err)
++
++			ginkgo.By("checking that a PIDLimitCapped warning event was emitted for the pod")
++			gomega.Eventually(ctx, func(ctx context.Context) error {
++				events, err := f.ClientSet.CoreV1().Events(f.Namespace.Name).List(ctx, metav1.ListOptions{
++					FieldSelector: fmt.Sprintf("involvedObject.name=%s,reason=PIDLimitCapped", pod.Name),
++				})
++				if err != nil {
++					return err
++				}
++				if len(events.Items) == 0 {
++					return fmt.Errorf("no PIDLimitCapped event for pod %s yet", pod.Name)
++				}
++				return nil
++			}, 2*time.Minute, 5*time.Second).Should(gomega.Succeed())
++		})
++
++		ginkgo.It("should use node default when no per-pod PID limit is specified", func(ctx context.Context) {
++			ginkgo.By("creating a pod without a pid limit")
++			pod := e2epod.NewPodClient(f).CreateSync(ctx, &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{
++					Name:      "pod" + string(uuid.NewUUID()),
++					Namespace: f.Namespace.Name,
++				},
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{
++						{
++							Image: imageutils.GetPauseImageName(),
++							Name:  "container" + string(uuid.NewUUID()),
++							Resources: v1.ResourceRequirements{
++								Limits: v1.ResourceList{
++									v1.ResourceCPU:    resource.MustParse("10m"),
++									v1.ResourceMemory: resource.MustParse("100Mi"),
++								},
++							},
++						},
++					},
++				},
++			})
++			podUID := string(pod.UID)
++			ginkgo.By("checking that the node default (4096) was applied")
++			verifyPod := makePodToVerifyPids("pod"+podUID, resource.MustParse("4096"))
++			e2epod.NewPodClient(f).Create(ctx, verifyPod)
++			err := e2epod.WaitForPodSuccessInNamespace(ctx, f.ClientSet, verifyPod.Name, f.Namespace.Name)
++			framework.ExpectNoError(err)
++		})
++
++		addAfterEachForCleaningUpPods(f)
++	})
++})
++
++// Non-Serial: PSA compatibility does not require specific kubelet configuration.
++var _ = SIGDescribe("PerPodPIDLimit PSA Compatibility", framework.WithFeatureGate(features.PerPodPIDLimit), func() {
++	ginkgo.BeforeEach(func() {
++		if !IsCgroup2UnifiedMode() {
++			e2eskipper.Skipf("per-pod PID limits require cgroupsv2")
++		}
++	})
++
++	ginkgo.Context("Baseline PSA profile", func() {
++		f := framework.NewDefaultFramework("per-pod-pid-psa-baseline")
++		f.NamespacePodSecurityLevel = admissionapi.LevelBaseline
++
++		ginkgo.It("should admit pod with pid limit under Baseline PSA", func(ctx context.Context) {
++			ginkgo.By("creating a pod with pid limit in a Baseline namespace")
++			pod := e2epod.NewPodClient(f).CreateSync(ctx, &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{
++					Name:      "psa-baseline-pid-" + string(uuid.NewUUID()),
++					Namespace: f.Namespace.Name,
++				},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Limits: v1.ResourceList{
++							v1.ResourcePID: resource.MustParse("2048"),
++						},
++					},
++					Containers: []v1.Container{
++						{
++							Image: imageutils.GetPauseImageName(),
++							Name:  "container" + string(uuid.NewUUID()),
++							Resources: v1.ResourceRequirements{
++								Limits: v1.ResourceList{
++									v1.ResourceCPU:    resource.MustParse("10m"),
++									v1.ResourceMemory: resource.MustParse("100Mi"),
++								},
++							},
++						},
++					},
++				},
++			})
++			ginkgo.By("verifying the pod was admitted and is running")
++			gomega.Expect(pod.Status.Phase).To(gomega.Equal(v1.PodRunning))
++		})
++
++		addAfterEachForCleaningUpPods(f)
++	})
++
++	ginkgo.Context("Restricted PSA profile", func() {
++		f := framework.NewDefaultFramework("per-pod-pid-psa-restricted")
++		f.NamespacePodSecurityLevel = admissionapi.LevelRestricted
++
++		ginkgo.It("should admit pod with pid limit under Restricted PSA", func(ctx context.Context) {
++			ginkgo.By("creating a restricted-compliant pod with pid limit")
++			pod := e2epod.NewPodClient(f).CreateSync(ctx, &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{
++					Name:      "psa-restricted-pid-" + string(uuid.NewUUID()),
++					Namespace: f.Namespace.Name,
++				},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Limits: v1.ResourceList{
++							v1.ResourcePID: resource.MustParse("2048"),
++						},
++					},
++					Containers: []v1.Container{
++						{
++							Image: imageutils.GetPauseImageName(),
++							Name:  "container" + string(uuid.NewUUID()),
++							Resources: v1.ResourceRequirements{
++								Limits: v1.ResourceList{
++									v1.ResourceCPU:    resource.MustParse("10m"),
++									v1.ResourceMemory: resource.MustParse("100Mi"),
++								},
++							},
++							SecurityContext: &v1.SecurityContext{
++								RunAsNonRoot:             new(true),
++								RunAsUser:                new(int64(1000)),
++								AllowPrivilegeEscalation: new(false),
++								Capabilities: &v1.Capabilities{
++									Drop: []v1.Capability{"ALL"},
++								},
++								SeccompProfile: &v1.SeccompProfile{
++									Type: v1.SeccompProfileTypeRuntimeDefault,
++								},
++							},
++						},
++					},
++				},
++			})
++			ginkgo.By("verifying the pod was admitted and is running")
++			gomega.Expect(pod.Status.Phase).To(gomega.Equal(v1.PodRunning))
++		})
++
++		addAfterEachForCleaningUpPods(f)
++	})
++})
++
++// podCgroupPath returns the host path of the pod-level cgroup directory.
++func podCgroupPath(pod *v1.Pod) (string, error) {
++	podCgroupSuffix := cm.GetPodCgroupNameSuffix(pod.UID)
++	var cgroupName cm.CgroupName
++	switch pod.Status.QOSClass {
++	case v1.PodQOSGuaranteed:
++		cgroupName = cm.NewCgroupName(cm.RootCgroupName, defaultNodeAllocatableCgroup, podCgroupSuffix)
++	case v1.PodQOSBurstable:
++		cgroupName = cm.NewCgroupName(cm.RootCgroupName, defaultNodeAllocatableCgroup, strings.ToLower(string(v1.PodQOSBurstable)), podCgroupSuffix)
++	case v1.PodQOSBestEffort:
++		cgroupName = cm.NewCgroupName(cm.RootCgroupName, defaultNodeAllocatableCgroup, strings.ToLower(string(v1.PodQOSBestEffort)), podCgroupSuffix)
++	default:
++		return "", fmt.Errorf("unexpected QOS class %q for pod %s", pod.Status.QOSClass, pod.Name)
++	}
++	// ToSystemd/ToCgroupfs return paths with a leading '/', and filepath.Join
++	// discards prior elements when an argument is absolute.
++	return filepath.Join("/sys/fs/cgroup", strings.TrimPrefix(toCgroupFsName(cgroupName), "/")), nil
++}
++
++// getPodCgroupPidsMax reads pids.max from the pod-level cgroup.
++func getPodCgroupPidsMax(pod *v1.Pod) (int64, error) {
++	dir, err := podCgroupPath(pod)
++	if err != nil {
++		return 0, err
++	}
++	pidsMaxFile := filepath.Join(dir, "pids.max")
++	out, err := os.ReadFile(pidsMaxFile)
++	if err != nil {
++		return 0, fmt.Errorf("failed to read %s: %w", pidsMaxFile, err)
++	}
++	return strconv.ParseInt(strings.TrimSpace(string(out)), 10, 64)
++}
++
++var _ = SIGDescribe("PerPodPIDLimit Static Pod", feature.StandaloneMode, framework.WithFeatureGate(features.PerPodPIDLimit), func() {
++	f := framework.NewDefaultFramework("per-pod-pid-static")
++	f.NamespacePodSecurityLevel = admissionapi.LevelPrivileged
++
++	ginkgo.Context("when creating a static pod with per-pod PID limit", func() {
++		var ns, podPath, staticPodName string
++
++		ginkgo.BeforeEach(func() {
++			if !IsCgroup2UnifiedMode() {
++				ginkgo.Skip("per-pod PID limits require cgroupsv2")
++			}
++			ns = f.Namespace.Name
++			staticPodName = "static-pid-limit-" + string(uuid.NewUUID())
++			podPath = kubeletCfg.StaticPodPath
++		})
++
++		ginkgo.AfterEach(func(ctx context.Context) {
++			ginkgo.By(fmt.Sprintf("delete the static pod (%v/%v)", ns, staticPodName))
++			err := deleteStaticPod(podPath, staticPodName, ns)
++			framework.ExpectNoError(err)
++
++			ginkgo.By(fmt.Sprintf("wait for pod to disappear (%v/%v)", ns, staticPodName))
++			gomega.Eventually(ctx, func(ctx context.Context) error {
++				_, err := getPodFromStandaloneKubelet(ctx, ns, staticPodName)
++				if err != nil {
++					return nil
++				}
++				return fmt.Errorf("pod (%v/%v) still exists", ns, staticPodName)
++			}, f.Timeouts.PodStart, time.Second*5).Should(gomega.Succeed())
++		})
++
++		ginkgo.It("should enforce per-pod PID limit on a static pod without API server", func(ctx context.Context) {
++			ginkgo.By("creating a static pod with pid limit 2048")
++			podSpec := &v1.Pod{
++				TypeMeta: metav1.TypeMeta{
++					Kind:       "Pod",
++					APIVersion: "v1",
++				},
++				ObjectMeta: metav1.ObjectMeta{
++					Name:      staticPodName,
++					Namespace: ns,
++				},
++				Spec: v1.PodSpec{
++					RestartPolicy: v1.RestartPolicyAlways,
++					Resources: &v1.ResourceRequirements{
++						Limits: v1.ResourceList{
++							v1.ResourcePID: resource.MustParse("2048"),
++						},
++					},
++					Containers: []v1.Container{
++						{
++							Name:  "pause",
++							Image: imageutils.GetPauseImageName(),
++							Resources: v1.ResourceRequirements{
++								Limits: v1.ResourceList{
++									v1.ResourceMemory: resource.MustParse("50Mi"),
++								},
++							},
++						},
++					},
++				},
++			}
++
++			err := scheduleStaticPod(podPath, staticPodName, ns, podSpec)
++			framework.ExpectNoError(err)
++
++			ginkgo.By("waiting for the static pod to be running")
++			var pod *v1.Pod
++			gomega.Eventually(ctx, func(ctx context.Context) error {
++				var err error
++				pod, err = getPodFromStandaloneKubelet(ctx, ns, staticPodName)
++				if err != nil {
++					return fmt.Errorf("error getting pod (%v/%v): %w", ns, staticPodName, err)
++				}
++				isReady, err := testutils.PodRunningReady(pod)
++				if err != nil {
++					return fmt.Errorf("error checking pod readiness: %w", err)
++				}
++				if !isReady {
++					return fmt.Errorf("pod (%v/%v) is not running", ns, staticPodName)
++				}
++				return nil
++			}, f.Timeouts.PodStart, time.Second*5).Should(gomega.Succeed())
++
++			ginkgo.By("verifying pids.max is set to 2048 in the pod cgroup")
++			pidsMax, err := getPodCgroupPidsMax(pod)
++			framework.ExpectNoError(err)
++			gomega.Expect(pidsMax).To(gomega.Equal(int64(2048)),
++				"expected pids.max=2048 for static pod with pid limit 2048")
++		})
++	})
++})

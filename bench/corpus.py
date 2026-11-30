@@ -21,18 +21,37 @@ DIFF_ACCEPT = "application/vnd.github.v3.diff"
 
 # what counts as source / tests, per repo. The classification logic is
 # repo-agnostic; the paths are not.
+# Each side is a list of (prefix, suffix[, exclude-suffix]) patterns: the
+# tuple model died on Go, where tests sit NEXT to source (foo_test.go) —
+# so source needs the exclusion and the pattern must be a list, because
+# rust-lang/rust keeps its compiler and standard library apart.
 REPO_CONFIG = {
-    "jquery/jquery": {"src": ("src/", ".js"), "tests": ("test/unit/", ".js")},
-    "expressjs/express": {"src": ("lib/", ".js"), "tests": ("test/", ".js")},
-    "django/django": {"src": ("django/", ".py"), "tests": ("tests/", ".py")},
+    "jquery/jquery": {"src": [("src/", ".js")], "tests": [("test/unit/", ".js")]},
+    "expressjs/express": {"src": [("lib/", ".js")], "tests": [("test/", ".js")]},
+    "django/django": {"src": [("django/", ".py")], "tests": [("tests/", ".py")]},
+    "kubernetes/kubernetes": {"src": [("pkg/", ".go", "_test.go")],
+                              "tests": [("pkg/", "_test.go")]},
+    "rust-lang/rust": {"src": [("src/", ".rs"), ("library/", ".rs")],
+                        "tests": [("tests/", ".rs")]},
 }
+_FALLBACK = {"src": [("src/", ".js")], "tests": [("test/", ".js")]}
 
 
 def _config(repo: str) -> dict:
     for key, cfg in REPO_CONFIG.items():
         if repo == key or repo.replace("/", "-") == key.replace("/", "-"):
             return cfg
-    return {"src": ("src/", ".js"), "tests": ("test/", ".js")}
+    return _FALLBACK
+
+
+def _match_patterns(paths: list[str], patterns) -> bool:
+    for p in paths:
+        for pat in patterns:
+            pre, suf = pat[0], pat[1]
+            exc = pat[2] if len(pat) > 2 else None
+            if p.startswith(pre) and p.endswith(suf) and not (exc and p.endswith(exc)):
+                return True
+    return False
 
 
 ISSUE_REF = re.compile(r"#\d+")
@@ -54,15 +73,12 @@ class Evidence:
 
     @property
     def src_changed(self) -> bool:
-        cfg = _config(self.repo)
-        return any(p.startswith(cfg["src"][0])
-                   and p.endswith(cfg["src"][1]) for p in self.paths)
+        return _match_patterns(self.paths, _config(self.repo)["src"])
 
     @property
     def test_touched(self) -> bool:
         cfg = _config(self.repo)
-        return any(p.startswith(cfg["tests"][0])
-                   and p.endswith(cfg["tests"][1]) for p in self.paths)
+        return _match_patterns(self.paths, _config(self.repo)["tests"])
 
     @property
     def adds_public_api(self) -> bool:

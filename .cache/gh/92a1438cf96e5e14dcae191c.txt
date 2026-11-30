@@ -1,0 +1,130 @@
+diff --git a/build/dependencies.yaml b/build/dependencies.yaml
+index 34a26e79264af..013bee2c86a9a 100644
+--- a/build/dependencies.yaml
++++ b/build/dependencies.yaml
+@@ -52,7 +52,7 @@ dependencies:
+ 
+   # etcd
+   - name: "etcd"
+-    version: 3.7.1
++    version: 3.7.3
+     refPaths:
+     - path: cluster/gce/manifests/etcd.manifest
+       match: etcd_docker_tag|etcd_version
+diff --git a/cluster/gce/manifests/etcd.manifest b/cluster/gce/manifests/etcd.manifest
+index 79980bf0d13f4..89b44953fcf8e 100644
+--- a/cluster/gce/manifests/etcd.manifest
++++ b/cluster/gce/manifests/etcd.manifest
+@@ -18,7 +18,7 @@
+     {
+     "name": "etcd-container",
+     {{security_context}}
+-    "image": "{{ pillar.get('etcd_docker_repository', 'registry.k8s.io/etcd') }}:{{ pillar.get('etcd_docker_tag', '3.7.1-0') }}",
++    "image": "{{ pillar.get('etcd_docker_repository', 'registry.k8s.io/etcd') }}:{{ pillar.get('etcd_docker_tag', '3.7.3-0') }}",
+     "resources": {
+       "requests": {
+         "cpu": {{ cpulimit }}
+@@ -43,7 +43,7 @@
+         "value": "{{ pillar.get('storage_backend', 'etcd3') }}"
+       },
+       { "name": "TARGET_VERSION",
+-        "value": "{{ pillar.get('etcd_version', '3.7.1') }}"
++        "value": "{{ pillar.get('etcd_version', '3.7.3') }}"
+       },
+       {
+         "name": "DO_NOT_MOVE_BINARIES",
+diff --git a/cluster/gce/upgrade-aliases.sh b/cluster/gce/upgrade-aliases.sh
+index c66cabc9d1865..ffda7688400ff 100755
+--- a/cluster/gce/upgrade-aliases.sh
++++ b/cluster/gce/upgrade-aliases.sh
+@@ -170,8 +170,8 @@ export KUBE_GCE_ENABLE_IP_ALIASES=true
+ export SECONDARY_RANGE_NAME="pods-default"
+ export STORAGE_BACKEND="etcd3"
+ export STORAGE_MEDIA_TYPE="application/vnd.kubernetes.protobuf"
+-export ETCD_IMAGE=3.7.1-0
+-export ETCD_VERSION=3.7.1
++export ETCD_IMAGE=3.7.3-0
++export ETCD_VERSION=3.7.3
+ 
+ # Upgrade master with updated kube envs
+ "${KUBE_ROOT}/cluster/gce/upgrade.sh" -M -l
+diff --git a/cmd/kubeadm/app/constants/constants.go b/cmd/kubeadm/app/constants/constants.go
+index 14790a551a759..8e06c97808ba4 100644
+--- a/cmd/kubeadm/app/constants/constants.go
++++ b/cmd/kubeadm/app/constants/constants.go
+@@ -327,7 +327,7 @@ const (
+ 	MinExternalEtcdVersion = "3.5.24-0"
+ 
+ 	// DefaultEtcdVersion indicates the default etcd version that kubeadm uses
+-	DefaultEtcdVersion = "3.7.1-0"
++	DefaultEtcdVersion = "3.7.3-0"
+ 
+ 	// Etcd defines variable used internally when referring to etcd component
+ 	Etcd = "etcd"
+@@ -508,10 +508,14 @@ var (
+ 	// k8s version key is not defined (out of bounds). This allows for kubeadm to assume
+ 	// an etcd version even if the map is not yet updated before a release. The user will
+ 	// get a warning in that case, so ideally the map should be updated for each release.
++	//
++	// When adding a new Kubernetes version, use the etcd minor version that release is
++	// tested with, per the etcd and Kubernetes version matrix:
++	// https://github.com/etcd-io/etcd/blob/main/Documentation/contributor-guide/dependency_management.md#etcd-and-kubernetes-version-matrix
+ 	SupportedEtcdVersion = map[uint8]string{
+-		35: "3.7.1-0",
+-		36: "3.7.1-0",
+-		37: "3.7.1-0",
++		35: "3.7.3-0",
++		36: "3.7.3-0",
++		37: "3.7.3-0",
+ 	}
+ 
+ 	// KubeadmCertsClusterRoleName sets the name for the ClusterRole that allows
+diff --git a/hack/lib/etcd.sh b/hack/lib/etcd.sh
+index a8afb9af8d4af..7259563bab19f 100755
+--- a/hack/lib/etcd.sh
++++ b/hack/lib/etcd.sh
+@@ -16,7 +16,7 @@
+ 
+ # A set of helpers for starting/running etcd for tests
+ 
+-ETCD_VERSION=${ETCD_VERSION:-3.7.1}
++ETCD_VERSION=${ETCD_VERSION:-3.7.3}
+ ETCD_HOST=${ETCD_HOST:-127.0.0.1}
+ ETCD_PORT=${ETCD_PORT:-2379}
+ # This is intentionally not called ETCD_LOG_LEVEL:
+diff --git a/staging/src/k8s.io/sample-apiserver/artifacts/example/deployment.yaml b/staging/src/k8s.io/sample-apiserver/artifacts/example/deployment.yaml
+index 9434c595feb3d..8fd311dfee4b5 100644
+--- a/staging/src/k8s.io/sample-apiserver/artifacts/example/deployment.yaml
++++ b/staging/src/k8s.io/sample-apiserver/artifacts/example/deployment.yaml
+@@ -26,4 +26,4 @@ spec:
+         imagePullPolicy: Never
+         args: [ "--etcd-servers=http://localhost:2379" ]
+       - name: etcd
+-        image: registry.k8s.io/etcd:v3.7.1
++        image: registry.k8s.io/etcd:v3.7.3
+diff --git a/test/e2e/testing-manifests/statefulset/etcd/statefulset.yaml b/test/e2e/testing-manifests/statefulset/etcd/statefulset.yaml
+index ba2c8e8f21a36..7b5960d16ad19 100644
+--- a/test/e2e/testing-manifests/statefulset/etcd/statefulset.yaml
++++ b/test/e2e/testing-manifests/statefulset/etcd/statefulset.yaml
+@@ -18,7 +18,7 @@ spec:
+     spec:
+       containers:
+       - name: etcd
+-        image: registry.k8s.io/etcd:3.7.1-0
++        image: registry.k8s.io/etcd:3.7.3-0
+         imagePullPolicy: Always
+         ports:
+         - containerPort: 2380
+diff --git a/test/utils/image/manifest.go b/test/utils/image/manifest.go
+index 6235c0a956bca..c2fcb023af4d6 100644
+--- a/test/utils/image/manifest.go
++++ b/test/utils/image/manifest.go
+@@ -214,7 +214,7 @@ func initImageConfigs(list RegistryList) (map[ImageID]Config, map[ImageID]Config
+ 	configs[APIServer] = Config{list.PromoterE2eRegistry, "sample-apiserver", "1.33.8"}
+ 	configs[AppArmorLoader] = Config{list.PromoterE2eRegistry, "apparmor-loader", "1.6.0"}
+ 	configs[BusyBox] = Config{list.PromoterE2eRegistry, "busybox", "1.37.0-2"}
+-	configs[Etcd] = Config{list.GcEtcdRegistry, "etcd", "3.7.1-0"}
++	configs[Etcd] = Config{list.GcEtcdRegistry, "etcd", "3.7.3-0"}
+ 	configs[InvalidRegistryImage] = Config{list.InvalidRegistry, "alpine", "3.1"}
+ 	configs[IpcUtils] = Config{list.PromoterE2eRegistry, "ipc-utils", "1.4"}
+ 	configs[GlibcDnsTesting] = Config{list.PromoterE2eRegistry, "glibc-dns-testing", "2.1.1"}

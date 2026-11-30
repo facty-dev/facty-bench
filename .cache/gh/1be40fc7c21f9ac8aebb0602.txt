@@ -1,0 +1,77 @@
+diff --git a/cmd/kubeadm/app/phases/upgrade/compute.go b/cmd/kubeadm/app/phases/upgrade/compute.go
+index 806de8dae83d3..2cd62180f095e 100644
+--- a/cmd/kubeadm/app/phases/upgrade/compute.go
++++ b/cmd/kubeadm/app/phases/upgrade/compute.go
+@@ -24,6 +24,7 @@ import (
+ 	"k8s.io/klog/v2"
+ 
+ 	kubeadmconstants "k8s.io/kubernetes/cmd/kubeadm/app/constants"
++	"k8s.io/kubernetes/cmd/kubeadm/app/util/errors"
+ 	"k8s.io/kubernetes/cmd/kubeadm/app/util/output"
+ )
+ 
+@@ -344,6 +345,9 @@ func getLatestClusterVersion(kubeAPIServerVersions map[string][]string) (*versio
+ 			latestVersion = ver
+ 		}
+ 	}
++	if latestVersion == nil {
++		return nil, errors.New("couldn't get the latest kube-apiserver version from the existing nodes")
++	}
+ 
+ 	return latestVersion, nil
+ }
+diff --git a/cmd/kubeadm/app/phases/upgrade/compute_test.go b/cmd/kubeadm/app/phases/upgrade/compute_test.go
+index 7745b738d0aaf..e4adf70c10066 100644
+--- a/cmd/kubeadm/app/phases/upgrade/compute_test.go
++++ b/cmd/kubeadm/app/phases/upgrade/compute_test.go
+@@ -987,6 +987,50 @@ func TestKubeletUpgrade(t *testing.T) {
+ 	}
+ }
+ 
++func TestGetLatestClusterVersion(t *testing.T) {
++	testCases := []struct {
++		name            string
++		versions        map[string][]string
++		expectedVersion string
++		expectedErr     bool
++	}{
++		{
++			name:        "no kube-apiserver Pods",
++			versions:    map[string][]string{},
++			expectedErr: true,
++		},
++		{
++			name: "multiple versions",
++			versions: map[string][]string{
++				"v1.15.1": {"node1"},
++				"v1.15.3": {"node2"},
++				"v1.15.2": {"node3"},
++			},
++			expectedVersion: "1.15.3",
++		},
++		{
++			name:        "invalid version",
++			versions:    map[string][]string{"foo": {"node1"}},
++			expectedErr: true,
++		},
++	}
++
++	for _, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			v, err := getLatestClusterVersion(tc.versions)
++			if (err != nil) != tc.expectedErr {
++				t.Fatalf("expected error: %v, got: %v", tc.expectedErr, err)
++			}
++			if err != nil {
++				return
++			}
++			if v.String() != tc.expectedVersion {
++				t.Errorf("expected version %s, got %s", tc.expectedVersion, v)
++			}
++		})
++	}
++}
++
+ func TestGetBranchFromVersion(t *testing.T) {
+ 	testCases := []struct {
+ 		version         string

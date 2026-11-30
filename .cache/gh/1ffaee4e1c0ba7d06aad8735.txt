@@ -1,0 +1,156 @@
+diff --git a/staging/src/k8s.io/component-base/metrics/histogram_test.go b/staging/src/k8s.io/component-base/metrics/histogram_test.go
+index 9aee3949fc76b..67f06df4d8de0 100644
+--- a/staging/src/k8s.io/component-base/metrics/histogram_test.go
++++ b/staging/src/k8s.io/component-base/metrics/histogram_test.go
+@@ -783,21 +783,44 @@ func TestNativeHistogramMetricCollection(t *testing.T) {
+ 		GitVersion: "v1.30.0",
+ 	}
+ 
++	explicitBuckets := []float64{0.1, 0.5, 1, 2, 5, 10}
+ 	tests := []struct {
+ 		name                   string
+ 		enableNativeHistograms bool
++		buckets                []float64
++		expectedBuckets        []float64
+ 		observeValues          []float64
+ 		expectNativeHistogram  bool
+ 	}{
+ 		{
+ 			name:                   "native histograms disabled - no native histogram data",
+ 			enableNativeHistograms: false,
++			buckets:                explicitBuckets,
++			expectedBuckets:        explicitBuckets,
+ 			observeValues:          []float64{0.1, 0.5, 1.0, 2.5},
+ 			expectNativeHistogram:  false,
+ 		},
+ 		{
+ 			name:                   "native histograms enabled - should have native histogram data",
+ 			enableNativeHistograms: true,
++			buckets:                explicitBuckets,
++			expectedBuckets:        explicitBuckets,
++			observeValues:          []float64{0.1, 0.5, 1.0, 2.5},
++			expectNativeHistogram:  true,
++		},
++		{
++			name:                   "native histograms disabled with nil buckets - uses DefBuckets",
++			enableNativeHistograms: false,
++			buckets:                nil,
++			expectedBuckets:        prometheus.DefBuckets,
++			observeValues:          []float64{0.1, 0.5, 1.0, 2.5},
++			expectNativeHistogram:  false,
++		},
++		{
++			name:                   "native histograms enabled with nil buckets - preserves classic DefBuckets and native histogram data",
++			enableNativeHistograms: true,
++			buckets:                nil,
++			expectedBuckets:        prometheus.DefBuckets,
+ 			observeValues:          []float64{0.1, 0.5, 1.0, 2.5},
+ 			expectNativeHistogram:  true,
+ 		},
+@@ -811,7 +834,7 @@ func TestNativeHistogramMetricCollection(t *testing.T) {
+ 			hist := NewHistogram(&HistogramOpts{
+ 				Name:           "test_native_histogram",
+ 				Help:           "Test histogram for native histogram support",
+-				Buckets:        []float64{0.1, 0.5, 1, 2, 5, 10},
++				Buckets:        tc.buckets,
+ 				StabilityLevel: ALPHA,
+ 			})
+ 			registry.MustRegister(hist)
+@@ -832,8 +855,11 @@ func TestNativeHistogramMetricCollection(t *testing.T) {
+ 			histogram := mf.GetMetric()[0].GetHistogram()
+ 			require.NotNil(t, histogram, "Expected histogram metric")
+ 
+-			// Verify classic buckets are always present
+-			assert.NotEmpty(t, histogram.GetBucket(), "Classic buckets should always be present")
++			// Verify classic buckets are always present and match expected upper bounds
++			require.Len(t, histogram.GetBucket(), len(tc.expectedBuckets), "Classic bucket count mismatch")
++			for i, b := range histogram.GetBucket() {
++				assert.InDelta(t, tc.expectedBuckets[i], b.GetUpperBound(), 0.0, "Classic bucket %d upper bound mismatch", i)
++			}
+ 
+ 			// Verify sample count matches observed values
+ 			assert.Equal(t, uint64(len(tc.observeValues)), histogram.GetSampleCount(),
+diff --git a/staging/src/k8s.io/component-base/metrics/opts.go b/staging/src/k8s.io/component-base/metrics/opts.go
+index 59beb23685efa..08f15f2acadf0 100644
+--- a/staging/src/k8s.io/component-base/metrics/opts.go
++++ b/staging/src/k8s.io/component-base/metrics/opts.go
+@@ -211,6 +211,12 @@ func (o *HistogramOpts) toPromHistogramOpts() prometheus.HistogramOpts {
+ 		nativeOpts := internalmetrics.NativeHistogramConfig()
+ 		opts.NativeHistogramBucketFactor = nativeOpts.BucketFactor
+ 		opts.NativeHistogramMaxBucketNumber = nativeOpts.MaxBucketNumber
++		// prometheus.NewHistogram only defaults empty Buckets to DefBuckets when
++		// NativeHistogramBucketFactor <= 1. Populate DefBuckets explicitly so
++		// histograms that omit Buckets retain classic buckets alongside native buckets.
++		if len(opts.Buckets) == 0 {
++			opts.Buckets = prometheus.DefBuckets
++		}
+ 	}
+ 
+ 	return opts
+diff --git a/staging/src/k8s.io/component-base/metrics/opts_test.go b/staging/src/k8s.io/component-base/metrics/opts_test.go
+index 7cc2c5e5e698b..2cdaa84b45b39 100644
+--- a/staging/src/k8s.io/component-base/metrics/opts_test.go
++++ b/staging/src/k8s.io/component-base/metrics/opts_test.go
+@@ -236,18 +236,40 @@ func TestToPromHistogramOptsWithNativeHistograms(t *testing.T) {
+ 	tests := []struct {
+ 		name                                string
+ 		enableNativeHistograms              bool
++		buckets                             []float64
++		expectedBuckets                     []float64
+ 		expectedNativeHistogramBucketFactor float64
+ 		expectedNativeHistogramMaxBuckets   uint32
+ 	}{
+ 		{
+-			name:                                "native histograms disabled",
++			name:                                "native histograms disabled with explicit buckets",
+ 			enableNativeHistograms:              false,
++			buckets:                             []float64{0.1, 0.5, 1, 2, 5},
++			expectedBuckets:                     []float64{0.1, 0.5, 1, 2, 5},
+ 			expectedNativeHistogramBucketFactor: 0,
+ 			expectedNativeHistogramMaxBuckets:   0,
+ 		},
+ 		{
+-			name:                                "native histograms enabled",
++			name:                                "native histograms enabled with explicit buckets",
+ 			enableNativeHistograms:              true,
++			buckets:                             []float64{0.1, 0.5, 1, 2, 5},
++			expectedBuckets:                     []float64{0.1, 0.5, 1, 2, 5},
++			expectedNativeHistogramBucketFactor: 1.1,
++			expectedNativeHistogramMaxBuckets:   160,
++		},
++		{
++			name:                                "native histograms disabled with nil buckets",
++			enableNativeHistograms:              false,
++			buckets:                             nil,
++			expectedBuckets:                     nil,
++			expectedNativeHistogramBucketFactor: 0,
++			expectedNativeHistogramMaxBuckets:   0,
++		},
++		{
++			name:                                "native histograms enabled with nil buckets defaults to DefBuckets",
++			enableNativeHistograms:              true,
++			buckets:                             nil,
++			expectedBuckets:                     DefBuckets,
+ 			expectedNativeHistogramBucketFactor: 1.1,
+ 			expectedNativeHistogramMaxBuckets:   160,
+ 		},
+@@ -261,7 +283,7 @@ func TestToPromHistogramOptsWithNativeHistograms(t *testing.T) {
+ 				Namespace: "test",
+ 				Name:      "histogram",
+ 				Help:      "test histogram",
+-				Buckets:   []float64{0.1, 0.5, 1, 2, 5},
++				Buckets:   tc.buckets,
+ 			}
+ 
+ 			promOpts := opts.toPromHistogramOpts()
+@@ -271,8 +293,8 @@ func TestToPromHistogramOptsWithNativeHistograms(t *testing.T) {
+ 			assert.Equal(t, tc.expectedNativeHistogramMaxBuckets, promOpts.NativeHistogramMaxBucketNumber,
+ 				"NativeHistogramMaxBucketNumber mismatch")
+ 
+-			// Verify classic buckets are always present
+-			assert.Equal(t, opts.Buckets, promOpts.Buckets, "Classic buckets should always be present")
++			// Verify classic buckets are preserved or defaulted to DefBuckets when native histograms are enabled
++			assert.Equal(t, tc.expectedBuckets, promOpts.Buckets, "Classic buckets mismatch")
+ 		})
+ 	}
+ }

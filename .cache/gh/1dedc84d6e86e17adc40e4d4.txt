@@ -1,0 +1,471 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+index 34f41f577c900..7e6030d263ace 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+@@ -191,8 +191,16 @@ func (c *cacheWatcher) nonblockingAdd(event *watchCacheEvent) bool {
+ 	select {
+ 	case c.input <- watcherInput{event: event}:
+ 		c.markBookmarkAfterRvAsReceived(event)
++		c.dispatchedResourceVersion = max(c.dispatchedResourceVersion, event.ResourceVersion)
+ 		return true
+ 	default:
++		if event.ResourceVersion > 0 {
++			// Safe to advance to event.ResourceVersion - 1: callers ensure no events
++			// after dispatchedResourceVersion were compacted, all earlier matching
++			// events were already enqueued in ascending order, and on failure the
++			// caller stops dispatching subsequent events to this watcher until resynced.
++			c.dispatchedResourceVersion = max(c.dispatchedResourceVersion, event.ResourceVersion-1)
++		}
+ 		return false
+ 	}
+ }
+@@ -247,6 +255,7 @@ func (c *cacheWatcher) add(event *watchCacheEvent, timer *time.Timer) bool {
+ 	// OK, block sending, but only until timer fires.
+ 	select {
+ 	case c.input <- watcherInput{event: event}:
++		c.dispatchedResourceVersion = max(c.dispatchedResourceVersion, event.ResourceVersion)
+ 		return true
+ 	case <-timer.C:
+ 		closeFunc()
+@@ -535,13 +544,6 @@ func (c *cacheWatcher) process(ctx context.Context) {
+ 				}
+ 				c.processEvent(item.event, resourceVersion)
+ 			case item.err != nil:
+-				if initialized {
+-					klog.ErrorS(nil, "Unexpected error after watch was already initialized", "resource", c.groupResource, "identifier", c.identifier)
+-					if consistency.PanicOnCacheInconsistency {
+-						panic(fmt.Sprintf("Unexpected error after watch was already initialized, resource: %q, identifier: %q", c.groupResource, c.identifier))
+-					}
+-					return
+-				}
+ 				c.sendWatchError(item.err)
+ 				return
+ 			default:
+@@ -698,3 +700,12 @@ func (s *notifier) Notify() {
+ func (s *notifier) Wait() <-chan struct{} {
+ 	return s.done
+ }
++
++func (s *notifier) IsNotified() bool {
++	select {
++	case <-s.done:
++		return true
++	default:
++		return false
++	}
++}
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
+index 322e853dd7ab4..6f59b683d0c55 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
+@@ -378,6 +378,16 @@ func TestCacheWatcherDraining(t *testing.T) {
+ 			},
+ 			expectedTypes: []watch.EventType{watch.Error},
+ 		},
++		{
++			name:     "events followed by terminal error",
++			chanSize: 2,
++			inputs: []watcherInput{
++				{interval: intervalFromEvents([]*watchCacheEvent{makeWatchCacheEvent(4), makeWatchCacheEvent(5), makeWatchCacheEvent(6)})},
++				{event: makeWatchCacheEvent(7)},
++				{err: apierrors.NewResourceExpired("expired")},
++			},
++			expectedTypes: []watch.EventType{watch.Added, watch.Added, watch.Added, watch.Added, watch.Error},
++		},
+ 	}
+ 
+ 	for _, tc := range scenarios {
+@@ -449,6 +459,15 @@ func TestCacheWatcherDrainingRequestedButNotDrained(t *testing.T) {
+ 				{err: apierrors.NewResourceExpired("expired")},
+ 			},
+ 		},
++		{
++			name:     "events followed by terminal error",
++			chanSize: 2,
++			inputs: []watcherInput{
++				{interval: intervalFromEvents([]*watchCacheEvent{makeWatchCacheEvent(4), makeWatchCacheEvent(5), makeWatchCacheEvent(6)})},
++				{event: makeWatchCacheEvent(7)},
++				{err: apierrors.NewResourceExpired("expired")},
++			},
++		},
+ 	}
+ 
+ 	for _, tc := range scenarios {
+@@ -608,6 +627,7 @@ func TestCacheWatcherDrainingNoBookmarkAfterResourceVersionSent(t *testing.T) {
+ 	if !w.nonblockingAdd(&watchCacheEvent{Type: watch.Bookmark, ResourceVersion: 10, Object: &v1.Pod{ObjectMeta: metav1.ObjectMeta{ResourceVersion: "10"}}}) {
+ 		t.Fatal("failed adding an even to the watcher")
+ 	}
++	require.Equal(t, uint64(10), w.dispatchedResourceVersion)
+ 	if !w.add(&watchCacheEvent{
+ 		Object:          makePod(15),
+ 		ResourceVersion: 15,
+@@ -624,6 +644,7 @@ func TestCacheWatcherDrainingNoBookmarkAfterResourceVersionSent(t *testing.T) {
+ 	if w.add(&watchCacheEvent{Object: makePod(20), ResourceVersion: 20}, time.NewTimer(1*time.Second)) {
+ 		t.Fatal("expected the add method to fail")
+ 	}
++	require.Equal(t, uint64(19), w.dispatchedResourceVersion)
+ 	if err := wait.PollImmediate(5*time.Millisecond, 5*time.Second, func() (bool, error) {
+ 		lock.RLock()
+ 		defer lock.RUnlock()
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+index 0ca245b55e1b2..92628f8e2df0a 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+@@ -82,6 +82,10 @@ const (
+ 	// watcherResyncPeriod defines how frequently unsynchronized watchers are resynced
+ 	// with the watch cache.
+ 	watcherResyncPeriod = 100 * time.Millisecond
++
++	// maxResyncEvents bounds the number of watch cache history events scanned in
++	// a single resyncStalledWatchersLocked pass while holding locks.
++	maxResyncEvents = 1000
+ )
+ 
+ // Config contains the configuration for a given Cache.
+@@ -571,24 +575,126 @@ func (c *Cacher) resyncWatchers() {
+ 		return
+ 	}
+ 
++	var stalledWatchers indexedWatchers
++	var minResourceVersion uint64
++
+ 	for _, watcher := range c.unsyncedWatchers {
+-		c.unsyncedWatchers.deleteWatcher(watcher)
+ 		if watcher.stopped {
++			c.unsyncedWatchers.deleteWatcher(watcher)
+ 			continue
+ 		}
+-		// TODO: Once stalled watchers are moved back to unsyncedWatchers,
+-		// compute and send only catchup events after the last dispatched
+-		// resourceVersion instead of re-initializing the watcher interval.
+-		cacheInterval, err := c.initWatcherIntervalLocked(watcher)
+-		if err != nil {
++		if !watcher.synced.IsNotified() {
++			c.unsyncedWatchers.deleteWatcher(watcher)
++			cacheInterval, err := c.initWatcherIntervalLocked(watcher)
++			if err != nil {
++				watcher.input <- watcherInput{err: err}
++				// Drain input so watcher.done stays open until process() delivers
++				// the queued watch.Error event; non-draining stop closes watcher.done
++				// immediately, causing sendWatchError to drop the error.
++				c.stopWatcherLocked(watcher, true)
++				continue
++			}
++			c.registerWatcherLocked(watcher, cacheInterval)
++			continue
++		}
++
++		if len(watcher.input) == cap(watcher.input) {
++			continue
++		}
++		if err := c.watchCache.history.checkResourceVersionLocked(watcher.dispatchedResourceVersion); err != nil {
++			c.unsyncedWatchers.deleteWatcher(watcher)
++			metrics.TerminatedWatchersCounter.WithLabelValues(c.groupResource.Group, c.groupResource.Resource).Inc()
+ 			watcher.input <- watcherInput{err: err}
+-			// Drain input so watcher.done stays open until process() delivers
+-			// the queued watch.Error event; non-draining stop closes watcher.done
+-			// immediately, causing sendWatchError to drop the error.
+ 			c.stopWatcherLocked(watcher, true)
+ 			continue
+ 		}
+-		c.registerWatcherLocked(watcher, cacheInterval)
++		if stalledWatchers.empty() {
++			stalledWatchers = indexedWatchers{
++				scopeWatchers: make(map[namespacedName]watchersMap),
++				indexWatchers: make(map[string]watchersMap),
++			}
++			minResourceVersion = watcher.dispatchedResourceVersion
++		} else if watcher.dispatchedResourceVersion < minResourceVersion {
++			minResourceVersion = watcher.dispatchedResourceVersion
++		}
++		stalledWatchers.addWatcher(watcher)
++	}
++
++	if !stalledWatchers.empty() {
++		c.resyncStalledWatchersLocked(&stalledWatchers, minResourceVersion)
++	}
++}
++
++func (c *Cacher) resyncStalledWatchersLocked(stalledWatchers *indexedWatchers, minResourceVersion uint64) {
++	processedEvents := 0
++	for rawEvent := range c.watchCache.history.eventsAfterLocked(minResourceVersion) {
++		if processedEvents >= maxResyncEvents {
++			for watcher := range stalledWatchers.allWatchers() {
++				watcher.dispatchedResourceVersion = max(watcher.dispatchedResourceVersion, rawEvent.ResourceVersion-1)
++			}
++			return
++		}
++		processedEvents++
++
++		accessor, err := meta.Accessor(rawEvent.Object)
++		if err != nil {
++			klog.ErrorS(err, "Failed to access object metadata during stalled watcher resync", "resource", c.groupResource, "resourceVersion", rawEvent.ResourceVersion)
++			if consistency.PanicOnCacheInconsistency {
++				panic(fmt.Sprintf("Failed to access object metadata during stalled watcher resync, resource: %q, resourceVersion: %d, err: %v", c.groupResource, rawEvent.ResourceVersion, err))
++			}
++			return
++		}
++		namespace := accessor.GetNamespace()
++		name := accessor.GetName()
++		triggerValues, triggerSupported := c.triggerValuesThreadUnsafe(rawEvent)
++		var eventToSend *watchCacheEvent
++
++		for watcher := range stalledWatchers.allMatchingWatchers(namespace, name, triggerValues, triggerSupported) {
++			if rawEvent.ResourceVersion <= watcher.dispatchedResourceVersion {
++				continue
++			}
++			if eventToSend == nil {
++				eventToSend = c.prepareEventForDispatch(rawEvent)
++			}
++			if !watcher.nonblockingAdd(eventToSend) {
++				stalledWatchers.deleteWatcher(watcher)
++				if stalledWatchers.empty() {
++					break
++				}
++			}
++		}
++		if stalledWatchers.empty() {
++			return
++		}
++	}
++
++	for watcher := range stalledWatchers.allWatchers() {
++		watcher.dispatchedResourceVersion = max(watcher.dispatchedResourceVersion, c.watchCache.resourceVersion)
++		c.unsyncedWatchers.deleteWatcher(watcher)
++		c.watchers.addWatcher(watcher)
++	}
++}
++
++func (i *indexedWatchers) empty() bool {
++	return len(i.scopeWatchers) == 0 && len(i.indexWatchers) == 0
++}
++
++func (i *indexedWatchers) allWatchers() iter.Seq[*cacheWatcher] {
++	return func(yield func(*cacheWatcher) bool) {
++		for _, watchers := range i.scopeWatchers {
++			for _, watcher := range watchers {
++				if !yield(watcher) {
++					return
++				}
++			}
++		}
++		for _, watchers := range i.indexWatchers {
++			for _, watcher := range watchers {
++				if !yield(watcher) {
++					return
++				}
++			}
++		}
+ 	}
+ }
+ 
+@@ -1162,38 +1268,19 @@ func (c *Cacher) dispatchEvent(event *watchCacheEvent) {
+ 			watcher.nonblockingAdd(event)
+ 		}
+ 	} else {
+-		// Set up caching of object serializations only for dispatching this event.
+-		//
+-		// Storing serializations in memory would result in increased memory usage,
+-		// but it would help for caching encodings for watches started from old
+-		// versions. However, we still don't have a convincing data that the gain
+-		// from it justifies increased memory usage, so for now we drop the cached
+-		// serializations after dispatching this event.
+-		//
+-		// Given that CachingObject is just wrapping the object and not perfoming
+-		// deep-copying (until some field is explicitly being modified), we create
+-		// it unconditionally to ensure safety and reduce deep-copying.
+-		//
+-		// Make a shallow copy to allow overwriting Object and PrevObject.
+-		wcEvent := *event
+-		setCachingObjects(&wcEvent, c.versioner)
+-		wcEvent.timeline.MarkAt(metrics.PointWatcherEnqueued, c.clock.Now())
+-		event = &wcEvent
++		event = c.prepareEventForDispatch(event)
+ 
+ 		c.blockedWatchers = c.blockedWatchers[:0]
+ 		for _, watcher := range c.watchersBuffer {
+ 			if event.ResourceVersion <= watcher.dispatchedResourceVersion {
+ 				continue
+ 			}
+-			if watcher.nonblockingAdd(event) {
+-				watcher.dispatchedResourceVersion = event.ResourceVersion
+-			} else {
+-				watcher.dispatchedResourceVersion = event.ResourceVersion - 1
++			if !watcher.nonblockingAdd(event) {
+ 				c.blockedWatchers = append(c.blockedWatchers, watcher)
+ 			}
+ 		}
+ 
+-		if len(c.blockedWatchers) > 0 {
++		if !utilfeature.DefaultFeatureGate.Enabled(features.WatchCacheStallResume) && len(c.blockedWatchers) > 0 {
+ 			// dispatchEvent is called very often, so arrange
+ 			// to reuse timers instead of constantly allocating.
+ 			startTime := time.Now()
+@@ -1207,9 +1294,7 @@ func (c *Cacher) dispatchEvent(event *watchCacheEvent) {
+ 			// is running, not only the first ones in the list.
+ 			timer := c.timer
+ 			for _, watcher := range c.blockedWatchers {
+-				if watcher.add(event, timer) {
+-					watcher.dispatchedResourceVersion = event.ResourceVersion
+-				} else {
++				if !watcher.add(event, timer) {
+ 					// fired, clean the timer by set it to nil.
+ 					timer = nil
+ 				}
+@@ -1227,6 +1312,26 @@ func (c *Cacher) dispatchEvent(event *watchCacheEvent) {
+ 	}
+ }
+ 
++func (c *Cacher) prepareEventForDispatch(event *watchCacheEvent) *watchCacheEvent {
++	// Set up caching of object serializations only for dispatching this event.
++	//
++	// Storing serializations in memory would result in increased memory usage,
++	// but it would help for caching encodings for watches started from old
++	// versions. However, we still don't have a convincing data that the gain
++	// from it justifies increased memory usage, so for now we drop the cached
++	// serializations after dispatching this event.
++	//
++	// Given that CachingObject is just wrapping the object and not perfoming
++	// deep-copying (until some field is explicitly being modified), we create
++	// it unconditionally to ensure safety and reduce deep-copying.
++	//
++	// Make a shallow copy to allow overwriting Object and PrevObject.
++	wcEvent := *event
++	setCachingObjects(&wcEvent, c.versioner)
++	wcEvent.timeline.MarkAt(metrics.PointWatcherEnqueued, c.clock.Now())
++	return &wcEvent
++}
++
+ func (c *Cacher) startDispatchingBookmarkEventsLocked() {
+ 	// Pop already expired watchers. However, explicitly ignore stopped ones,
+ 	// as we don't delete watcher from bookmarkWatchers when it is stopped.
+@@ -1237,8 +1342,13 @@ func (c *Cacher) startDispatchingBookmarkEventsLocked() {
+ 			if watcher.stopped {
+ 				continue
+ 			}
+-			c.watchersBuffer = append(c.watchersBuffer, watcher)
+ 			c.expiredBookmarkWatchers = append(c.expiredBookmarkWatchers, watcher)
++			if _, unsynced := c.unsyncedWatchers[watcher.id]; unsynced {
++				// Keep unsynced watchers scheduled for future bookmarks without
++				// writing to watcher.input concurrently with resyncWatchers.
++				continue
++			}
++			c.watchersBuffer = append(c.watchersBuffer, watcher)
+ 		}
+ 	}
+ }
+@@ -1357,6 +1467,18 @@ func (c *Cacher) finishDispatching() {
+ 	}
+ 	c.watchersToStop = c.watchersToStop[:0]
+ 
++	if utilfeature.DefaultFeatureGate.Enabled(features.WatchCacheStallResume) {
++		for _, watcher := range c.blockedWatchers {
++			if watcher.stopped {
++				continue
++			}
++			c.watchers.deleteWatcher(watcher)
++			c.unsyncedWatchers.addWatcher(watcher)
++		}
++	}
++	clear(c.blockedWatchers)
++	c.blockedWatchers = c.blockedWatchers[:0]
++
+ 	for _, watcher := range c.expiredBookmarkWatchers {
+ 		if watcher.stopped {
+ 			continue
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go
+index 1f78db4d07a13..5ce872742168a 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go
+@@ -2922,7 +2922,7 @@ func testWatchResync(ctx context.Context, t *testing.T, store storage.Interface,
+ 			stall:               true,
+ 			expectEtcd:          ExpectWatchEventsExact(slices.Concat([]watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2)}, stallEvents, []watch.Event{added(pod3)})),
+ 			expectCacher:        ExpectWatchEventsPrefixAndClose(slices.Concat([]watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2)}, stallEvents), stallMin, stallMax),
+-			expectCacherResync:  ExpectWatchEventsPrefixAndClose(slices.Concat([]watch.Event{added(pod1), added(pod2), initialBookmarkWithPod2RV}, stallEvents), stallMin, stallMax),
++			expectCacherResync:  ExpectWatchEventsExact(slices.Concat([]watch.Event{added(pod1), added(pod2), initialBookmarkWithPod2RV}, stallEvents, []watch.Event{added(pod3), bookmarkWithPod3RV})),
+ 		},
+ 		{
+ 			name:                "stalled, allowWatchBookmarks=true, sendInitialEvents=false, RV=beforeWatch",
+@@ -2932,14 +2932,16 @@ func testWatchResync(ctx context.Context, t *testing.T, store storage.Interface,
+ 			stall:               true,
+ 			expectEtcd:          ExpectWatchEventsExact(slices.Concat([]watch.Event{added(pod2)}, stallEvents, []watch.Event{added(pod3)})),
+ 			expectCacher:        ExpectWatchEventsPrefixAndClose(slices.Concat([]watch.Event{added(pod2)}, stallEvents), stallMin, stallMax),
++			expectCacherResync:  ExpectWatchEventsExact(slices.Concat([]watch.Event{added(pod2)}, stallEvents, []watch.Event{added(pod3), bookmarkWithPod3RV})),
+ 		},
+ 		{
+-			name:              "stalled, allowWatchBookmarks=false, sendInitialEvents=false, RV=beforeWatch",
+-			rv:                rvBeforeWatch,
+-			sendInitialEvents: ptr.To(false),
+-			stall:             true,
+-			expectEtcd:        ExpectWatchEventsExact(slices.Concat([]watch.Event{added(pod2)}, stallEvents, []watch.Event{added(pod3)})),
+-			expectCacher:      ExpectWatchEventsPrefixAndClose(slices.Concat([]watch.Event{added(pod2)}, stallEvents), stallMin, stallMax),
++			name:               "stalled, allowWatchBookmarks=false, sendInitialEvents=false, RV=beforeWatch",
++			rv:                 rvBeforeWatch,
++			sendInitialEvents:  new(false),
++			stall:              true,
++			expectEtcd:         ExpectWatchEventsExact(slices.Concat([]watch.Event{added(pod2)}, stallEvents, []watch.Event{added(pod3)})),
++			expectCacher:       ExpectWatchEventsPrefixAndClose(slices.Concat([]watch.Event{added(pod2)}, stallEvents), stallMin, stallMax),
++			expectCacherResync: ExpectWatchEventsExact(slices.Concat([]watch.Event{added(pod2)}, stallEvents, []watch.Event{added(pod3)})),
+ 		},
+ 		{
+ 			name:                "stalled, namespace field selector, allowWatchBookmarks=true, sendInitialEvents=false, RV=beforeWatch",
+@@ -2950,6 +2952,7 @@ func testWatchResync(ctx context.Context, t *testing.T, store storage.Interface,
+ 			stall:               true,
+ 			expectEtcd:          ExpectWatchEventsExact(slices.Concat([]watch.Event{added(pod2)}, stallEvents, []watch.Event{added(pod3)})),
+ 			expectCacher:        ExpectWatchEventsPrefixAndClose(slices.Concat([]watch.Event{added(pod2)}, stallEvents), stallMin, stallMax),
++			expectCacherResync:  ExpectWatchEventsExact(slices.Concat([]watch.Event{added(pod2)}, stallEvents, []watch.Event{added(pod3), bookmarkWithPod3RV})),
+ 		},
+ 		{
+ 			name:                "stalled, label selector, allowWatchBookmarks=true, sendInitialEvents=true, RV=unset",
+@@ -2959,7 +2962,7 @@ func testWatchResync(ctx context.Context, t *testing.T, store storage.Interface,
+ 			stall:               true,
+ 			expectEtcd:          ExpectWatchEventsExact(slices.Concat([]watch.Event{added(pod1), initialBookmarkWithPod1RV}, stallEvents, []watch.Event{added(pod3)})),
+ 			expectCacher:        ExpectWatchEventsPrefixAndClose(slices.Concat([]watch.Event{added(pod1), initialBookmarkWithPod1RV}, stallEvents), stallMin, stallMax),
+-			expectCacherResync:  ExpectWatchEventsPrefixAndClose(slices.Concat([]watch.Event{added(pod1), initialBookmarkWithPod2RV}, stallEvents), stallMin, stallMax),
++			expectCacherResync:  ExpectWatchEventsExact(slices.Concat([]watch.Event{added(pod1), initialBookmarkWithPod2RV}, stallEvents, []watch.Event{added(pod3), bookmarkWithPod3RV})),
+ 		},
+ 		{
+ 			name:                "stalled, indexed field selector, allowWatchBookmarks=true, sendInitialEvents=true, RV=unset",
+@@ -2969,7 +2972,7 @@ func testWatchResync(ctx context.Context, t *testing.T, store storage.Interface,
+ 			stall:               true,
+ 			expectEtcd:          ExpectWatchEventsExact(slices.Concat([]watch.Event{added(pod1), initialBookmarkWithPod1RV}, stallEvents, []watch.Event{added(pod3)})),
+ 			expectCacher:        ExpectWatchEventsPrefixAndClose(slices.Concat([]watch.Event{added(pod1), initialBookmarkWithPod1RV}, stallEvents), stallMin, stallMax),
+-			expectCacherResync:  ExpectWatchEventsPrefixAndClose(slices.Concat([]watch.Event{added(pod1), initialBookmarkWithPod2RV}, stallEvents), stallMin, stallMax),
++			expectCacherResync:  ExpectWatchEventsExact(slices.Concat([]watch.Event{added(pod1), initialBookmarkWithPod2RV}, stallEvents, []watch.Event{added(pod3), bookmarkWithPod3RV})),
+ 		},
+ 		{
+ 			name:                "compacted after stall, allowWatchBookmarks=true, sendInitialEvents=false, RV=beforeWatch",
+@@ -2980,6 +2983,7 @@ func testWatchResync(ctx context.Context, t *testing.T, store storage.Interface,
+ 			compactAfterResync:  stallCompacted,
+ 			expectEtcd:          ExpectWatchEventsExact(slices.Concat([]watch.Event{added(pod2)}, stallEvents, []watch.Event{added(pod3)})),
+ 			expectCacher:        ExpectWatchEventsPrefixAndClose(slices.Concat([]watch.Event{added(pod2)}, stallEvents), stallMin, stallMax),
++			expectCacherResync:  ExpectWatchEventsPrefixAndCompacted(slices.Concat([]watch.Event{added(pod2)}, stallEvents), stallMin, stallMax, stallCompacted),
+ 		},
+ 		{
+ 			name:                "compacted after stall, allowWatchBookmarks=true, sendInitialEvents=true, RV=unset",
+@@ -2989,7 +2993,7 @@ func testWatchResync(ctx context.Context, t *testing.T, store storage.Interface,
+ 			compactAfterResync:  stallCompacted,
+ 			expectEtcd:          ExpectWatchEventsExact(slices.Concat([]watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2)}, stallEvents, []watch.Event{added(pod3)})),
+ 			expectCacher:        ExpectWatchEventsPrefixAndClose(slices.Concat([]watch.Event{added(pod1), initialBookmarkWithPod1RV, added(pod2)}, stallEvents), stallMin, stallMax),
+-			expectCacherResync:  ExpectWatchEventsPrefixAndClose(slices.Concat([]watch.Event{added(pod1), added(pod2), initialBookmarkWithPod2RV}, stallEvents), stallMin, stallMax),
++			expectCacherResync:  ExpectWatchEventsPrefixAndCompacted(slices.Concat([]watch.Event{added(pod1), added(pod2), initialBookmarkWithPod2RV}, stallEvents), stallMin, stallMax, stallCompacted),
+ 		},
+ 		{
+ 			name:                "compacted after stall, indexed field selector, allowWatchBookmarks=true, sendInitialEvents=false, RV=beforeTest",
+@@ -3001,6 +3005,7 @@ func testWatchResync(ctx context.Context, t *testing.T, store storage.Interface,
+ 			compactAfterResync:  stallCompacted,
+ 			expectEtcd:          ExpectWatchEventsExact(slices.Concat([]watch.Event{added(pod1)}, stallEvents, []watch.Event{added(pod3)})),
+ 			expectCacher:        ExpectWatchEventsPrefixAndClose(slices.Concat([]watch.Event{added(pod1)}, stallEvents), stallMin, stallMax),
++			expectCacherResync:  ExpectWatchEventsPrefixAndCompacted(slices.Concat([]watch.Event{added(pod1)}, stallEvents), stallMin, stallMax, stallCompacted),
+ 		},
+ 	}
+ 
+@@ -3167,7 +3172,7 @@ func testWatchResync(ctx context.Context, t *testing.T, store storage.Interface,
+ 	initialBookmarkWithPod3RV.Object.(*example.Pod).ResourceVersion = pod3.ResourceVersion
+ 	bookmarkWithPod3RV.Object.(*example.Pod).ResourceVersion = pod3.ResourceVersion
+ 
+-	if stall && syncBackground && compactAfterResync == nil {
++	if stall && syncBackground {
+ 		stopBackgroundResync := make(chan struct{})
+ 		var backgroundResyncWorkers sync.WaitGroup
+ 		t.Cleanup(func() {

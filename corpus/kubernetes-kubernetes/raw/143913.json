@@ -1,0 +1,7 @@
+{
+ "number": 143913,
+ "title": "Remove second resync call in testResync",
+ "body": "Ref https://github.com/kubernetes/enhancements/issues/6268\r\n/kind cleanup\r\n\r\n```release-note\r\nNONE\r\n```\r\n\r\n#### AI usage disclosure:\r\nYES\r\n",
+ "diff": "diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go\nindex 4eea2c77fdae1..2bdca3d214458 100644\n--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go\n+++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go\n@@ -3107,24 +3107,20 @@ func testWatchResync(ctx context.Context, t *testing.T, store storage.Interface,\n \t\t}()\n \t}\n \ttime.Sleep(100 * time.Millisecond)\n-\tif resync != nil {\n-\t\tresync()\n-\t}\n-\tif stall {\n-\t\t<-otherWatchOpened\n-\t\trequire.NoError(t, otherWatchErr)\n-\t\tdefer otherWatch.Stop()\n-\t}\n \n \tcreatePods([]*example.Pod{pod2})\n \tif compactBeforeResync != nil {\n \t\tcompact(ctx, t, compactBeforeResync.ResourceVersion)\n+\t\t*expiredCacherError.Object.(*metav1.Status) = errors.NewResourceExpired(fmt.Sprintf(\"too old resource version: %s (%s)\", pod1.ResourceVersion, compactBeforeResync.ResourceVersion)).ErrStatus\n \t}\n \tif resync != nil {\n \t\tresync()\n \t}\n \n \tif stall {\n+\t\t<-otherWatchOpened\n+\t\trequire.NoError(t, otherWatchErr)\n+\t\tdefer otherWatch.Stop()\n \t\tcreatePods(stallPods)\n \t\totherNsPod.Namespace = otherNs\n \t\totherNsPod.ResourceVersion = \"\"\n",
+ "repo": "kubernetes/kubernetes"
+}

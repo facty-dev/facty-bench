@@ -1,0 +1,40 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/endpoints/filters/authentication_test.go b/staging/src/k8s.io/apiserver/pkg/endpoints/filters/authentication_test.go
+index 639dc980f8113..7739b9e6c502e 100644
+--- a/staging/src/k8s.io/apiserver/pkg/endpoints/filters/authentication_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/endpoints/filters/authentication_test.go
+@@ -659,12 +659,7 @@ func TestUnauthenticatedHTTP2ClientConnectionClose(t *testing.T) {
+ 
+ 				tr.MaxIdleConnsPerHost = 1 // allow http1 to have keep alive connections open
+ 				if nextProto == http2.NextProtoTLS {
+-					// Disable connection pooling to avoid additional connections
+-					// that cause the test to flake
+-					tr.MaxIdleConnsPerHost = -1
+-					if err := http2.ConfigureTransport(tr); err != nil {
+-						t.Fatal(err)
+-					}
++					tr.ForceAttemptHTTP2 = true
+ 				}
+ 
+ 				client := &http.Client{
+diff --git a/staging/src/k8s.io/apiserver/pkg/server/filters/goaway_test.go b/staging/src/k8s.io/apiserver/pkg/server/filters/goaway_test.go
+index fbef2464702fa..fe8788002d304 100644
+--- a/staging/src/k8s.io/apiserver/pkg/server/filters/goaway_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/server/filters/goaway_test.go
+@@ -325,16 +325,11 @@ func TestClientReceivedGOAWAY(t *testing.T) {
+ 			tr := &http.Transport{
+ 				TLSHandshakeTimeout: 10 * time.Second,
+ 				TLSClientConfig:     tlsConfig,
+-				// Disable connection pooling to avoid additional connections
+-				// that cause the test to flake
+-				MaxIdleConnsPerHost: -1,
++				ForceAttemptHTTP2:   true,
+ 				DialTLSContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+ 					return dialFn(network, addr, tlsConfig)
+ 				},
+ 			}
+-			if err := http2.ConfigureTransport(tr); err != nil {
+-				t.Fatalf("failed to configure http transport, err: %v", err)
+-			}
+ 
+ 			client := &http.Client{
+ 				Transport: tr,

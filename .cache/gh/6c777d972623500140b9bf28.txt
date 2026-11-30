@@ -1,0 +1,248 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+index 7e6030d263ace..33aa32a4c54cc 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+@@ -57,6 +57,7 @@ const (
+ type watcherInput struct {
+ 	event    *watchCacheEvent
+ 	interval *watchCacheInterval
++	resyncCh chan<- struct{}
+ 	err      error
+ }
+ 
+@@ -180,6 +181,10 @@ func (c *cacheWatcher) stopLocked() {
+ }
+ 
+ func (c *cacheWatcher) nonblockingAdd(event *watchCacheEvent) bool {
++	return c.nonblockingAddWithResync(event, nil)
++}
++
++func (c *cacheWatcher) nonblockingAddWithResync(event *watchCacheEvent, resyncCh chan<- struct{}) bool {
+ 	// if the bookmarkAfterResourceVersion hasn't been seen
+ 	// we will try to deliver a bookmark event every second.
+ 	// the following check will discard a bookmark event
+@@ -189,7 +194,7 @@ func (c *cacheWatcher) nonblockingAdd(event *watchCacheEvent) bool {
+ 		return false
+ 	}
+ 	select {
+-	case c.input <- watcherInput{event: event}:
++	case c.input <- watcherInput{event: event, resyncCh: resyncCh}:
+ 		c.markBookmarkAfterRvAsReceived(event)
+ 		c.dispatchedResourceVersion = max(c.dispatchedResourceVersion, event.ResourceVersion)
+ 		return true
+@@ -543,6 +548,15 @@ func (c *cacheWatcher) process(ctx context.Context) {
+ 					return
+ 				}
+ 				c.processEvent(item.event, resourceVersion)
++				// Wait until the input buffer is empty rather than signaling on every
++				// consumed event to batch catchup refills and avoid waking resyncWatchers
++				// (and acquiring watchCache/cacher locks) per event.
++				if item.resyncCh != nil && len(c.input) == 0 {
++					select {
++					case item.resyncCh <- struct{}{}:
++					default:
++					}
++				}
+ 			case item.err != nil:
+ 				c.sendWatchError(item.err)
+ 				return
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+index 52a8e35399c81..08a51b91173da 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+@@ -358,7 +358,14 @@ type Cacher struct {
+ 	watchersBuffer []*cacheWatcher
+ 	// unsyncedWatchers is a map that need to be synchronized before sending events.
+ 	unsyncedWatchers watchersMap
+-	maxResyncEvents  int
++	// stalledResyncCh wakes background resynchronization when a stalled watcher
++	// drains its input buffer or a resync pass hits maxResyncEvents.
++	stalledResyncCh chan struct{}
++	// nextResyncResourceVersion is the round-robin cursor across stalled watcher
++	// resync passes: watchers at or above this resourceVersion are served before
++	// wrapping around to watchers below it.
++	nextResyncResourceVersion uint64
++	maxResyncEvents           int
+ 	// blockedWatchers is a list of watchers whose buffer is currently full.
+ 	blockedWatchers []*cacheWatcher
+ 	// watchersToStop is a list of watchers that were supposed to be stopped
+@@ -451,6 +458,7 @@ func NewCacherFromConfig(config Config) (*Cacher, error) {
+ 		clock:                         config.Clock,
+ 		timer:                         time.NewTimer(time.Duration(0)),
+ 		unsyncedWatchers:              make(watchersMap),
++		stalledResyncCh:               make(chan struct{}, 1),
+ 		maxResyncEvents:               maxResyncEvents,
+ 		bookmarkWatchers:              newTimeBucketWatchers(config.Clock, defaultBookmarkFrequency),
+ 		watcherMetrics:                metrics.NewWatcherMetricsObservers(config.GroupResource),
+@@ -564,6 +572,8 @@ func (c *Cacher) startBackgroundResync() {
+ 				return
+ 			case <-ticker.C():
+ 				c.resyncWatchers()
++			case <-c.stalledResyncCh:
++				c.resyncWatchers()
+ 			}
+ 		}
+ 	}()
+@@ -587,9 +597,33 @@ func (c *Cacher) resyncWatchers() {
+ 		return
+ 	}
+ 
+-	var stalledWatchers indexedWatchers
+-	var minResourceVersion uint64
++	stalledWatchersList := c.rsyncInitialWatchersAndReturnStalledLocked()
++	if len(stalledWatchersList) == 0 {
++		return
++	}
++
++	rsyncMinResourceVersion := rsyncMinResourceVersion(stalledWatchersList, c.nextResyncResourceVersion)
++	stalledWatchers := indexedWatchers{
++		scopeWatchers: make(map[namespacedName]watchersMap),
++		indexWatchers: make(map[string]watchersMap),
++	}
++	skippedWatcher := false
++	for _, watcher := range stalledWatchersList {
++		if watcher.dispatchedResourceVersion < rsyncMinResourceVersion {
++			skippedWatcher = skippedWatcher || len(watcher.input) == 0
++			continue
++		}
++		stalledWatchers.addWatcher(watcher)
++	}
++
++	c.resyncStalledWatchersLocked(&stalledWatchers, rsyncMinResourceVersion)
++	if skippedWatcher {
++		c.triggerStalledResync()
++	}
++}
+ 
++func (c *Cacher) rsyncInitialWatchersAndReturnStalledLocked() []*cacheWatcher {
++	var stalled []*cacheWatcher
+ 	for _, watcher := range c.unsyncedWatchers {
+ 		if watcher.stopped {
+ 			c.deleteUnsyncedWatcherLocked(watcher)
+@@ -620,21 +654,32 @@ func (c *Cacher) resyncWatchers() {
+ 			c.stopWatcherLocked(watcher, true)
+ 			continue
+ 		}
+-		if stalledWatchers.empty() {
+-			stalledWatchers = indexedWatchers{
+-				scopeWatchers: make(map[namespacedName]watchersMap),
+-				indexWatchers: make(map[string]watchersMap),
+-			}
+-			minResourceVersion = watcher.dispatchedResourceVersion
+-		} else if watcher.dispatchedResourceVersion < minResourceVersion {
+-			minResourceVersion = watcher.dispatchedResourceVersion
+-		}
+-		stalledWatchers.addWatcher(watcher)
++		stalled = append(stalled, watcher)
+ 	}
++	return stalled
++}
+ 
+-	if !stalledWatchers.empty() {
+-		c.resyncStalledWatchersLocked(&stalledWatchers, minResourceVersion)
++func rsyncMinResourceVersion(candidates []*cacheWatcher, cursorRV uint64) uint64 {
++	if minRV, ok := minDispatchedResourceVersion(candidates, cursorRV); ok {
++		return minRV
++	}
++	minRV, _ := minDispatchedResourceVersion(candidates, 0)
++	return minRV
++}
++
++func minDispatchedResourceVersion(watchers []*cacheWatcher, floorRV uint64) (uint64, bool) {
++	var minRV uint64
++	found := false
++	for _, watcher := range watchers {
++		if watcher.dispatchedResourceVersion < floorRV {
++			continue
++		}
++		if !found || watcher.dispatchedResourceVersion < minRV {
++			minRV = watcher.dispatchedResourceVersion
++			found = true
++		}
+ 	}
++	return minRV, found
+ }
+ 
+ func (c *Cacher) resyncStalledWatchersLocked(stalledWatchers *indexedWatchers, minResourceVersion uint64) {
+@@ -644,6 +689,8 @@ func (c *Cacher) resyncStalledWatchersLocked(stalledWatchers *indexedWatchers, m
+ 			for watcher := range stalledWatchers.allWatchers() {
+ 				watcher.dispatchedResourceVersion = max(watcher.dispatchedResourceVersion, rawEvent.ResourceVersion-1)
+ 			}
++			c.nextResyncResourceVersion = rawEvent.ResourceVersion - 1
++			c.triggerStalledResync()
+ 			return
+ 		}
+ 		processedEvents++
+@@ -654,6 +701,7 @@ func (c *Cacher) resyncStalledWatchersLocked(stalledWatchers *indexedWatchers, m
+ 			if consistency.PanicOnCacheInconsistency {
+ 				panic(fmt.Sprintf("Failed to access object metadata during stalled watcher resync, resource: %q, resourceVersion: %d, err: %v", c.groupResource, rawEvent.ResourceVersion, err))
+ 			}
++			c.nextResyncResourceVersion = rawEvent.ResourceVersion
+ 			return
+ 		}
+ 		namespace := accessor.GetNamespace()
+@@ -668,7 +716,7 @@ func (c *Cacher) resyncStalledWatchersLocked(stalledWatchers *indexedWatchers, m
+ 			if eventToSend == nil {
+ 				eventToSend = c.prepareEventForDispatch(rawEvent)
+ 			}
+-			if !watcher.nonblockingAdd(eventToSend) {
++			if !watcher.nonblockingAddWithResync(eventToSend, c.stalledResyncCh) {
+ 				stalledWatchers.deleteWatcher(watcher)
+ 				if stalledWatchers.empty() {
+ 					break
+@@ -676,10 +724,12 @@ func (c *Cacher) resyncStalledWatchersLocked(stalledWatchers *indexedWatchers, m
+ 			}
+ 		}
+ 		if stalledWatchers.empty() {
++			c.nextResyncResourceVersion = rawEvent.ResourceVersion
+ 			return
+ 		}
+ 	}
+ 
++	c.nextResyncResourceVersion = 0
+ 	for watcher := range stalledWatchers.allWatchers() {
+ 		watcher.dispatchedResourceVersion = max(watcher.dispatchedResourceVersion, c.watchCache.resourceVersion)
+ 		c.deleteUnsyncedWatcherLocked(watcher)
+@@ -699,6 +749,13 @@ func (c *Cacher) deleteUnsyncedWatcherLocked(watcher *cacheWatcher) {
+ 	}
+ }
+ 
++func (c *Cacher) triggerStalledResync() {
++	select {
++	case c.stalledResyncCh <- struct{}{}:
++	default:
++	}
++}
++
+ func (i *indexedWatchers) empty() bool {
+ 	return len(i.scopeWatchers) == 0 && len(i.indexWatchers) == 0
+ }
+@@ -1519,6 +1576,7 @@ func (c *Cacher) finishDispatching() {
+ func (c *Cacher) terminateAllWatchers() {
+ 	c.Lock()
+ 	defer c.Unlock()
++	c.nextResyncResourceVersion = 0
+ 	c.watchers.terminateAll(c.groupResource, func(watcher *cacheWatcher) {
+ 		c.stopWatcherLocked(watcher, false)
+ 	})
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watcher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watcher_test.go
+index eaf53378ef642..8ccf10b5a46b3 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watcher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watcher_test.go
+@@ -235,16 +235,6 @@ func TestWatchResyncSingleTick(t *testing.T) {
+ 	}()
+ 	time.Sleep(50 * time.Millisecond)
+ 	fakeClock.Step(100 * time.Millisecond)
+-	time.Sleep(50 * time.Millisecond)
+-	select {
+-	case <-done:
+-		t.Fatal("expected single resync tick not to finish catchup")
+-	default:
+-	}
+-	for range 10 {
+-		fakeClock.Step(100 * time.Millisecond)
+-		time.Sleep(20 * time.Millisecond)
+-	}
+ 	<-done
+ 
+ 	livePod := &example.Pod{ObjectMeta: metav1.ObjectMeta{Name: "live", Namespace: "ns"}}

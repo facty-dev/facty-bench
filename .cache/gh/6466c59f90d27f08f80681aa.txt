@@ -1,0 +1,71 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+index d9d97df9e1ee5..6b07ee63edd41 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+@@ -68,6 +68,7 @@ type cacheWatcher struct {
+ 	done      chan struct{}
+ 	filter    watchEventFilter
+ 	stopped   bool
++	synced    notifier
+ 	forget    func(bool)
+ 	versioner storage.Versioner
+ 	// The watcher will be closed by server after the deadline,
+@@ -125,6 +126,7 @@ func newCacheWatcher(
+ 		input:                   make(chan watcherInput, max(chanSize, 1)),
+ 		result:                  make(chan watch.Event, chanSize),
+ 		done:                    make(chan struct{}),
++		synced:                  *newNotifier(),
+ 		filter:                  filter,
+ 		stopped:                 false,
+ 		forget:                  forget,
+@@ -671,3 +673,23 @@ func (c *cacheWatcher) observeDispatchMetrics(event *watchCacheEvent, dequeuedAt
+ 	tl.MarkAt(metrics.PointSentToClient, sentAt)
+ 	c.watcherMetrics.ObserveTimeline(&tl)
+ }
++
++type notifier struct {
++	once sync.Once
++	done chan struct{}
++}
++
++func newNotifier() *notifier {
++	return &notifier{
++		once: sync.Once{},
++		done: make(chan struct{}),
++	}
++}
++
++func (s *notifier) Notify() {
++	s.once.Do(func() { close(s.done) })
++}
++
++func (s *notifier) Wait() <-chan struct{} {
++	return s.done
++}
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+index 2009b8e9dcaf4..3cc6f6b640132 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+@@ -564,6 +564,14 @@ func (c *Cacher) Watch(ctx context.Context, key string, opts storage.ListOptions
+ 		metrics.RecordShardedWatchStarted(c.groupResource)
+ 	}
+ 	go watcher.process(ctx)
++	select {
++	case <-watcher.synced.Wait():
++	case <-watcher.done:
++	case <-ctx.Done():
++		watcher.Stop()
++	case <-c.stopCh:
++		watcher.Stop()
++	}
+ 	return watcher, nil
+ }
+ 
+@@ -676,6 +684,7 @@ func (c *Cacher) registerWatcherLocked(watcher *cacheWatcher, idx int, cacheInte
+ 		c.bookmarkWatchers.addWatcherThreadUnsafe(watcher)
+ 	}
+ 	watcher.input <- watcherInput{interval: cacheInterval}
++	watcher.synced.Notify()
+ }
+ 
+ func (c *Cacher) initWatcherIntervalLocked(ctx context.Context, watcher *cacheWatcher) (*watchCacheInterval, error) {

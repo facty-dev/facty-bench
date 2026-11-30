@@ -1,0 +1,694 @@
+diff --git a/pkg/controlplane/apiserver/config.go b/pkg/controlplane/apiserver/config.go
+index a200979593c3d..a67ae38a282b9 100644
+--- a/pkg/controlplane/apiserver/config.go
++++ b/pkg/controlplane/apiserver/config.go
+@@ -309,8 +309,16 @@ func conditionalRequestClassifier(attrs authorizer.Attributes) bool {
+ 	if excludedFromAdmission.Has(gr) {
+ 		return false
+ 	}
++
+ 	// If the verb is one which is subject to admission, the ConditionsEnforcer will catch the
+ 	// request, and thus is the request conditions-aware.
++	//
++	// There is one special case, however. Delete options might be specified in the
++	// request body, and an "unsafe delete" might allow deleting an object that cannot be
++	// read, which skips the whole admission chain. We cannot know whether that is the case
++	// here, but if that happens, we reject conditional decisions in the unsafe delete code.
++	// For more info see: k8s.io/apiserver/pkg/endpoints/handlers/delete.go
++	//
+ 	// TODO(luxas): Inspect whether the API group belongs to an aggregated API server, and in that case,
+ 	// always consider the request to be conditions-aware, as the aggregated API server could support
+ 	// conditions for any kind of request.
+diff --git a/staging/src/k8s.io/apiserver/pkg/endpoints/handlers/delete.go b/staging/src/k8s.io/apiserver/pkg/endpoints/handlers/delete.go
+index 122b41386d89d..e63edea9d19d7 100644
+--- a/staging/src/k8s.io/apiserver/pkg/endpoints/handlers/delete.go
++++ b/staging/src/k8s.io/apiserver/pkg/endpoints/handlers/delete.go
+@@ -38,6 +38,7 @@ import (
+ 	"k8s.io/apiserver/pkg/admission"
+ 	"k8s.io/apiserver/pkg/audit"
+ 	"k8s.io/apiserver/pkg/authorization/authorizer"
++	"k8s.io/apiserver/pkg/endpoints/filters"
+ 	"k8s.io/apiserver/pkg/endpoints/handlers/finisher"
+ 	requestmetrics "k8s.io/apiserver/pkg/endpoints/handlers/metrics"
+ 	"k8s.io/apiserver/pkg/endpoints/handlers/negotiation"
+@@ -351,9 +352,13 @@ func DeleteCollection(r rest.CollectionDeleter, checkBody bool, scope *RequestSc
+ 	}
+ }
+ 
++const conditionalUnsafeDeleteRefusal = "ignoreStoreReadErrorWithClusterBreakingPotential is not allowed for a conditionally authorized request: the object cannot be read, so its authorization conditions cannot be evaluated"
++
+ // authorizeUnsafeDelete ensures that the user has permission to do
+ // 'unsafe-delete-ignore-read-errors' on the resource being deleted when
+-// ignoreStoreReadErrorWithClusterBreakingPotential is enabled
++// ignoreStoreReadErrorWithClusterBreakingPotential is enabled.
++// It refuses the request if the primary delete decision is conditional,
++// as unsafe deletion of objects skips the admission chain.
+ func authorizeUnsafeDelete(ctx context.Context, attr admission.Attributes, authz authorizer.UnconditionalAuthorizer) (err error) {
+ 	if attr.GetOperation() != admission.Delete || attr.GetOperationOptions() == nil {
+ 		return nil
+@@ -365,6 +370,20 @@ func authorizeUnsafeDelete(ctx context.Context, attr admission.Attributes, authz
+ 	if !ptr.Deref(options.IgnoreStoreReadErrorWithClusterBreakingPotential, false) {
+ 		return nil
+ 	}
++	// refuse the unsafe delete if the delete is conditionally authorized,
++	// as the condition is written over something we cannot read.
++	if utilfeature.DefaultFeatureGate.Enabled(features.ConditionalAuthorization) {
++		_, decision, ok := request.ConditionallyAuthorizedDecisionFrom(ctx)
++		if !ok {
++			return errors.NewInternalError(fmt.Errorf("when the ConditionalAuthorization feature gate is on, a decision must be part of the context"))
++		}
++		if !decision.IsAllow() {
++			audit.AddAuditAnnotations(ctx,
++				filters.DecisionAnnotationKey, filters.DecisionForbid,
++				filters.ReasonAnnotationKey, conditionalUnsafeDeleteRefusal)
++			return admission.NewForbidden(attr, fmt.Errorf("%s", conditionalUnsafeDeleteRefusal))
++		}
++	}
+ 
+ 	requestInfo, found := request.RequestInfoFrom(ctx)
+ 	if !found {
+diff --git a/staging/src/k8s.io/apiserver/pkg/endpoints/handlers/delete_test.go b/staging/src/k8s.io/apiserver/pkg/endpoints/handlers/delete_test.go
+index 4f05b1282ac83..2cc1e79efa2f7 100644
+--- a/staging/src/k8s.io/apiserver/pkg/endpoints/handlers/delete_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/endpoints/handlers/delete_test.go
+@@ -422,12 +422,33 @@ func (n *fakeSerializer) DecoderToVersion(serializer runtime.Decoder, gv runtime
+ 
+ func TestAuthorizeUnsafeDelete(t *testing.T) {
+ 	const verbWant = "unsafe-delete-ignore-read-errors"
++	allow := authorizer.ConditionsAwareDecisionAllow("", nil)
++	conditionsMap := authorizer.ConditionsAwareDecisionConditionsMap(nil, nil, []authorizer.Condition{
++		authorizer.GenericCondition{ID: "example.com/owner-only", Condition: "object.metadata.labels.owner == request.user"},
++	})
++	// sanity check to ensure updates to the conditionmap constructor don't fold to a non-conditional decision
++	if !conditionsMap.IsConditionsMap() || !conditionsMap.PossibleDecisions().Has(authorizer.DecisionAllow) {
++		t.Fatalf("test fixture is not a ConditionsMap with a possible Allow: %s", conditionsMap)
++	}
++	unsafeDeleteAttrs := func(ignoreReadErr bool) admission.Attributes {
++		return newAttributes(attributes{
++			operation: admission.Delete,
++			operationOptions: &metav1.DeleteOptions{
++				IgnoreStoreReadErrorWithClusterBreakingPotential: ptr.To(ignoreReadErr),
++			},
++			userInfo: &user.DefaultInfo{Name: "foo"},
++		})
++	}
+ 	tests := []struct {
+ 		name    string
+ 		reqInfo *request.RequestInfo
+ 		attr    admission.Attributes
+ 		authz   authorizer.UnconditionalAuthorizer
+-		err     func(admission.Attributes) error
++		// state of the ConditionalAuthorization feature gate, and the decision
++		// the authorization filter left in the request context (nil: none)
++		conditionalAuthz bool
++		decision         *authorizer.ConditionsAwareDecision
++		err              func(admission.Attributes) error
+ 	}{
+ 		{
+ 			name:  "operation is not delete, admit",
+@@ -575,7 +596,7 @@ func TestAuthorizeUnsafeDelete(t *testing.T) {
+ 				operation:   admission.Delete,
+ 				subresource: "",
+ 				operationOptions: &metav1.DeleteOptions{
+-					IgnoreStoreReadErrorWithClusterBreakingPotential: ptr.To[bool](true),
++					IgnoreStoreReadErrorWithClusterBreakingPotential: ptr.To(true),
+ 				},
+ 				userInfo: &user.DefaultInfo{Name: "foo"},
+ 			}),
+@@ -584,10 +605,52 @@ func TestAuthorizeUnsafeDelete(t *testing.T) {
+ 				reason:   "permitted",
+ 			},
+ 		},
++		{
++			name:             "conditional authorization enabled, conditions map, refused before consulting the authorizer",
++			reqInfo:          &request.RequestInfo{IsResourceRequest: true},
++			attr:             unsafeDeleteAttrs(true),
++			authz:            &fakeAuthorizer{decision: authorizer.DecisionDeny, reason: "not permitted"}, // a different error than expected
++			conditionalAuthz: true,
++			decision:         &conditionsMap,
++			err: func(attr admission.Attributes) error {
++				return admission.NewForbidden(attr, fmt.Errorf("%s", conditionalUnsafeDeleteRefusal))
++			},
++		},
++		{
++			name:             "conditional authorization enabled, unconditional allow, authorizer denies, forbid",
++			reqInfo:          &request.RequestInfo{IsResourceRequest: true},
++			attr:             unsafeDeleteAttrs(true),
++			authz:            &fakeAuthorizer{decision: authorizer.DecisionDeny, reason: "not permitted"},
++			conditionalAuthz: true,
++			decision:         &allow,
++			err: func(attr admission.Attributes) error {
++				return admission.NewForbidden(attr, fmt.Errorf("not permitted to do %q, reason: %s", verbWant, "not permitted"))
++			},
++		},
++		{
++			name:             "conditional authorization enabled, conditions map, IgnoreStoreReadErrorWithClusterBreakingPotential is false, admit",
++			reqInfo:          &request.RequestInfo{IsResourceRequest: true},
++			attr:             unsafeDeleteAttrs(false),
++			authz:            nil, // Authorize should not be invoked
++			conditionalAuthz: true,
++			decision:         &conditionsMap,
++		},
++		{
++			name:             "conditional authorization enabled, no decision in the context, error",
++			reqInfo:          &request.RequestInfo{IsResourceRequest: true},
++			attr:             unsafeDeleteAttrs(true),
++			authz:            &fakeAuthorizer{decision: authorizer.DecisionAllow, reason: "permitted"},
++			conditionalAuthz: true,
++			decision:         nil, // intentional
++			err: func(admission.Attributes) error {
++				return errors.NewInternalError(fmt.Errorf("when the ConditionalAuthorization feature gate is on, a decision must be part of the context"))
++			},
++		},
+ 	}
+ 
+ 	for _, test := range tests {
+ 		t.Run(test.name, func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.ConditionalAuthorization, test.conditionalAuthz)
+ 			var want error
+ 			if test.err != nil {
+ 				want = test.err(test.attr)
+@@ -597,6 +660,12 @@ func TestAuthorizeUnsafeDelete(t *testing.T) {
+ 			if test.reqInfo != nil {
+ 				ctx = request.WithRequestInfo(ctx, test.reqInfo)
+ 			}
++			if test.decision != nil {
++				var err error
++				if ctx, err = request.WithConditionallyAuthorizedDecision(ctx, nil, *test.decision); err != nil {
++					t.Fatal(err)
++				}
++			}
+ 
+ 			// wrap the attributes so we can access the annotations set during admission
+ 			attrs := &fakeAttributes{Attributes: test.attr}
+@@ -667,21 +736,30 @@ func (authorizer fakeAuthorizer) Authorize(ctx context.Context, a authorizer.Att
+ 
+ func TestDeleteResourceWithUnsafeDeletionFlow(t *testing.T) {
+ 	success := metav1.Status{Status: "Success", Code: 200, Details: &metav1.StatusDetails{}}
+-	newInternalError := func(err error) metav1.Status {
+-		status := errors.NewInternalError(err).ErrStatus
++	statusFromError := func(err error) metav1.Status {
++		status := err.(errors.APIStatus).Status()
+ 		status.Kind = "Status"
+ 		status.APIVersion = "v1"
+ 		return status
+ 	}
+-	newForbiddenError := func() metav1.Status {
+-		status := errors.NewForbidden(schema.GroupResource{}, "Unknown",
+-			fmt.Errorf("not permitted to do %q, reason: %s", "unsafe-delete-ignore-read-errors", "not permitted")).ErrStatus
+-		status.Kind = "Status"
+-		status.APIVersion = "v1"
+-		return status
++	notPermitted := statusFromError(errors.NewForbidden(schema.GroupResource{}, "Unknown",
++		fmt.Errorf("not permitted to do %q, reason: %s", "unsafe-delete-ignore-read-errors", "not permitted")))
++	refused := statusFromError(errors.NewForbidden(schema.GroupResource{}, "Unknown", fmt.Errorf("%s", conditionalUnsafeDeleteRefusal)))
++	refusalAnnotations := map[string]string{
++		"authorization.k8s.io/decision": "forbid",
++		"authorization.k8s.io/reason":   conditionalUnsafeDeleteRefusal,
+ 	}
+ 
+-	tests := []struct {
++	allow := authorizer.ConditionsAwareDecisionAllow("", nil)
++	conditionsMap := authorizer.ConditionsAwareDecisionConditionsMap(nil, nil, []authorizer.Condition{
++		authorizer.GenericCondition{ID: "example.com/owner-only", Condition: "object.metadata.labels.owner == request.user"},
++	})
++	// sanity check to ensure updates to the conditionmap constructor don't fold to a non-conditional decision
++	if !conditionsMap.IsConditionsMap() || !conditionsMap.PossibleDecisions().Has(authorizer.DecisionAllow) {
++		t.Fatalf("test fixture is not a ConditionsMap with a possible Allow: %s", conditionsMap)
++	}
++
++	type testCase struct {
+ 		name           string
+ 		featureEnabled bool
+ 		// whether the registry implements rest.CorruptObjectDeleterProvider, and provides an unsafe deleter:
+@@ -691,13 +769,20 @@ func TestDeleteResourceWithUnsafeDeletionFlow(t *testing.T) {
+ 		registryHasUnsafeDeleter *bool
+ 		// what the user passes in the delete options for ignoreStoreReadErrorWithClusterBreakingPotential
+ 		ignoreReadErr *bool
++		dryRun        bool
+ 		authorizer    authorizer.UnconditionalAuthorizer
++		// state of the ConditionalAuthorization feature gate, and the decision
++		// the authorization filter left in the request context (nil: none)
++		conditionalAuthz bool
++		decision         *authorizer.ConditionsAwareDecision
+ 		// want
+ 		normalFlowWant       *deletionFlowTracker // what the normal deletion flow should observe
+ 		unsafeFlowWant       *deletionFlowTracker // what the unsafe deletion flow should observe
+ 		unsafeAnnotationWant bool                 // whether the unsafe audit annotation should be added
++		authzAnnotationsWant map[string]string    // authorization.k8s.io/{decision,reason} audit annotations
+ 		status               metav1.Status        // status we expect from the HTTP response
+-	}{
++	}
++	tests := []testCase{
+ 		{
+ 			name:                     "feature disabled, registry does not implement CorruptObjectDeleterProvider, ignore is false, should invoke the normal deletion flow",
+ 			featureEnabled:           false,
+@@ -780,7 +865,7 @@ func TestDeleteResourceWithUnsafeDeletionFlow(t *testing.T) {
+ 			normalFlowWant:           &deletionFlowTracker{},
+ 			unsafeFlowWant:           &deletionFlowTracker{},
+ 			unsafeAnnotationWant:     true,
+-			status:                   newInternalError(fmt.Errorf("no unsafe deleter provided, can not honor ignoreStoreReadErrorWithClusterBreakingPotential")),
++			status:                   statusFromError(errors.NewInternalError(fmt.Errorf("no unsafe deleter provided, can not honor ignoreStoreReadErrorWithClusterBreakingPotential"))),
+ 		},
+ 		{
+ 			name:                     "feature enabled, registry provides a nil unsafe deleter, ignore not set, should invoke the normal deletion flow",
+@@ -808,7 +893,7 @@ func TestDeleteResourceWithUnsafeDeletionFlow(t *testing.T) {
+ 			normalFlowWant:           &deletionFlowTracker{},
+ 			unsafeFlowWant:           &deletionFlowTracker{},
+ 			unsafeAnnotationWant:     true,
+-			status:                   newInternalError(fmt.Errorf("no unsafe deleter provided, can not honor ignoreStoreReadErrorWithClusterBreakingPotential")),
++			status:                   statusFromError(errors.NewInternalError(fmt.Errorf("no unsafe deleter provided, can not honor ignoreStoreReadErrorWithClusterBreakingPotential"))),
+ 		},
+ 		{
+ 			name:                     "feature enabled, registry provides a valid unsafe deleter, ignore is not set, should invoke the normal deletion flow",
+@@ -838,7 +923,7 @@ func TestDeleteResourceWithUnsafeDeletionFlow(t *testing.T) {
+ 			normalFlowWant:           &deletionFlowTracker{},
+ 			unsafeFlowWant:           &deletionFlowTracker{},
+ 			unsafeAnnotationWant:     true,
+-			status:                   newInternalError(fmt.Errorf("no authorizer provided, unable to authorize unsafe delete")),
++			status:                   statusFromError(errors.NewInternalError(fmt.Errorf("no authorizer provided, unable to authorize unsafe delete"))),
+ 		},
+ 		{
+ 			name:                     "feature enabled, registry provides a valid unsafe deleter, ignore is true, not authorized, error expected",
+@@ -849,7 +934,7 @@ func TestDeleteResourceWithUnsafeDeletionFlow(t *testing.T) {
+ 			normalFlowWant:           &deletionFlowTracker{},
+ 			unsafeFlowWant:           &deletionFlowTracker{},
+ 			unsafeAnnotationWant:     true,
+-			status:                   newForbiddenError(),
++			status:                   notPermitted,
+ 		},
+ 		{
+ 			name:                     "feature enabled, registry provides a valid unsafe deleter, ignore is true, authorized, should invoke the unsafe deletion flow",
+@@ -862,78 +947,174 @@ func TestDeleteResourceWithUnsafeDeletionFlow(t *testing.T) {
+ 			unsafeAnnotationWant:     true,
+ 			status:                   success,
+ 		},
++
++		// ConditionalAuthorization: an unsafe delete must be refused unless the
++		// decision in the request context is an unconditional Allow
++		{
++			name:                     "conditional authorization enabled, conditions map, ignore is true, should be refused",
++			featureEnabled:           true,
++			registryHasUnsafeDeleter: ptr.To(true),
++			ignoreReadErr:            ptr.To(true),
++			authorizer:               &fakeAuthorizer{decision: authorizer.DecisionAllow, reason: "permitted"},
++			conditionalAuthz:         true,
++			decision:                 &conditionsMap,
++			normalFlowWant:           &deletionFlowTracker{},
++			unsafeFlowWant:           &deletionFlowTracker{},
++			unsafeAnnotationWant:     true,
++			authzAnnotationsWant:     refusalAnnotations,
++			status:                   refused,
++		},
++		{
++			name:                     "conditional authorization enabled, conditions map, dry run, ignore is true, should be refused",
++			featureEnabled:           true,
++			registryHasUnsafeDeleter: ptr.To(true),
++			ignoreReadErr:            ptr.To(true),
++			dryRun:                   true,
++			authorizer:               &fakeAuthorizer{decision: authorizer.DecisionAllow, reason: "permitted"},
++			conditionalAuthz:         true,
++			decision:                 &conditionsMap,
++			normalFlowWant:           &deletionFlowTracker{},
++			unsafeFlowWant:           &deletionFlowTracker{},
++			unsafeAnnotationWant:     true,
++			authzAnnotationsWant:     refusalAnnotations,
++			status:                   refused,
++		},
++		{
++			name:                     "conditional authorization enabled, no decision in the context, ignore is true, error expected",
++			featureEnabled:           true,
++			registryHasUnsafeDeleter: ptr.To(true),
++			ignoreReadErr:            ptr.To(true),
++			authorizer:               &fakeAuthorizer{decision: authorizer.DecisionAllow, reason: "permitted"},
++			conditionalAuthz:         true,
++			normalFlowWant:           &deletionFlowTracker{},
++			unsafeFlowWant:           &deletionFlowTracker{},
++			unsafeAnnotationWant:     true,
++			status:                   statusFromError(errors.NewInternalError(fmt.Errorf("when the ConditionalAuthorization feature gate is on, a decision must be part of the context"))),
++		},
++		{
++			name:                     "conditional authorization enabled, conditions map, ignore is false, should invoke the normal deletion flow",
++			featureEnabled:           true,
++			registryHasUnsafeDeleter: ptr.To(true),
++			ignoreReadErr:            ptr.To(false),
++			authorizer:               &fakeAuthorizer{decision: authorizer.DecisionAllow, reason: "permitted"},
++			conditionalAuthz:         true,
++			decision:                 &conditionsMap,
++			normalFlowWant:           &deletionFlowTracker{Invoked: 1, Ignore: ptr.To(false)},
++			unsafeFlowWant:           &deletionFlowTracker{},
++			status:                   success,
++		},
+ 	}
+ 
+-	for _, test := range tests {
+-		t.Run(test.name, func(t *testing.T) {
+-			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.AllowUnsafeMalformedObjectDeletion, test.featureEnabled)
++	run := func(t *testing.T, test testCase) {
++		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.AllowUnsafeMalformedObjectDeletion, test.featureEnabled)
++		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.ConditionalAuthorization, test.conditionalAuthz)
+ 
+-			scope := &RequestScope{
+-				Namer:            &mockNamer{},
+-				Serializer:       newMetav1Serializer(t),
+-				Authorizer:       test.authorizer,
+-				MetaGroupVersion: metav1.SchemeGroupVersion,
++		scope := &RequestScope{
++			Namer:            &mockNamer{},
++			Serializer:       newMetav1Serializer(t),
++			Authorizer:       test.authorizer,
++			MetaGroupVersion: metav1.SchemeGroupVersion,
++		}
++
++		// create a fake deleter that will be used for the normal deletion
++		// flow, and it will record the normal deletion activities
++		normalFlowObserved, unsafeFlowObserved := &deletionFlowTracker{}, &deletionFlowTracker{}
++		var deleter rest.GracefulDeleter = &fakeRegistry{tracker: normalFlowObserved}
++		if provider := test.registryHasUnsafeDeleter; provider != nil {
++			r := &fakeRegistryWithCorruptObjDeleter{GracefulDeleter: deleter}
++			if *provider {
++				// create a fake deleter that will be used for the unsafe deletion
++				// flow, and it will record the unsafe deletion activities
++				r.unsafeDeleter = &fakeRegistry{tracker: unsafeFlowObserved}
+ 			}
++			deleter = r
++		}
+ 
+-			// create a fake deleter that will be used for the normal deletion
+-			// flow, and it will record the normal deletion activities
+-			normalFlowObserved, unsafeFlowObserved := &deletionFlowTracker{}, &deletionFlowTracker{}
+-			var deleter rest.GracefulDeleter = &fakeRegistry{tracker: normalFlowObserved}
+-			if provider := test.registryHasUnsafeDeleter; provider != nil {
+-				r := &fakeRegistryWithCorruptObjDeleter{GracefulDeleter: deleter}
+-				if *provider {
+-					// create a fake deleter that will be used for the unsafe deletion
+-					// flow, and it will record the unsafe deletion activities
+-					r.unsafeDeleter = &fakeRegistry{tracker: unsafeFlowObserved}
+-				}
+-				deleter = r
++		handler := DeleteResource(deleter, true, scope, &fakeAdmitter{})
++		req := newRequest(t, test.ignoreReadErr)
++		if test.dryRun {
++			q := req.URL.Query()
++			q.Add("dryRun", metav1.DryRunAll)
++			req.URL.RawQuery = q.Encode()
++		}
++		if test.decision != nil {
++			ctx, err := request.WithConditionallyAuthorizedDecision(req.Context(), nil, *test.decision)
++			if err != nil {
++				t.Fatal(err)
+ 			}
++			req = req.WithContext(ctx)
++		}
+ 
+-			handler := DeleteResource(deleter, true, scope, &fakeAdmitter{})
+-			req := newRequest(t, test.ignoreReadErr)
+-			recorder := httptest.NewRecorder()
+-			handler.ServeHTTP(recorder, req)
++		recorder := httptest.NewRecorder()
++		handler.ServeHTTP(recorder, req)
+ 
+-			// the status we have received in the response should match expectation
+-			resp := recorder.Result()
+-			status := toStatus(t, resp)
+-			if want, got := test.status, status; !cmp.Equal(want, got) {
+-				t.Errorf("expected the unsafe deletion flow observation to match, diff: %s", cmp.Diff(want, got))
+-			}
++		// the status we have received in the response should match expectation
++		resp := recorder.Result()
++		status := toStatus(t, resp)
++		if want, got := test.status, status; !cmp.Equal(want, got) {
++			t.Errorf("expected the unsafe deletion flow observation to match, diff: %s", cmp.Diff(want, got))
++		}
+ 
+-			// normal deletion flow
+-			if want, got := test.normalFlowWant, normalFlowObserved; !cmp.Equal(want, got) {
+-				t.Errorf("expected the normal deletion flow observation to match, diff: %s", cmp.Diff(want, got))
+-			}
+-			// this is an invariant; if the feature is disabled the normal deletion
+-			// flow should never see the ignore option set.
+-			if got := normalFlowObserved; !test.featureEnabled && got.Invoked == 1 && got.Ignore != nil {
+-				t.Errorf("IgnoreStoreReadErrorWithClusterBreakingPotential should always be nil when the feature is disabled, but got: %t", *got.Ignore)
+-			}
++		// normal deletion flow
++		if want, got := test.normalFlowWant, normalFlowObserved; !cmp.Equal(want, got) {
++			t.Errorf("expected the normal deletion flow observation to match, diff: %s", cmp.Diff(want, got))
++		}
++		// this is an invariant; if the feature is disabled the normal deletion
++		// flow should never see the ignore option set.
++		if got := normalFlowObserved; !test.featureEnabled && got.Invoked == 1 && got.Ignore != nil {
++			t.Errorf("IgnoreStoreReadErrorWithClusterBreakingPotential should always be nil when the feature is disabled, but got: %t", *got.Ignore)
++		}
+ 
+-			// unsafe deletion flow
+-			if want, got := test.unsafeFlowWant, unsafeFlowObserved; !cmp.Equal(want, got) {
+-				t.Errorf("expected the unsafe deletion flow observation to match, diff: %s", cmp.Diff(want, got))
++		// unsafe deletion flow
++		if want, got := test.unsafeFlowWant, unsafeFlowObserved; !cmp.Equal(want, got) {
++			t.Errorf("expected the unsafe deletion flow observation to match, diff: %s", cmp.Diff(want, got))
++		}
++		// this is an invariant; when invoked, the unsafe deletion flow should always see the option enabled
++		if got := ptr.Deref(unsafeFlowObserved.Ignore, false); unsafeFlowObserved.Invoked == 1 && !got {
++			t.Errorf("Invariant failed, IgnoreStoreReadErrorWithClusterBreakingPotential should always be set to %t for the unsafe deletion flow, but got: %t", true, got)
++		}
++
++		// certain annotation should be added in unsafe delete
++		const keyWant = "apiserver.k8s.io/unsafe-delete-ignore-read-error"
++		ac := audit.AuditContextFrom(req.Context())
++		switch test.unsafeAnnotationWant {
++		case true:
++			if value, ok := ac.GetEventAnnotation(keyWant); !ok || len(value) > 0 {
++				t.Errorf("expected annotation %q to exist with an empty value, but got exists: %t, value: %q", keyWant, ok, value)
+ 			}
+-			// this is an invariant; when invoked, the unsafe deletion flow should always see the option enabled
+-			if got := ptr.Deref(unsafeFlowObserved.Ignore, false); unsafeFlowObserved.Invoked == 1 && !got {
+-				t.Errorf("Invariant failed, IgnoreStoreReadErrorWithClusterBreakingPotential should always be set to %t for the unsafe deletion flow, but got: %t", true, got)
++		default:
++			if value, ok := ac.GetEventAnnotation(keyWant); ok {
++				t.Errorf("did not expect annotation %q to exist, but got exists: %t, value: %q", keyWant, ok, value)
+ 			}
++		}
+ 
+-			// certain annotation should be added in unsafe delete
+-			const keyWant = "apiserver.k8s.io/unsafe-delete-ignore-read-error"
+-			ac := audit.AuditContextFrom(req.Context())
+-			switch test.unsafeAnnotationWant {
+-			case true:
+-				if value, ok := ac.GetEventAnnotation(keyWant); !ok || len(value) > 0 {
+-					t.Errorf("expected annotation %q to exist with an empty value, but got exists: %t, value: %q", keyWant, ok, value)
+-				}
+-			default:
+-				if value, ok := ac.GetEventAnnotation(keyWant); ok {
+-					t.Errorf("did not expect annotation %q to exist, but got exists: %t, value: %q", keyWant, ok, value)
+-				}
++		gotAuthzAnnotations := map[string]string{}
++		for _, key := range []string{"authorization.k8s.io/decision", "authorization.k8s.io/reason"} {
++			if value, ok := ac.GetEventAnnotation(key); ok {
++				gotAuthzAnnotations[key] = value
+ 			}
+-		})
++		}
++		wantAuthzAnnotations := test.authzAnnotationsWant
++		if wantAuthzAnnotations == nil {
++			wantAuthzAnnotations = map[string]string{}
++		}
++		if !cmp.Equal(wantAuthzAnnotations, gotAuthzAnnotations) {
++			t.Errorf("unexpected authorization audit annotations, diff: %s", cmp.Diff(wantAuthzAnnotations, gotAuthzAnnotations))
++		}
++	}
++
++	for _, test := range tests {
++		t.Run(test.name, func(t *testing.T) { run(t, test) })
++		// Run all tests with test.conditionalAuthz=false also with test.conditionalAuthz=true below to ensure
++		// equal behavior with the feature gate paired with an unconditional allow. No need to do vice versa though.
++		if test.conditionalAuthz {
++			continue
++		}
++		// An unconditional Allow in the context must not change the outcome
++		// compared to the ConditionalAuthorization feature gate being off.
++		withAllow := test
++		withAllow.conditionalAuthz, withAllow.decision = true, &allow
++		t.Run(test.name+"/ConditionalAuthorization=on/unconditional-allow", func(t *testing.T) { run(t, withAllow) })
+ 	}
+ }
+ 
+diff --git a/test/integration/apiserver/conditionalauthorization/conditionalauthorization_test.go b/test/integration/apiserver/conditionalauthorization/conditionalauthorization_test.go
+index 5015dba32b297..bec99ae448d60 100644
+--- a/test/integration/apiserver/conditionalauthorization/conditionalauthorization_test.go
++++ b/test/integration/apiserver/conditionalauthorization/conditionalauthorization_test.go
+@@ -26,6 +26,7 @@ import (
+ 	"net/http"
+ 	"net/http/httptest"
+ 	"os"
++	"path"
+ 	"path/filepath"
+ 	"strings"
+ 	"sync"
+@@ -1011,6 +1012,10 @@ authorizers:
+ 		})
+ 	}
+ 
++	t.Run("unsafe delete requires an unconditional decision", func(t *testing.T) {
++		testUnsafeDeleteRequiresUnconditionalDecision(t, server, adminClient, webhookServer, conditionalAuthorizationActive)
++	})
++
+ 	// The SubjectAccessReview endpoints and the fold-down only depend on the feature gate, not on the
+ 	// admission plugin, so they behave the same whether or not the AuthorizationConditionsEnforcer is enabled.
+ 	if featureEnabled {
+@@ -1519,6 +1524,156 @@ var compoundAuthzCondition = authorizer.GenericCondition{
+ 	Description: "compound authorization: require 'use' permission on protectedlabels resource when protected-label is set",
+ }
+ 
++// testUnsafeDeleteRequiresUnconditionalDecision verifies that a delete with
++// ignoreStoreReadErrorWithClusterBreakingPotential=true is refused when the
++// delete itself was only conditionally authorized: the corrupt-object deleter
++// skips admission, so the conditions would otherwise never be enforced.
++func testUnsafeDeleteRequiresUnconditionalDecision(t *testing.T, server *kubeapiservertesting.TestServer, adminClient *clientset.Clientset, webhookServer *webhookServer, conditionalAuthorizationActive bool) {
++	const (
++		namespace         = "test-ns"
++		unsafeDeleteVerb  = "unsafe-delete-ignore-read-errors"
++		conditionalUser   = "unsafe-delete-conditional-user"
++		unconditionalUser = "unsafe-delete-unconditional-user"
++		guardMessage      = "ignoreStoreReadErrorWithClusterBreakingPotential is not allowed for a conditionally authorized request"
++	)
++	webhookServer.handler.setAuthorizer(t, testAuthorizer(func(_ context.Context, a authorizer.Attributes) authorizer.ConditionsAwareDecision {
++		if a.GetResource() != "configmaps" || a.GetNamespace() != namespace {
++			return authorizer.ConditionsAwareDecisionNoOpinion("", nil)
++		}
++		switch {
++		case a.GetVerb() == unsafeDeleteVerb && (a.GetUser().GetName() == conditionalUser || a.GetUser().GetName() == unconditionalUser):
++			return authorizer.ConditionsAwareDecisionAllow("may unsafe-delete", nil)
++		case a.GetVerb() == "delete" && a.GetUser().GetName() == unconditionalUser:
++			return authorizer.ConditionsAwareDecisionAllow("may delete", nil)
++		case a.GetVerb() == "delete" && a.GetUser().GetName() == conditionalUser:
++			return authorizer.ConditionsAwareDecisionConditionsMap(nil, nil, []authorizer.Condition{
++				authorizer.GenericCondition{
++					ID:          "example.com/always-allow",
++					Condition:   "true",
++					Type:        opaqueCELConditionType,
++					Description: "would allow, if it could be evaluated",
++				},
++			})
++		}
++		return authorizer.ConditionsAwareDecisionNoOpinion("", nil)
++	}))
++
++	etcdKey := func(name string) string {
++		return "/" + path.Join(server.EtcdStoragePrefix, "configmaps", namespace, name)
++	}
++
++	type verifyFunc func(t *testing.T, err error)
++	expectSuccess := func(t *testing.T, err error) {
++		t.Helper()
++		if err != nil {
++			t.Fatalf("expected the unsafe delete to succeed, got: %v", err)
++		}
++	}
++	expectGuardRefusal := func(t *testing.T, err error) {
++		t.Helper()
++		if !apierrors.IsForbidden(err) || !strings.Contains(err.Error(), guardMessage) {
++			t.Fatalf("expected a Forbidden error containing %q, got: %v", guardMessage, err)
++		}
++	}
++	// When conditional authorization is not active, the conditional decision folds to
++	// NoOpinion, RBAC has no opinion either, and the authorization filter refuses the request.
++	expectFilterRefusal := func(t *testing.T, err error) {
++		t.Helper()
++		if !apierrors.IsForbidden(err) || strings.Contains(err.Error(), guardMessage) {
++			t.Fatalf("expected a Forbidden error from the authorization filter, got: %v", err)
++		}
++	}
++	// The corrupt-object deleter refuses decodable objects. Getting this error for a
++	// conditional user would mean the guard did not run before the deleter.
++	expectNotCorruptConflict := func(t *testing.T, err error) {
++		t.Helper()
++		if !apierrors.IsConflict(err) {
++			t.Fatalf("expected a Conflict from the corrupt-object deleter, got: %v", err)
++		}
++	}
++
++	objects := []struct {
++		name   string
++		create func(t *testing.T, name string)
++	}{
++		{
++			name: "readable",
++			create: func(t *testing.T, name string) {
++				if _, err := adminClient.CoreV1().ConfigMaps(namespace).Create(t.Context(), &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: name}}, metav1.CreateOptions{}); err != nil {
++					t.Fatal(err)
++				}
++			},
++		},
++		{
++			name: "unreadable",
++			create: func(t *testing.T, name string) {
++				if _, err := server.EtcdClient.Put(t.Context(), etcdKey(name), "undecodable"); err != nil {
++					t.Fatal(err)
++				}
++				if _, err := adminClient.CoreV1().ConfigMaps(namespace).Get(t.Context(), name, metav1.GetOptions{}); !apierrors.IsInternalError(err) {
++					t.Fatalf("expected the corrupt object to be unreadable, got: %v", err)
++				}
++			},
++		},
++	}
++	type expectation struct {
++		active   verifyFunc // ConditionalAuthorization gate on and AuthorizationConditionsEnforcer enabled
++		inactive verifyFunc // otherwise
++	}
++	expectations := map[string]map[string]expectation{
++		"readable": {
++			unconditionalUser: {active: expectNotCorruptConflict, inactive: expectNotCorruptConflict},
++			conditionalUser:   {active: expectGuardRefusal, inactive: expectFilterRefusal},
++		},
++		"unreadable": {
++			unconditionalUser: {active: expectSuccess, inactive: expectSuccess},
++			conditionalUser:   {active: expectGuardRefusal, inactive: expectFilterRefusal},
++		},
++	}
++
++	for _, object := range objects {
++		for _, userName := range []string{unconditionalUser, conditionalUser} {
++			t.Run(object.name+"/"+userName, func(t *testing.T) {
++				expect := expectations[object.name][userName]
++				verify := expect.inactive
++				if conditionalAuthorizationActive {
++					verify = expect.active
++				}
++
++				name := "unsafe-delete-" + object.name + "-" + strings.TrimPrefix(userName, "unsafe-delete-")
++				t.Cleanup(func() {
++					_, _ = server.EtcdClient.Delete(context.Background(), etcdKey(name))
++				})
++				object.create(t, name)
++
++				config := rest.CopyConfig(server.ClientConfig)
++				config.Impersonate.UserName = userName
++				client := clientset.NewForConfigOrDie(config)
++
++				var err error
++				for _, dryRun := range []bool{true, false} {
++					opts := metav1.DeleteOptions{IgnoreStoreReadErrorWithClusterBreakingPotential: new(true)}
++					if dryRun {
++						opts.DryRun = []string{metav1.DryRunAll}
++					}
++					err = client.CoreV1().ConfigMaps(namespace).Delete(t.Context(), name, opts)
++					t.Logf("dryRun=%t: %v", dryRun, err)
++					verify(t, err)
++				}
++
++				// The object must be gone from storage if and only if the real delete succeeded.
++				resp, getErr := server.EtcdClient.Get(t.Context(), etcdKey(name))
++				if getErr != nil {
++					t.Fatal(getErr)
++				}
++				if want, got := err != nil, len(resp.Kvs) == 1; want != got {
++					t.Fatalf("expected the object to be in storage: %t, got: %t", want, got)
++				}
++			})
++		}
++	}
++}
++
+ // configmapsConditionalAllow returns an authorizer that conditionally allows configmaps requests using the given
+ // allow condition, and has no opinion on other requests (e.g. the authorizer function's internal permission check).
+ func configmapsConditionalAllow(cond authorizer.Condition) testAuthorizer {

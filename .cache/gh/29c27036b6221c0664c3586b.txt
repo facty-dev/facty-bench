@@ -1,0 +1,324 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+index 5aa20d1b520da..0946f6d1f86ef 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+@@ -480,6 +480,7 @@ func NewCacherFromConfig(config Config) (*Cacher, error) {
+ 
+ 	go cacher.dispatchEvents()
+ 	go progressRequester.Run(stopCh)
++	go watchCache.freshness.Run(stopCh)
+ 
+ 	cacher.stopWg.Add(1)
+ 	go func() {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go
+index f1cfebda80324..1000c3af00b1f 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go
+@@ -139,7 +139,7 @@ func newWatchCache(
+ 		history:         newWatchCacheHistory(config, eventFreshDuration),
+ 		storage:         store.NewWatchCacheStorage(indexers),
+ 	}
+-	wc.freshness = newFreshnessWaiter(wc.RLocker(), &wc.resourceVersion, clock, groupResource, progressRequester)
++	wc.freshness = newFreshnessWaiter(clock, groupResource, progressRequester)
+ 	wc.config.indexValidator = wc.history.isIndexValidLocked
+ 
+ 	return wc
+@@ -240,7 +240,7 @@ func (w *watchCache) processEvent(event watch.Event, resourceVersion uint64) err
+ 
+ 		w.history.updateCache(wcEvent)
+ 		w.resourceVersion = resourceVersion
+-		defer w.freshness.broadcast()
++		defer w.freshness.broadcast(resourceVersion)
+ 
+ 		if w.history.isCacheFullLocked() {
+ 			oldestRV := w.history.OldestResourceVersionLocked()
+@@ -287,7 +287,7 @@ func (w *watchCache) UpdateResourceVersion(resourceVersion string) {
+ 		defer w.Unlock()
+ 		w.storage.UpdateResourceVersion(rv)
+ 		w.resourceVersion = rv
+-		w.freshness.broadcast()
++		w.freshness.broadcast(rv)
+ 	}()
+ 
+ 	// Avoid calling event handler under lock.
+@@ -306,7 +306,7 @@ func (w *watchCache) UpdateResourceVersion(resourceVersion string) {
+ 
+ // waitUntilFreshLocked waits until cache is at least as fresh as given resourceVersion.
+ func (w *watchCache) waitUntilFreshLocked(ctx context.Context, resourceVersion uint64) error {
+-	return w.freshness.waitUntilFreshLocked(ctx, resourceVersion)
++	return w.freshness.waitUntilFreshLockedWithLocker(ctx, resourceVersion, w.RLocker())
+ }
+ 
+ func (c *watchCache) WaitUntilFreshAndGetList(ctx context.Context, key string, opts storage.ListOptions) (listResp, string, error) {
+@@ -602,7 +602,7 @@ func (w *watchCache) Replace(objs []interface{}, resourceVersion string) error {
+ 	if w.onReplace != nil {
+ 		w.onReplace()
+ 	}
+-	w.freshness.broadcast()
++	w.freshness.broadcast(version)
+ 
+ 	metrics.RecordResourceVersion(w.config.groupResource, version)
+ 	klog.V(3).Infof("Replaced watchCache (rev: %v) ", resourceVersion)
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_freshness.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_freshness.go
+index 0fc48dc61313f..d7cc073cdfcb0 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_freshness.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_freshness.go
+@@ -17,11 +17,14 @@ limitations under the License.
+ package cacher
+ 
+ import (
++	"container/heap"
+ 	"context"
+ 	"sync"
+ 	"time"
+ 
+ 	"k8s.io/apimachinery/pkg/runtime/schema"
++	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
++	"k8s.io/apimachinery/pkg/util/wait"
+ 	"k8s.io/apiserver/pkg/storage"
+ 	"k8s.io/apiserver/pkg/storage/cacher/metrics"
+ 	"k8s.io/apiserver/pkg/storage/cacher/progress"
+@@ -40,30 +43,45 @@ const (
+ 	resourceVersionTooHighRetrySeconds = 1
+ )
+ 
+-func newFreshnessWaiter(rLocker sync.Locker, resourceVersion *uint64, c clock.Clock, groupResource schema.GroupResource, pr *progress.ConditionalProgressRequester) *freshnessWaiter {
+-	return &freshnessWaiter{
+-		cond:              sync.NewCond(rLocker),
+-		resourceVersion:   resourceVersion,
++func newFreshnessWaiter(c clock.Clock, groupResource schema.GroupResource, pr *progress.ConditionalProgressRequester) *freshnessWaiter {
++	w := &freshnessWaiter{
+ 		clock:             c,
+ 		groupResource:     groupResource,
+ 		progressRequester: pr,
+ 	}
++	w.cond = sync.NewCond(&w.lock)
++	return w
+ }
+ 
+ type freshnessWaiter struct {
+-	cond              *sync.Cond
+-	resourceVersion   *uint64
+ 	clock             clock.Clock
+ 	groupResource     schema.GroupResource
+ 	progressRequester *progress.ConditionalProgressRequester
++
++	lock       sync.Mutex
++	cond       *sync.Cond
++	latestRV   uint64
++	waiterHeap rvWaiterHeap
++	stopped    bool
++}
++
++type rvWaiter struct {
++	targetRV    uint64
++	satisfiedCh chan struct{}
++	heapIndex   int
+ }
+ 
+-func (w *freshnessWaiter) broadcast() {
+-	w.cond.Broadcast()
++func (w *freshnessWaiter) broadcast(resourceVersion uint64) {
++	w.lock.Lock()
++	defer w.lock.Unlock()
++	w.latestRV = resourceVersion
++	if w.waiterReadyLocked() {
++		w.cond.Signal()
++	}
+ }
+ 
+-func (w *freshnessWaiter) waitUntilFreshLocked(ctx context.Context, resourceVersion uint64) error {
+-	if resourceVersion == 0 || resourceVersion <= *w.resourceVersion {
++func (w *freshnessWaiter) waitUntilFreshLockedWithLocker(ctx context.Context, resourceVersion uint64, locker sync.Locker) error {
++	if resourceVersion == 0 || resourceVersion <= w.latestRV {
+ 		return nil
+ 	}
+ 	w.progressRequester.Add()
+@@ -75,33 +93,97 @@ func (w *freshnessWaiter) waitUntilFreshLocked(ctx context.Context, resourceVers
+ 		}
+ 	}()
+ 
+-	// In case resourceVersion is 0, we accept arbitrarily stale result.
+-	// As a result, the condition in the below for loop will never be
+-	// satisfied (w.resourceVersion is never negative), this call will
+-	// never hit the w.cond.Wait().
+-	// As a result - we can optimize the code by not firing the wakeup
+-	// function (and avoid starting a gorotuine), especially given that
+-	// resourceVersion=0 is the most common case.
+-	if resourceVersion > 0 {
+-		go func() {
+-			// Wake us up when the time limit has expired.  The docs
+-			// promise that time.After (well, NewTimer, which it calls)
+-			// will wait *at least* the duration given. Since this go
+-			// routine starts sometime after we record the start time, and
+-			// it will wake up the loop below sometime after the broadcast,
+-			// we don't need to worry about waking it up before the time
+-			// has expired accidentally.
+-			<-w.clock.After(blockTimeout)
+-			w.cond.Broadcast()
+-		}()
++	timer := w.clock.NewTimer(blockTimeout)
++	defer timer.Stop()
++
++	waiter := w.registerWaiter(resourceVersion)
++	locker.Unlock()
++	select {
++	case <-waiter.satisfiedCh:
++		locker.Lock()
++		return nil
++	case <-timer.C():
++		w.unregisterWaiter(waiter)
++		locker.Lock()
++		if w.latestRV >= resourceVersion {
++			return nil
++		}
++		return storage.NewTooLargeResourceVersionError(resourceVersion, w.latestRV, resourceVersionTooHighRetrySeconds)
++	}
++}
++
++func (w *freshnessWaiter) registerWaiter(targetRV uint64) *rvWaiter {
++	waiter := &rvWaiter{
++		targetRV:    targetRV,
++		satisfiedCh: make(chan struct{}),
++	}
++	w.lock.Lock()
++	defer w.lock.Unlock()
++	heap.Push(&w.waiterHeap, waiter)
++	if w.waiterHeap[0].targetRV <= w.latestRV {
++		w.cond.Signal()
++	}
++	return waiter
++}
++
++func (w *freshnessWaiter) unregisterWaiter(waiter *rvWaiter) {
++	w.lock.Lock()
++	defer w.lock.Unlock()
++	if waiter.heapIndex >= 0 {
++		heap.Remove(&w.waiterHeap, waiter.heapIndex)
+ 	}
++}
++
++func (w *freshnessWaiter) Run(stopCh <-chan struct{}) {
++	ctx := wait.ContextForChannel(stopCh)
++	go func() {
++		defer utilruntime.HandleCrashWithContext(ctx)
++		<-stopCh
++		w.lock.Lock()
++		defer w.lock.Unlock()
++		w.stopped = true
++		w.cond.Signal()
++	}()
+ 
+-	for *w.resourceVersion < resourceVersion {
+-		if w.clock.Since(startTime) >= blockTimeout {
+-			// Request that the client retry after 'resourceVersionTooHighRetrySeconds' seconds.
+-			return storage.NewTooLargeResourceVersionError(resourceVersion, *w.resourceVersion, resourceVersionTooHighRetrySeconds)
++	w.lock.Lock()
++	defer w.lock.Unlock()
++	for !w.stopped {
++		for w.waiterReadyLocked() {
++			waiter := heap.Pop(&w.waiterHeap).(*rvWaiter)
++			close(waiter.satisfiedCh)
+ 		}
+ 		w.cond.Wait()
+ 	}
+-	return nil
++}
++
++func (w *freshnessWaiter) waiterReadyLocked() bool {
++	return len(w.waiterHeap) > 0 && w.waiterHeap[0].targetRV <= w.latestRV
++}
++
++type rvWaiterHeap []*rvWaiter
++
++func (h rvWaiterHeap) Len() int { return len(h) }
++
++func (h rvWaiterHeap) Less(i, j int) bool { return h[i].targetRV < h[j].targetRV }
++
++func (h rvWaiterHeap) Swap(i, j int) {
++	h[i], h[j] = h[j], h[i]
++	h[i].heapIndex = i
++	h[j].heapIndex = j
++}
++
++func (h *rvWaiterHeap) Push(x any) {
++	waiter := x.(*rvWaiter)
++	waiter.heapIndex = len(*h)
++	*h = append(*h, waiter)
++}
++
++func (h *rvWaiterHeap) Pop() any {
++	old := *h
++	n := len(old)
++	waiter := old[n-1]
++	old[n-1] = nil
++	waiter.heapIndex = -1
++	*h = old[:n-1]
++	return waiter
+ }
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_freshness_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_freshness_test.go
+index 70c33556a0ea6..2e31123273573 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_freshness_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_freshness_test.go
+@@ -184,6 +184,7 @@ func TestWaitUntilFreshLocked(t *testing.T) {
+ 			t.Cleanup(metrics.WatchCacheReadWait.Reset)
+ 			synctest.Test(t, func(t *testing.T) {
+ 				fw := newTestFreshnessWaiter()
++				go fw.w.Run(t.Context().Done())
+ 				start := time.Now()
+ 				outcomes := make([]outcome, len(tc.steps))
+ 				wg := sync.WaitGroup{}
+@@ -233,29 +234,27 @@ func TestWaitUntilFreshLocked(t *testing.T) {
+ type testFreshnessWaiter struct {
+ 	mu sync.RWMutex
+ 	w  *freshnessWaiter
+-	rv uint64
+ }
+ 
+ func newTestFreshnessWaiter() *testFreshnessWaiter {
+ 	c := clock.RealClock{}
+ 	pr := progress.NewConditionalProgressRequester(func(context.Context) error { return nil }, c, nil)
+ 	tw := &testFreshnessWaiter{}
+-	tw.w = newFreshnessWaiter(tw.mu.RLocker(), &tw.rv, c, schema.GroupResource{Resource: "pods"}, pr)
++	tw.w = newFreshnessWaiter(c, schema.GroupResource{Resource: "pods"}, pr)
+ 	return tw
+ }
+ 
+ func (tw *testFreshnessWaiter) waitUntilFresh(ctx context.Context, resourceVersion uint64) (uint64, error) {
+ 	tw.mu.RLock()
+ 	defer tw.mu.RUnlock()
+-	err := tw.w.waitUntilFreshLocked(ctx, resourceVersion)
+-	return tw.rv, err
++	err := tw.w.waitUntilFreshLockedWithLocker(ctx, resourceVersion, tw.mu.RLocker())
++	return tw.w.latestRV, err
+ }
+ 
+ func (tw *testFreshnessWaiter) updateRV(rv uint64) {
+ 	tw.mu.Lock()
+ 	defer tw.mu.Unlock()
+-	tw.rv = rv
+-	tw.w.broadcast()
++	tw.w.broadcast(rv)
+ }
+ 
+ func BenchmarkWaitUntilFreshLocked(b *testing.B) {
+@@ -282,6 +281,7 @@ func runBenchmarkWaitUntilFresh(b *testing.B, waiterResourceVersions, resourceVe
+ 	b.ReportAllocs()
+ 	ctx := b.Context()
+ 	fw := newTestFreshnessWaiter()
++	go fw.w.Run(ctx.Done())
+ 
+ 	var stopWaiters atomic.Bool
+ 	var remainingWaiters atomic.Int64
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_test.go
+index 480f92f0eb253..21a85bf567928 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_test.go
+@@ -134,6 +134,7 @@ func newTestWatchCache(capacity int, eventFreshDuration time.Duration, indexers
+ 		return wc.resourceVersion, nil
+ 	}
+ 	wc.watchCache = newWatchCache(keyFunc, mockHandler, getAttrsFunc, versioner, indexers, testingclock.NewFakeClock(time.Now()), eventFreshDuration, schema.GroupResource{Resource: "pods"}, pr, getCurrentRV)
++	go wc.freshness.Run(wc.stopCh)
+ 	// To preserve behavior of tests that assume a given capacity,
+ 	// resize it to th expected size.
+ 	wc.history.capacity = capacity

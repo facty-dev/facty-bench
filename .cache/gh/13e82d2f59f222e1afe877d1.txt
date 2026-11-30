@@ -1,0 +1,186 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+index 546a481ceb572..acfbccafea8a3 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+@@ -3507,3 +3507,112 @@ func TestGetListWithShardedListAndWatch(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestOptimisticConcurrency(t *testing.T) {
++	backingStorage := &cachertesting.MockStorage{}
++	cacher, _, err := newTestCacher(backingStorage)
++	require.NoError(t, err)
++	defer cacher.Stop()
++	delegator := NewCacheDelegator(cacher, backingStorage)
++	defer delegator.Stop()
++
++	cachedPod := &example.Pod{
++		ObjectMeta: metav1.ObjectMeta{
++			Namespace:       "ns",
++			Name:            "pod-1",
++			UID:             "uid-1",
++			ResourceVersion: "101",
++		},
++	}
++	require.NoError(t, cacher.watchCache.Add(cachedPod))
++
++	uidMatch := types.UID("uid-1")
++	uidMismatch := types.UID("uid-2")
++	rvMatch := "101"
++	rvMismatch := "99"
++
++	testCases := []struct {
++		name               string
++		key                string
++		preconditions      *storage.Preconditions
++		expectCachedObject runtime.Object
++	}{
++		{
++			name:               "nil preconditions passes cached object",
++			key:                "/pods/ns/pod-1",
++			preconditions:      nil,
++			expectCachedObject: cachedPod,
++		},
++		{
++			name: "matching UID and ResourceVersion passes cached object",
++			key:  "/pods/ns/pod-1",
++			preconditions: &storage.Preconditions{
++				UID:             &uidMatch,
++				ResourceVersion: &rvMatch,
++			},
++			expectCachedObject: cachedPod,
++		},
++		{
++			name: "mismatched UID drops cached object suggestion",
++			key:  "/pods/ns/pod-1",
++			preconditions: &storage.Preconditions{
++				UID: &uidMismatch,
++			},
++			expectCachedObject: nil,
++		},
++		{
++			name: "mismatched ResourceVersion drops cached object suggestion",
++			key:  "/pods/ns/pod-1",
++			preconditions: &storage.Preconditions{
++				ResourceVersion: &rvMismatch,
++			},
++			expectCachedObject: nil,
++		},
++		{
++			name: "missing key in cache passes nil suggestion",
++			key:  "/pods/ns/missing",
++			preconditions: &storage.Preconditions{
++				UID: &uidMatch,
++			},
++			expectCachedObject: nil,
++		},
++	}
++
++	for _, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			t.Run("Delete", func(t *testing.T) {
++				var gotDeleteCached runtime.Object
++				deleteCalled := false
++				backingStorage.DeleteFn = func(_ context.Context, _ string, _ runtime.Object, _ *storage.Preconditions, _ storage.ValidateObjectFunc, cachedExistingObject runtime.Object, _ storage.DeleteOptions) error {
++					deleteCalled = true
++					gotDeleteCached = cachedExistingObject
++					return nil
++				}
++				err := delegator.Delete(context.Background(), tc.key, &example.Pod{}, tc.preconditions, storage.ValidateAllObjectFunc, nil, storage.DeleteOptions{})
++				require.NoError(t, err)
++				require.True(t, deleteCalled)
++				require.Equal(t, tc.expectCachedObject, gotDeleteCached)
++				if gotDeleteCached != nil {
++					require.NotSame(t, cachedPod, gotDeleteCached)
++				}
++			})
++
++			t.Run("GuaranteedUpdate", func(t *testing.T) {
++				var gotUpdateCached runtime.Object
++				updateCalled := false
++				backingStorage.GuaranteedUpdateFn = func(_ context.Context, _ string, _ runtime.Object, _ bool, _ *storage.Preconditions, _ storage.UpdateFunc, cachedExistingObject runtime.Object) error {
++					updateCalled = true
++					gotUpdateCached = cachedExistingObject
++					return nil
++				}
++				err := delegator.GuaranteedUpdate(context.Background(), tc.key, &example.Pod{}, false, tc.preconditions, nil, nil)
++				require.NoError(t, err)
++				require.True(t, updateCalled)
++				require.Equal(t, tc.expectCachedObject, gotUpdateCached)
++				if gotUpdateCached != nil {
++					require.NotSame(t, cachedPod, gotUpdateCached)
++				}
++			})
++		})
++	}
++}
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
+index 8b05a56bff1dc..e70f9f1620135 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
+@@ -82,7 +82,7 @@ func (c *CacheDelegator) Delete(ctx context.Context, key string, out runtime.Obj
+ 	// read from cache.
+ 	if obj, exists, _, err := c.cacher.get(ctx, key, 0); err != nil {
+ 		klog.Errorf("GetByKey returned error: %v", err)
+-	} else if exists {
++	} else if exists && preconditions.Check(key, obj) == nil {
+ 		// DeepCopy the object since we modify resource version when serializing the
+ 		// current object.
+ 		return c.storage.Delete(ctx, key, out, preconditions, validateDeletion, obj.DeepCopyObject(), opts)
+@@ -193,7 +193,7 @@ func (c *CacheDelegator) GuaranteedUpdate(ctx context.Context, key string, desti
+ 	// read from cache.
+ 	if obj, exists, _, err := c.cacher.get(ctx, key, 0); err != nil {
+ 		klog.Errorf("GetByKey returned error: %v", err)
+-	} else if exists {
++	} else if exists && preconditions.Check(key, obj) == nil {
+ 		// DeepCopy the object since we modify resource version when serializing the
+ 		// current object.
+ 		return c.storage.GuaranteedUpdate(ctx, key, destination, ignoreNotFound, preconditions, tryUpdate, obj.DeepCopyObject())
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/testing/mock.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/testing/mock.go
+index f9f445cebd47f..b4cdaf5d7128a 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/testing/mock.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/testing/mock.go
+@@ -31,11 +31,13 @@ import (
+ 
+ type MockStorage struct {
+ 	sync.RWMutex
+-	GetListErr error
+-	WatchErr   error
+-	GetListFn  func(_ context.Context, _ string, _ storage.ListOptions, listObj runtime.Object) error
+-	GetRVFn    func(_ context.Context) (uint64, error)
+-	WatchFn    func(_ context.Context, _ string, _ storage.ListOptions) (watch.Interface, error)
++	GetListErr         error
++	WatchErr           error
++	GetListFn          func(_ context.Context, _ string, _ storage.ListOptions, listObj runtime.Object) error
++	GetRVFn            func(_ context.Context) (uint64, error)
++	WatchFn            func(_ context.Context, _ string, _ storage.ListOptions) (watch.Interface, error)
++	DeleteFn           func(_ context.Context, _ string, _ runtime.Object, _ *storage.Preconditions, _ storage.ValidateObjectFunc, _ runtime.Object, _ storage.DeleteOptions) error
++	GuaranteedUpdateFn func(_ context.Context, _ string, _ runtime.Object, _ bool, _ *storage.Preconditions, _ storage.UpdateFunc, _ runtime.Object) error
+ 
+ 	// use GetRequestWatchProgressCounter when reading
+ 	// the value of the counter
+@@ -85,7 +87,10 @@ func (d *MockStorage) Versioner() storage.Versioner { return nil }
+ func (d *MockStorage) Create(_ context.Context, _ string, _, _ runtime.Object, _ uint64) error {
+ 	return fmt.Errorf("unimplemented")
+ }
+-func (d *MockStorage) Delete(_ context.Context, _ string, _ runtime.Object, _ *storage.Preconditions, _ storage.ValidateObjectFunc, _ runtime.Object, _ storage.DeleteOptions) error {
++func (d *MockStorage) Delete(ctx context.Context, key string, out runtime.Object, preconditions *storage.Preconditions, validateDeletion storage.ValidateObjectFunc, cachedExistingObject runtime.Object, opts storage.DeleteOptions) error {
++	if d.DeleteFn != nil {
++		return d.DeleteFn(ctx, key, out, preconditions, validateDeletion, cachedExistingObject, opts)
++	}
+ 	return fmt.Errorf("unimplemented")
+ }
+ func (d *MockStorage) Watch(ctx context.Context, key string, opts storage.ListOptions) (watch.Interface, error) {
+@@ -112,7 +117,10 @@ func (d *MockStorage) GetList(ctx context.Context, resPrefix string, opts storag
+ 	podList.ListMeta = metav1.ListMeta{ResourceVersion: "100"}
+ 	return d.GetListErr
+ }
+-func (d *MockStorage) GuaranteedUpdate(_ context.Context, _ string, _ runtime.Object, _ bool, _ *storage.Preconditions, _ storage.UpdateFunc, _ runtime.Object) error {
++func (d *MockStorage) GuaranteedUpdate(ctx context.Context, key string, destination runtime.Object, ignoreNotFound bool, preconditions *storage.Preconditions, tryUpdate storage.UpdateFunc, cachedExistingObject runtime.Object) error {
++	if d.GuaranteedUpdateFn != nil {
++		return d.GuaranteedUpdateFn(ctx, key, destination, ignoreNotFound, preconditions, tryUpdate, cachedExistingObject)
++	}
+ 	return fmt.Errorf("unimplemented")
+ }
+ func (d *MockStorage) Stats(_ context.Context) (storage.Stats, error) {

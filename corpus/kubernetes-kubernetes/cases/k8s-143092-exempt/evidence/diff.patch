@@ -1,0 +1,607 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+index 5966e4672b4f8..05d6ef16353e6 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+@@ -570,7 +570,7 @@ func (c *Cacher) Watch(ctx context.Context, key string, opts storage.ListOptions
+ 	// to compute watcher.forget function (which has to happen under lock).
+ 	watcher := newCacheWatcher(
+ 		chanSize,
+-		filterWithAttrsAndPrefixFunction(key, pred, c.groupResource),
++		filterWithAttrsAndPrefixFunction(key, pred, opts.Recursive, c.groupResource),
+ 		emptyFunc,
+ 		c.versioner,
+ 		deadline,
+@@ -1278,10 +1278,14 @@ func forgetWatcher(c *Cacher, w *cacheWatcher, index int, selector watchSelector
+ 	}
+ }
+ 
+-func filterWithAttrsAndPrefixFunction(prefix string, p storage.SelectionPredicate, groupResource schema.GroupResource) filterWithAttrsFunc {
++func filterWithAttrsAndPrefixFunction(prefix string, p storage.SelectionPredicate, recursive bool, groupResource schema.GroupResource) filterWithAttrsFunc {
+ 	isSharded := utilfeature.DefaultFeatureGate.Enabled(features.ShardedListAndWatch) && p.ShardSelector != nil && !p.ShardSelector.Empty()
+ 	filterFunc := func(objKey string, label labels.Set, field fields.Set, obj runtime.Object) bool {
+-		if !key.HasPathPrefix(objKey, prefix) {
++		if recursive {
++			if !key.HasPathPrefix(objKey, prefix) {
++				return false
++			}
++		} else if objKey != prefix {
+ 			return false
+ 		}
+ 		if isSharded {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
+index 8d33e3cc82620..59623b408ea3a 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
+@@ -511,12 +511,12 @@ func TestWatch(t *testing.T) {
+ 	t.Run("ClusterScopedWatch", func(t *testing.T) {
+ 		ctx, cacher, terminate := testSetup(t, withClusterScopedKeyFunc, withNodeNameAndNamespaceIndex)
+ 		t.Cleanup(terminate)
+-		storagetesting.RunTestClusterScopedWatch(ctx, t, cacher, true)
++		storagetesting.RunTestClusterScopedWatch(ctx, t, cacher)
+ 	})
+ 	t.Run("NamespaceScopedWatch", func(t *testing.T) {
+ 		ctx, cacher, terminate := testSetup(t, withNodeNameAndNamespaceIndex)
+ 		t.Cleanup(terminate)
+-		storagetesting.RunTestNamespaceScopedWatch(ctx, t, cacher, true)
++		storagetesting.RunTestNamespaceScopedWatch(ctx, t, cacher)
+ 	})
+ 	t.Run("WatchDispatchBookmarkEvents", func(t *testing.T) {
+ 		ctx, cacher, terminate := testSetup(t)
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+index aaae30bd85d6b..c64ee6550b38d 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+@@ -3549,7 +3549,7 @@ func TestFilterWithAttrsAndPrefixFunction_ShardMatchAndLabels(t *testing.T) {
+ 		ShardSelector: selectorIncludingUID(uid),
+ 		GetAttrs:      storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, gr)
++	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
+ 
+ 	if !filter("/pods/default/pod1", labels.Set{"app": "web"}, fields.Set{"metadata.name": "pod1", "metadata.namespace": "default"}, pod) {
+ 		t.Error("expected filter to match: shard matches and labels match")
+@@ -3568,7 +3568,7 @@ func TestFilterWithAttrsAndPrefixFunction_ShardMatchButLabelMismatch(t *testing.
+ 		ShardSelector: selectorIncludingUID(uid),
+ 		GetAttrs:      storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, gr)
++	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
+ 
+ 	if filter("/pods/default/pod2", labels.Set{"app": "api"}, fields.Set{"metadata.name": "pod2", "metadata.namespace": "default"}, pod) {
+ 		t.Error("expected filter to reject: shard matches but labels don't")
+@@ -3587,7 +3587,7 @@ func TestFilterWithAttrsAndPrefixFunction_ShardMismatch(t *testing.T) {
+ 		ShardSelector: selectorExcludingUID(uid),
+ 		GetAttrs:      storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, gr)
++	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
+ 
+ 	if filter("/pods/default/pod3", labels.Set{"app": "web"}, fields.Set{"metadata.name": "pod3", "metadata.namespace": "default"}, pod) {
+ 		t.Error("expected filter to reject: shard does not match")
+@@ -3604,7 +3604,7 @@ func TestFilterWithAttrsAndPrefixFunction_NilShardSelector(t *testing.T) {
+ 		Field:    fields.Everything(),
+ 		GetAttrs: storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, gr)
++	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
+ 
+ 	if !filter("/pods/default/pod4", labels.Set{"app": "web"}, fields.Set{"metadata.name": "pod4", "metadata.namespace": "default"}, pod) {
+ 		t.Error("expected filter to match: nil ShardSelector should pass everything through")
+@@ -3621,7 +3621,7 @@ func TestFilterWithAttrsAndPrefixFunction_EverythingSelector(t *testing.T) {
+ 		ShardSelector: sharding.Everything(),
+ 		GetAttrs:      storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, gr)
++	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
+ 
+ 	if !filter("/pods/default/pod5", labels.Set{}, fields.Set{"metadata.name": "pod5", "metadata.namespace": "default"}, pod) {
+ 		t.Error("expected filter to match: Everything() selector should pass all objects")
+@@ -3639,7 +3639,7 @@ func TestFilterWithAttrsAndPrefixFunction_WrongPrefix(t *testing.T) {
+ 		ShardSelector: selectorIncludingUID(uid),
+ 		GetAttrs:      storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, gr)
++	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
+ 
+ 	if filter("/configmaps/default/cm1", nil, nil, pod) {
+ 		t.Error("expected filter to reject: key prefix doesn't match")
+@@ -3661,7 +3661,7 @@ func TestFilterWithAttrsAndPrefixFunction_ShardErrorDropsEvent(t *testing.T) {
+ 		}),
+ 		GetAttrs: storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, gr)
++	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
+ 
+ 	if filter("/pods/default/pod-err", nil, nil, obj) {
+ 		t.Error("expected filter to reject: shard matching should fail on unstructured object")
+@@ -3687,7 +3687,7 @@ func TestFilterWithAttrsAndPrefixFunction_NamespaceSharding(t *testing.T) {
+ 		ShardSelector: sel,
+ 		GetAttrs:      storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, gr)
++	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
+ 
+ 	if !filter("/pods/my-namespace/pod-ns", labels.Set{}, fields.Set{"metadata.name": "pod-ns", "metadata.namespace": ns}, pod) {
+ 		t.Error("expected filter to match: namespace-based shard selector should match")
+@@ -3713,7 +3713,7 @@ func TestFilterWithAttrsAndPrefixFunction_NamespaceShardingMismatch(t *testing.T
+ 		ShardSelector: sel,
+ 		GetAttrs:      storage.DefaultNamespaceScopedAttr,
+ 	}
+-	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, gr)
++	filter := filterWithAttrsAndPrefixFunction("/pods/", pred, true, gr)
+ 
+ 	if filter("/pods/other-namespace/pod-ns2", labels.Set{}, fields.Set{"metadata.name": "pod-ns2", "metadata.namespace": ns}, pod) {
+ 		t.Error("expected filter to reject: namespace hash doesn't fall in shard range")
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go
+index db52a22142ecc..e1c21914f181e 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go
+@@ -697,16 +697,15 @@ func (w *watchCache) getAllEventsSinceLocked(ctx context.Context, resourceVersio
+ // that covers the entire storage state.
+ // This function assumes to be called under the watchCache lock.
+ func (w *watchCache) getIntervalFromStoreLocked(ctx context.Context, key string, opts storage.ListOptions) (*watchCacheInterval, string, error) {
+-	_, matchesSingle := opts.Predicate.MatchesSingle()
+-	matchesSingle = matchesSingle && !opts.Recursive
+-	// When not matching a single key, an immutable snapshot lets us
+-	// defer the O(N) interval build off the watchCache lock.
+-	if !matchesSingle {
++	// Recursive expects key to be a prefix thus storage.PrepareKey ensures it has "/" suffix.
++	// For requests with selector matching single object, we expect the caller to set opts.Recursive=false and use the full key.
++	if opts.Recursive {
+ 		snapshot, index := w.getLatestSnapshotLocked(ctx, opts.Predicate.MatcherIndex(ctx))
+ 		return newCacheIntervalFromLazySnapshot(w.resourceVersion, snapshot, key), index, nil
+ 	}
++	// Non-recursive expects key to be an exact match.
+ 	snap := w.storage.LatestSnapshot()
+ 	w.checkSnapshotResourceVersion(snap, w.resourceVersion)
+-	interval, err := newCacheIntervalFromStore(w.resourceVersion, snap, key, matchesSingle)
++	interval, err := newCacheIntervalFromStore(w.resourceVersion, snap, key, true)
+ 	return interval, "", err
+ }
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_interval_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_interval_test.go
+index 971430fb30c2d..d4a1424538ee0 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_interval_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache_interval_test.go
+@@ -601,23 +601,23 @@ func TestCacheIntervalSourceSelection(t *testing.T) {
+ 			wantKeys:         []string{"/prefix/ns/pod1"},
+ 		},
+ 		{
+-			name: "single key with everything predicate serves from lazy snapshot",
++			name: "single key with everything predicate serves from eager snapshot",
+ 			key:  "/prefix/ns/pod1",
+ 			opts: storage.ListOptions{
+ 				Recursive: false,
+ 				Predicate: storage.Everything,
+ 			},
+-			wantLazySnapshot: true,
++			wantLazySnapshot: false,
+ 			wantKeys:         []string{"/prefix/ns/pod1"},
+ 		},
+ 		{
+-			name: "single key with namespace predicate serves from lazy snapshot",
++			name: "single key with namespace predicate serves from eager snapshot",
+ 			key:  "/prefix/ns/pod1",
+ 			opts: storage.ListOptions{
+ 				Recursive: false,
+ 				Predicate: storage.SelectionPredicate{Field: fields.SelectorFromSet(fields.Set{"metadata.namespace": "ns"})},
+ 			},
+-			wantLazySnapshot: true,
++			wantLazySnapshot: false,
+ 			wantKeys:         []string{"/prefix/ns/pod1"},
+ 		},
+ 		{
+@@ -721,24 +721,24 @@ func TestCacheIntervalSourceSelection(t *testing.T) {
+ 			wantKeys:         nil,
+ 		},
+ 		{
+-			name: "prefix key with non-recursive everything predicate serves from lazy snapshot",
++			name: "prefix key with non-recursive everything predicate serves empty from eager snapshot",
+ 			key:  "/prefix/",
+ 			opts: storage.ListOptions{
+ 				Recursive: false,
+ 				Predicate: storage.Everything,
+ 			},
+-			wantLazySnapshot: true,
+-			wantKeys:         []string{"/prefix/ns/pod1", "/prefix/ns/pod2", "/prefix/other/pod3"},
++			wantLazySnapshot: false,
++			wantKeys:         nil,
+ 		},
+ 		{
+-			name: "prefix key with non-recursive namespace predicate serves from lazy snapshot",
++			name: "prefix key with non-recursive namespace predicate serves empty from eager snapshot",
+ 			key:  "/prefix/",
+ 			opts: storage.ListOptions{
+ 				Recursive: false,
+ 				Predicate: storage.SelectionPredicate{Field: fields.SelectorFromSet(fields.Set{"metadata.namespace": "ns"})},
+ 			},
+-			wantLazySnapshot: true,
+-			wantKeys:         []string{"/prefix/ns/pod1", "/prefix/ns/pod2", "/prefix/other/pod3"},
++			wantLazySnapshot: false,
++			wantKeys:         nil,
+ 		},
+ 		{
+ 			name: "prefix key with non-recursive single object predicate serves empty from eager snapshot",
+@@ -761,24 +761,24 @@ func TestCacheIntervalSourceSelection(t *testing.T) {
+ 			wantKeys:         nil,
+ 		},
+ 		{
+-			name: "namespace prefix key with non-recursive everything predicate serves from lazy snapshot",
++			name: "namespace prefix key with non-recursive everything predicate serves empty from eager snapshot",
+ 			key:  "/prefix/ns/",
+ 			opts: storage.ListOptions{
+ 				Recursive: false,
+ 				Predicate: storage.Everything,
+ 			},
+-			wantLazySnapshot: true,
+-			wantKeys:         []string{"/prefix/ns/pod1", "/prefix/ns/pod2"},
++			wantLazySnapshot: false,
++			wantKeys:         nil,
+ 		},
+ 		{
+-			name: "namespace prefix key with non-recursive namespace predicate serves from lazy snapshot",
++			name: "namespace prefix key with non-recursive namespace predicate serves empty from eager snapshot",
+ 			key:  "/prefix/ns/",
+ 			opts: storage.ListOptions{
+ 				Recursive: false,
+ 				Predicate: storage.SelectionPredicate{Field: fields.SelectorFromSet(fields.Set{"metadata.namespace": "ns"})},
+ 			},
+-			wantLazySnapshot: true,
+-			wantKeys:         []string{"/prefix/ns/pod1", "/prefix/ns/pod2"},
++			wantLazySnapshot: false,
++			wantKeys:         nil,
+ 		},
+ 		{
+ 			name: "namespace prefix key with non-recursive single object predicate serves empty from eager snapshot",
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher_test.go
+index 22a6642692c68..cb57e2e7c4970 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher_test.go
+@@ -61,11 +61,11 @@ func TestWatch(t *testing.T) {
+ 	})
+ 	t.Run("ClusterScopedWatch", func(t *testing.T) {
+ 		ctx, store, _ := testSetup(t)
+-		storagetesting.RunTestClusterScopedWatch(ctx, t, store, false)
++		storagetesting.RunTestClusterScopedWatch(ctx, t, store)
+ 	})
+ 	t.Run("NamespaceScopedWatch", func(t *testing.T) {
+ 		ctx, store, _ := testSetup(t)
+-		storagetesting.RunTestNamespaceScopedWatch(ctx, t, store, false)
++		storagetesting.RunTestNamespaceScopedWatch(ctx, t, store)
+ 	})
+ 	t.Run("DeleteTriggerWatch", func(t *testing.T) {
+ 		ctx, store, _ := testSetup(t)
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go
+index 2c4d03d8fcfa0..75d50a75f0806 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go
+@@ -651,7 +651,7 @@ func RunOptionalTestProgressNotify(ctx context.Context, t *testing.T, store stor
+ }
+ 
+ // It tests watches of cluster-scoped resources.
+-func RunTestClusterScopedWatch(ctx context.Context, t *testing.T, store storage.Interface, isWatchCache bool) {
++func RunTestClusterScopedWatch(ctx context.Context, t *testing.T, store storage.Interface) {
+ 	tests := []struct {
+ 		name string
+ 		// For watch request, the name of object is specified with field selector
+@@ -843,39 +843,21 @@ func RunTestClusterScopedWatch(ctx context.Context, t *testing.T, store storage.
+ 			name:          "cluster-wide watch, non-recursive, request without name, without field selector",
+ 			recursive:     false,
+ 			fieldSelector: fields.Everything(),
+-			watchTests: func() []*testWatchStruct {
+-				if isWatchCache {
+-					return []*testWatchStruct{
+-						{basePod("t15-foo1"), true, watch.Added},
+-						{basePodUpdated("t15-foo1"), true, watch.Modified},
+-					}
+-				}
+-				return []*testWatchStruct{
+-					{basePod("t15-foo1"), false, ""},
+-					{basePodUpdated("t15-foo1"), false, ""},
+-				}
+-			}(),
++			watchTests: []*testWatchStruct{
++				{basePod("t15-foo1"), false, ""},
++				{basePodUpdated("t15-foo1"), false, ""},
++			},
+ 		},
+ 		{
+ 			name:          "cluster-wide watch, non-recursive, request without name, field selector with metadata.name",
+ 			recursive:     false,
+ 			fieldSelector: fields.ParseSelectorOrDie("metadata.name=t16-foo1"),
+-			watchTests: func() []*testWatchStruct {
+-				if isWatchCache {
+-					return []*testWatchStruct{
+-						{basePod("t16-foo1"), true, watch.Added},
+-						{basePod("t16-foo2"), false, ""},
+-						{basePodUpdated("t16-foo1"), true, watch.Modified},
+-						{basePodUpdated("t16-foo2"), false, ""},
+-					}
+-				}
+-				return []*testWatchStruct{
+-					{basePod("t16-foo1"), false, ""},
+-					{basePod("t16-foo2"), false, ""},
+-					{basePodUpdated("t16-foo1"), false, ""},
+-					{basePodUpdated("t16-foo2"), false, ""},
+-				}
+-			}(),
++			watchTests: []*testWatchStruct{
++				{basePod("t16-foo1"), false, ""},
++				{basePod("t16-foo2"), false, ""},
++				{basePodUpdated("t16-foo1"), false, ""},
++				{basePodUpdated("t16-foo2"), false, ""},
++			},
+ 		},
+ 	}
+ 	for _, tt := range tests {
+@@ -945,7 +927,7 @@ func RunTestClusterScopedWatch(ctx context.Context, t *testing.T, store storage.
+ }
+ 
+ // It tests watch of namespace-scoped resources.
+-func RunTestNamespaceScopedWatch(ctx context.Context, t *testing.T, store storage.Interface, isWatchCache bool) {
++func RunTestNamespaceScopedWatch(ctx context.Context, t *testing.T, store storage.Interface) {
+ 	tests := []struct {
+ 		name string
+ 		// For watch request, the name of object is specified with field selector
+@@ -1516,64 +1498,34 @@ func RunTestNamespaceScopedWatch(ctx context.Context, t *testing.T, store storag
+ 			name:          "namespaced watch, non-recursive, request without name, request without namespace, without field selector",
+ 			recursive:     false,
+ 			fieldSelector: fields.Everything(),
+-			watchTests: func() []*testWatchStruct {
+-				if isWatchCache {
+-					return []*testWatchStruct{
+-						{baseNamespacedPod("t43-foo1", "t43-ns1"), true, watch.Added},
+-						{baseNamespacedPod("t43-foo2", "t43-ns2"), true, watch.Added},
+-						{baseNamespacedPodUpdated("t43-foo1", "t43-ns1"), true, watch.Modified},
+-						{baseNamespacedPodUpdated("t43-foo2", "t43-ns2"), true, watch.Modified},
+-					}
+-				}
+-				return []*testWatchStruct{
+-					{baseNamespacedPod("t43-foo1", "t43-ns1"), false, ""},
+-					{baseNamespacedPod("t43-foo2", "t43-ns2"), false, ""},
+-					{baseNamespacedPodUpdated("t43-foo1", "t43-ns1"), false, ""},
+-					{baseNamespacedPodUpdated("t43-foo2", "t43-ns2"), false, ""},
+-				}
+-			}(),
++			watchTests: []*testWatchStruct{
++				{baseNamespacedPod("t43-foo1", "t43-ns1"), false, ""},
++				{baseNamespacedPod("t43-foo2", "t43-ns2"), false, ""},
++				{baseNamespacedPodUpdated("t43-foo1", "t43-ns1"), false, ""},
++				{baseNamespacedPodUpdated("t43-foo2", "t43-ns2"), false, ""},
++			},
+ 		},
+ 		{
+ 			name:          "namespaced watch, non-recursive, request without name, request without namespace, field selector with metadata.namespace",
+ 			recursive:     false,
+ 			fieldSelector: fields.ParseSelectorOrDie("metadata.namespace=t44-ns1"),
+-			watchTests: func() []*testWatchStruct {
+-				if isWatchCache {
+-					return []*testWatchStruct{
+-						{baseNamespacedPod("t44-foo1", "t44-ns1"), true, watch.Added},
+-						{baseNamespacedPod("t44-foo1", "t44-ns2"), false, ""},
+-						{baseNamespacedPodUpdated("t44-foo1", "t44-ns1"), true, watch.Modified},
+-						{baseNamespacedPodUpdated("t44-foo1", "t44-ns2"), false, ""},
+-					}
+-				}
+-				return []*testWatchStruct{
+-					{baseNamespacedPod("t44-foo1", "t44-ns1"), false, ""},
+-					{baseNamespacedPod("t44-foo1", "t44-ns2"), false, ""},
+-					{baseNamespacedPodUpdated("t44-foo1", "t44-ns1"), false, ""},
+-					{baseNamespacedPodUpdated("t44-foo1", "t44-ns2"), false, ""},
+-				}
+-			}(),
++			watchTests: []*testWatchStruct{
++				{baseNamespacedPod("t44-foo1", "t44-ns1"), false, ""},
++				{baseNamespacedPod("t44-foo1", "t44-ns2"), false, ""},
++				{baseNamespacedPodUpdated("t44-foo1", "t44-ns1"), false, ""},
++				{baseNamespacedPodUpdated("t44-foo1", "t44-ns2"), false, ""},
++			},
+ 		},
+ 		{
+ 			name:          "namespaced watch, non-recursive, request without name, request without namespace, field selector with metadata.name",
+ 			recursive:     false,
+ 			fieldSelector: fields.ParseSelectorOrDie("metadata.name=t45-foo1"),
+-			watchTests: func() []*testWatchStruct {
+-				if isWatchCache {
+-					return []*testWatchStruct{
+-						{baseNamespacedPod("t45-foo1", "t45-ns1"), true, watch.Added},
+-						{baseNamespacedPod("t45-foo1", "t45-ns2"), true, watch.Added},
+-						{baseNamespacedPod("t45-foo2", "t45-ns1"), false, ""},
+-						{baseNamespacedPodUpdated("t45-foo1", "t45-ns1"), true, watch.Modified},
+-					}
+-				}
+-				return []*testWatchStruct{
+-					{baseNamespacedPod("t45-foo1", "t45-ns1"), false, ""},
+-					{baseNamespacedPod("t45-foo1", "t45-ns2"), false, ""},
+-					{baseNamespacedPod("t45-foo2", "t45-ns1"), false, ""},
+-					{baseNamespacedPodUpdated("t45-foo1", "t45-ns1"), false, ""},
+-				}
+-			}(),
++			watchTests: []*testWatchStruct{
++				{baseNamespacedPod("t45-foo1", "t45-ns1"), false, ""},
++				{baseNamespacedPod("t45-foo1", "t45-ns2"), false, ""},
++				{baseNamespacedPod("t45-foo2", "t45-ns1"), false, ""},
++				{baseNamespacedPodUpdated("t45-foo1", "t45-ns1"), false, ""},
++			},
+ 		},
+ 		{
+ 			name:      "namespaced watch, non-recursive, request without name, request without namespace, field selector with metadata.name and metadata.namespace",
+@@ -1582,66 +1534,36 @@ func RunTestNamespaceScopedWatch(ctx context.Context, t *testing.T, store storag
+ 				"metadata.name":      "t46-foo1",
+ 				"metadata.namespace": "t46-ns1",
+ 			}),
+-			watchTests: func() []*testWatchStruct {
+-				if isWatchCache {
+-					return []*testWatchStruct{
+-						{baseNamespacedPod("t46-foo1", "t46-ns1"), true, watch.Added},
+-						{baseNamespacedPod("t46-foo2", "t46-ns1"), false, ""},
+-						{baseNamespacedPod("t46-foo1", "t46-ns2"), false, ""},
+-						{baseNamespacedPodUpdated("t46-foo1", "t46-ns1"), true, watch.Modified},
+-					}
+-				}
+-				return []*testWatchStruct{
+-					{baseNamespacedPod("t46-foo1", "t46-ns1"), false, ""},
+-					{baseNamespacedPod("t46-foo2", "t46-ns1"), false, ""},
+-					{baseNamespacedPod("t46-foo1", "t46-ns2"), false, ""},
+-					{baseNamespacedPodUpdated("t46-foo1", "t46-ns1"), false, ""},
+-				}
+-			}(),
++			watchTests: []*testWatchStruct{
++				{baseNamespacedPod("t46-foo1", "t46-ns1"), false, ""},
++				{baseNamespacedPod("t46-foo2", "t46-ns1"), false, ""},
++				{baseNamespacedPod("t46-foo1", "t46-ns2"), false, ""},
++				{baseNamespacedPodUpdated("t46-foo1", "t46-ns1"), false, ""},
++			},
+ 		},
+ 		{
+ 			name:               "namespaced watch, non-recursive, request without name, request with namespace, without field selector",
+ 			requestedNamespace: "t47-ns1",
+ 			recursive:          false,
+ 			fieldSelector:      fields.Everything(),
+-			watchTests: func() []*testWatchStruct {
+-				if isWatchCache {
+-					return []*testWatchStruct{
+-						{baseNamespacedPod("t47-foo1", "t47-ns1"), true, watch.Added},
+-						{baseNamespacedPod("t47-foo1", "t47-ns2"), false, ""},
+-						{baseNamespacedPod("t47-foo2", "t47-ns1"), true, watch.Added},
+-						{baseNamespacedPodUpdated("t47-foo1", "t47-ns1"), true, watch.Modified},
+-						{baseNamespacedPodUpdated("t47-foo1", "t47-ns2"), false, ""},
+-					}
+-				}
+-				return []*testWatchStruct{
+-					{baseNamespacedPod("t47-foo1", "t47-ns1"), false, ""},
+-					{baseNamespacedPod("t47-foo1", "t47-ns2"), false, ""},
+-					{baseNamespacedPod("t47-foo2", "t47-ns1"), false, ""},
+-					{baseNamespacedPodUpdated("t47-foo1", "t47-ns1"), false, ""},
+-					{baseNamespacedPodUpdated("t47-foo1", "t47-ns2"), false, ""},
+-				}
+-			}(),
++			watchTests: []*testWatchStruct{
++				{baseNamespacedPod("t47-foo1", "t47-ns1"), false, ""},
++				{baseNamespacedPod("t47-foo1", "t47-ns2"), false, ""},
++				{baseNamespacedPod("t47-foo2", "t47-ns1"), false, ""},
++				{baseNamespacedPodUpdated("t47-foo1", "t47-ns1"), false, ""},
++				{baseNamespacedPodUpdated("t47-foo1", "t47-ns2"), false, ""},
++			},
+ 		},
+ 		{
+ 			name:               "namespaced watch, non-recursive, request without name, request with namespace, field selector with matched metadata.namespace",
+ 			requestedNamespace: "t48-ns1",
+ 			recursive:          false,
+ 			fieldSelector:      fields.ParseSelectorOrDie("metadata.namespace=t48-ns1"),
+-			watchTests: func() []*testWatchStruct {
+-				if isWatchCache {
+-					return []*testWatchStruct{
+-						{baseNamespacedPod("t48-foo1", "t48-ns1"), true, watch.Added},
+-						{baseNamespacedPod("t48-foo1", "t48-ns2"), false, ""},
+-						{baseNamespacedPodUpdated("t48-foo1", "t48-ns1"), true, watch.Modified},
+-					}
+-				}
+-				return []*testWatchStruct{
+-					{baseNamespacedPod("t48-foo1", "t48-ns1"), false, ""},
+-					{baseNamespacedPod("t48-foo1", "t48-ns2"), false, ""},
+-					{baseNamespacedPodUpdated("t48-foo1", "t48-ns1"), false, ""},
+-				}
+-			}(),
++			watchTests: []*testWatchStruct{
++				{baseNamespacedPod("t48-foo1", "t48-ns1"), false, ""},
++				{baseNamespacedPod("t48-foo1", "t48-ns2"), false, ""},
++				{baseNamespacedPodUpdated("t48-foo1", "t48-ns1"), false, ""},
++			},
+ 		},
+ 		{
+ 			name:               "namespaced watch, non-recursive, request without name, request with namespace, field selector with non-matched metadata.namespace",
+@@ -1659,22 +1581,12 @@ func RunTestNamespaceScopedWatch(ctx context.Context, t *testing.T, store storag
+ 			requestedNamespace: "t50-ns1",
+ 			recursive:          false,
+ 			fieldSelector:      fields.ParseSelectorOrDie("metadata.name=t50-foo1"),
+-			watchTests: func() []*testWatchStruct {
+-				if isWatchCache {
+-					return []*testWatchStruct{
+-						{baseNamespacedPod("t50-foo1", "t50-ns1"), true, watch.Added},
+-						{baseNamespacedPod("t50-foo2", "t50-ns1"), false, ""},
+-						{baseNamespacedPod("t50-foo1", "t50-ns2"), false, ""},
+-						{baseNamespacedPodUpdated("t50-foo1", "t50-ns1"), true, watch.Modified},
+-					}
+-				}
+-				return []*testWatchStruct{
+-					{baseNamespacedPod("t50-foo1", "t50-ns1"), false, ""},
+-					{baseNamespacedPod("t50-foo2", "t50-ns1"), false, ""},
+-					{baseNamespacedPod("t50-foo1", "t50-ns2"), false, ""},
+-					{baseNamespacedPodUpdated("t50-foo1", "t50-ns1"), false, ""},
+-				}
+-			}(),
++			watchTests: []*testWatchStruct{
++				{baseNamespacedPod("t50-foo1", "t50-ns1"), false, ""},
++				{baseNamespacedPod("t50-foo2", "t50-ns1"), false, ""},
++				{baseNamespacedPod("t50-foo1", "t50-ns2"), false, ""},
++				{baseNamespacedPodUpdated("t50-foo1", "t50-ns1"), false, ""},
++			},
+ 		},
+ 		{
+ 			name:               "namespaced watch, non-recursive, request without name, request with namespace, with field selector metadata.name and matched metadata.namespace",
+@@ -1684,22 +1596,12 @@ func RunTestNamespaceScopedWatch(ctx context.Context, t *testing.T, store storag
+ 				"metadata.name":      "t51-foo1",
+ 				"metadata.namespace": "t51-ns1",
+ 			}),
+-			watchTests: func() []*testWatchStruct {
+-				if isWatchCache {
+-					return []*testWatchStruct{
+-						{baseNamespacedPod("t51-foo1", "t51-ns1"), true, watch.Added},
+-						{baseNamespacedPod("t51-foo2", "t51-ns1"), false, ""},
+-						{baseNamespacedPod("t51-foo1", "t51-ns2"), false, ""},
+-						{baseNamespacedPodUpdated("t51-foo1", "t51-ns1"), true, watch.Modified},
+-					}
+-				}
+-				return []*testWatchStruct{
+-					{baseNamespacedPod("t51-foo1", "t51-ns1"), false, ""},
+-					{baseNamespacedPod("t51-foo2", "t51-ns1"), false, ""},
+-					{baseNamespacedPod("t51-foo1", "t51-ns2"), false, ""},
+-					{baseNamespacedPodUpdated("t51-foo1", "t51-ns1"), false, ""},
+-				}
+-			}(),
++			watchTests: []*testWatchStruct{
++				{baseNamespacedPod("t51-foo1", "t51-ns1"), false, ""},
++				{baseNamespacedPod("t51-foo2", "t51-ns1"), false, ""},
++				{baseNamespacedPod("t51-foo1", "t51-ns2"), false, ""},
++				{baseNamespacedPodUpdated("t51-foo1", "t51-ns1"), false, ""},
++			},
+ 		},
+ 		{
+ 			name:               "namespaced watch, non-recursive, request without name, request with namespace, with field selector metadata.name and non-matched metadata.namespace",
+diff --git a/test/integration/apiserver/storage/correctness_test.go b/test/integration/apiserver/storage/correctness_test.go
+index e0dbc05c741ac..d9f5f59969da1 100644
+--- a/test/integration/apiserver/storage/correctness_test.go
++++ b/test/integration/apiserver/storage/correctness_test.go
+@@ -170,6 +170,10 @@ var (
+ 			{Choice: ScopeNamespace, Weight: 30},
+ 			{Choice: ScopeObject, Weight: 30},
+ 		},
++		Recursive: []ChoiceWeight[bool]{
++			{Choice: true, Weight: 70},
++			{Choice: false, Weight: 30},
++		},
+ 		FieldSelector: []ChoiceWeight[FieldSelector]{
+ 			{Choice: FieldEverything, Weight: 25},
+ 			{Choice: FieldByName, Weight: 15},
+diff --git a/test/integration/apiserver/storage/traffic.go b/test/integration/apiserver/storage/traffic.go
+index 49631b8aeb860..cbe86c6ff5310 100644
+--- a/test/integration/apiserver/storage/traffic.go
++++ b/test/integration/apiserver/storage/traffic.go
+@@ -153,6 +153,7 @@ type PreconditionsDistribution struct {
+ type WatchDistribution struct {
+ 	KeyTarget           []ChoiceWeight[KeyTarget]
+ 	Scope               []ChoiceWeight[KeyScope]
++	Recursive           []ChoiceWeight[bool]
+ 	FieldSelector       []ChoiceWeight[FieldSelector]
+ 	LabelSelector       []ChoiceWeight[LabelSelector]
+ 	SendInitialEvents   []ChoiceWeight[bool]
+@@ -601,6 +602,9 @@ func randomWatchRequest(ctx context.Context, store storage.Interface, keys []typ
+ 			panic(fmt.Sprintf("%v: unknown watch scope", scope))
+ 		}
+ 	}
++	if len(distribution.Recursive) > 0 {
++		recursive = PickRandom(distribution.Recursive)
++	}
+ 
+ 	pred := pickPredicate(key, distribution.FieldSelector, distribution.LabelSelector)
+ 	if len(distribution.AllowWatchBookmarks) > 0 {

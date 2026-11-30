@@ -1,0 +1,273 @@
+diff --git a/cmd/kube-controller-manager/app/options/options_test.go b/cmd/kube-controller-manager/app/options/options_test.go
+index 1064abebe9606..7d086cd17221e 100644
+--- a/cmd/kube-controller-manager/app/options/options_test.go
++++ b/cmd/kube-controller-manager/app/options/options_test.go
+@@ -46,6 +46,7 @@ import (
+ 	cpoptions "k8s.io/cloud-provider/options"
+ 
+ 	eventv1 "k8s.io/api/events/v1"
++	"k8s.io/apiserver/pkg/util/compatibility"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	clientgofeaturegate "k8s.io/client-go/features"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+@@ -1636,6 +1637,8 @@ func TestControllerManagerAliases(t *testing.T) {
+ }
+ 
+ func TestWatchListClientFlagUsage(t *testing.T) {
++	featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++
+ 	fs := pflag.NewFlagSet("addflagstest", pflag.ContinueOnError)
+ 	s, _ := NewKubeControllerManagerOptions()
+ 	for _, f := range s.Flags([]string{""}, []string{""}, nil).FlagSets {
+@@ -1647,12 +1650,20 @@ func TestWatchListClientFlagUsage(t *testing.T) {
+ }
+ 
+ func TestWatchListClientFlagChange(t *testing.T) {
++	featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++
+ 	fs := pflag.NewFlagSet("addflagstest", pflag.ContinueOnError)
+ 	s, err := NewKubeControllerManagerOptions()
+ 	if err != nil {
+ 		t.Fatal(fmt.Errorf("NewKubeControllerManagerOptions failed with %w", err))
+ 	}
+ 
++	featureGate := utilfeature.DefaultFeatureGate.DeepCopy()
++	effectiveVersion := compatibility.DefaultBuildEffectiveVersion()
++	effectiveVersion.SetEmulationVersion(featureGate.EmulationVersion())
++	s.ComponentGlobalsRegistry = basecompatibility.NewComponentGlobalsRegistry()
++	utilruntime.Must(s.ComponentGlobalsRegistry.Register(basecompatibility.DefaultKubeComponent, effectiveVersion, featureGate))
++
+ 	for _, f := range s.Flags([]string{""}, []string{""}, nil).FlagSets {
+ 		fs.AddFlagSet(f)
+ 	}
+@@ -1660,20 +1671,22 @@ func TestWatchListClientFlagChange(t *testing.T) {
+ 	assertWatchListClientFeatureDefaultValue(t)
+ 	assertWatchListCommandLineDefaultValue(t, fs)
+ 
+-	args := []string{fmt.Sprintf("--feature-gates=%v=true", clientgofeaturegate.WatchListClient)}
++	args := []string{
++		"--emulated-version=1.37",
++		fmt.Sprintf("--feature-gates=%v=false", clientgofeaturegate.WatchListClient),
++	}
+ 	if err := fs.Parse(args); err != nil {
+ 		t.Fatal(fmt.Errorf("FlatSet.Parse failed with %w", err))
+ 	}
+ 
+-	// this is needed to Apply parsed flags to GlobalRegistry, so the DefaultFeatureGate values can be set from the flag
+ 	err = s.ComponentGlobalsRegistry.Set()
+ 	if err != nil {
+ 		t.Fatal(fmt.Errorf("ComponentGlobalsRegistry.Set failed with %w", err))
+ 	}
+ 
+-	watchListClientValue := clientgofeaturegate.FeatureGates().Enabled(clientgofeaturegate.WatchListClient)
+-	if !watchListClientValue {
+-		t.Fatalf("expected %q feature gate to be enabled after setting the command line flag", clientgofeaturegate.WatchListClient)
++	watchListClientValue := featureGate.Enabled(featuregate.Feature(clientgofeaturegate.WatchListClient))
++	if watchListClientValue {
++		t.Fatalf("expected %q feature gate to be disabled after setting the command line flag", clientgofeaturegate.WatchListClient)
+ 	}
+ }
+ 
+diff --git a/pkg/controller/devicetainteviction/device_taint_eviction_test.go b/pkg/controller/devicetainteviction/device_taint_eviction_test.go
+index e401f2eedfb01..bd391d9aa71f4 100644
+--- a/pkg/controller/devicetainteviction/device_taint_eviction_test.go
++++ b/pkg/controller/devicetainteviction/device_taint_eviction_test.go
+@@ -43,7 +43,6 @@ import (
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/types"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+-	clientfeatures "k8s.io/client-go/features"
+ 	"k8s.io/client-go/informers"
+ 	"k8s.io/client-go/ktesting"
+ 	clientset "k8s.io/client-go/kubernetes"
+@@ -71,18 +70,6 @@ func init() {
+ 	}); err != nil {
+ 		panic(err)
+ 	}
+-
+-	// Disabled because we not only use the fake client, we also wrap it:
+-	// that prevents auto-detection via IsWatchListSemanticsUnSupported.
+-	// This here is simpler than implementing IsWatchListSemanticsUnSupported.
+-	//
+-	// We cannot use clientfeaturestesting.SetFeatureDuringTest (needs testing.TB),
+-	// so here we just do it ourselves.
+-	if err := clientfeatures.FeatureGates().(interface {
+-		Set(clientfeatures.Feature, bool) error
+-	}).Set(clientfeatures.WatchListClient, false); err != nil {
+-		panic(err)
+-	}
+ }
+ 
+ // Reduce typing with some constructors.
+@@ -2674,6 +2661,11 @@ type myFakeClient struct {
+ 	deletePodCallback func()
+ }
+ 
++// The wrapper must preserve the fake client's opt-out of watch-list semantics.
++func (mf *myFakeClient) IsWatchListSemanticsUnSupported() bool {
++	return true
++}
++
+ func (mf *myFakeClient) CoreV1() corev1.CoreV1Interface {
+ 	return &myFakeCoreV1{mf.Interface.CoreV1(), mf.deletePodCallback}
+ }
+diff --git a/pkg/features/kube_features.go b/pkg/features/kube_features.go
+index 2750d7e721d73..114a2fc60d46f 100644
+--- a/pkg/features/kube_features.go
++++ b/pkg/features/kube_features.go
+@@ -2335,6 +2335,7 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 		// switch this back to false because the json and proto streaming encoders appear to work better.
+ 		{Version: version.MustParse("1.33"), Default: false, PreRelease: featuregate.Beta},
+ 		{Version: version.MustParse("1.34"), Default: true, PreRelease: featuregate.Beta},
++		{Version: version.MustParse("1.38"), Default: true, PreRelease: featuregate.GA, LockToDefault: true},
+ 	},
+ 
+ 	genericfeatures.WatchListCompression: {
+diff --git a/staging/src/k8s.io/apiserver/pkg/features/kube_features.go b/staging/src/k8s.io/apiserver/pkg/features/kube_features.go
+index 801646c8a3904..3727562237997 100644
+--- a/staging/src/k8s.io/apiserver/pkg/features/kube_features.go
++++ b/staging/src/k8s.io/apiserver/pkg/features/kube_features.go
+@@ -572,6 +572,7 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 		// switch this back to false because the json and proto streaming encoders appear to work better.
+ 		{Version: version.MustParse("1.33"), Default: false, PreRelease: featuregate.Beta},
+ 		{Version: version.MustParse("1.34"), Default: true, PreRelease: featuregate.Beta},
++		{Version: version.MustParse("1.38"), Default: true, PreRelease: featuregate.GA, LockToDefault: true},
+ 	},
+ 
+ 	WatchListCompression: {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/lister_watcher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/lister_watcher_test.go
+index f2e5d3e608c3e..3141224480f1b 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/lister_watcher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/lister_watcher_test.go
+@@ -24,6 +24,7 @@ import (
+ 
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/runtime"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	"k8s.io/apimachinery/pkg/watch"
+ 	"k8s.io/apiserver/pkg/apis/example"
+ 	"k8s.io/apiserver/pkg/features"
+@@ -240,6 +241,7 @@ func TestCacherListerWatcherListWatch(t *testing.T) {
+ }
+ 
+ func TestCacherListerWatcherWhenListWatchDisabled(t *testing.T) {
++	featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
+ 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.WatchList, false)
+ 
+ 	prefix := "/pods/"
+@@ -268,13 +270,15 @@ func TestCacherListerWatcherWhenListWatchDisabled(t *testing.T) {
+ func TestListerWatcherListResourceVersionPropagation(t *testing.T) {
+ 	scenarios := []struct {
+ 		name                             string
++		emulationVersion                 string
+ 		options                          metav1.ListOptions
+ 		watchListEnabled                 bool
+ 		watchListConsistencyCheckEnabled bool
+ 		expectedStorageResourceVer       string
+ 	}{
+ 		{
+-			name: "WatchList FG disabled - RV not propagated",
++			name:             "WatchList FG disabled - RV not propagated",
++			emulationVersion: "1.37",
+ 			options: metav1.ListOptions{
+ 				ResourceVersion:      "123",
+ 				ResourceVersionMatch: metav1.ResourceVersionMatchExact,
+@@ -317,6 +321,9 @@ func TestListerWatcherListResourceVersionPropagation(t *testing.T) {
+ 
+ 	for _, scenario := range scenarios {
+ 		t.Run(scenario.name, func(t *testing.T) {
++			if scenario.emulationVersion != "" {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse(scenario.emulationVersion))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.WatchList, scenario.watchListEnabled)
+ 
+ 			backingStorage := &cachertesting.MockStorage{}
+diff --git a/staging/src/k8s.io/client-go/features/known_features.go b/staging/src/k8s.io/client-go/features/known_features.go
+index c3332455c3753..76c2ce6e54de0 100644
+--- a/staging/src/k8s.io/client-go/features/known_features.go
++++ b/staging/src/k8s.io/client-go/features/known_features.go
+@@ -121,6 +121,7 @@ const (
+ 
+ 	// owner: @p0lyn0mial
+ 	// beta: v1.30
++	// GA: v1.38
+ 	//
+ 	// Allow the client to get a stream of individual items instead of chunking from the server.
+ 	WatchListClient Feature = "WatchListClient"
+@@ -178,6 +179,7 @@ var defaultVersionedKubernetesFeatureGates = map[Feature]VersionedSpecs{
+ 	WatchListClient: {
+ 		{Version: version.MustParse("1.30"), Default: false, PreRelease: Beta},
+ 		{Version: version.MustParse("1.35"), Default: true, PreRelease: Beta},
++		{Version: version.MustParse("1.38"), Default: true, PreRelease: GA, LockToDefault: true},
+ 	},
+ 	WatchListClientConcurrentDecoding: {
+ 		{Version: version.MustParse("1.38"), Default: true, PreRelease: Beta},
+diff --git a/test/compatibility_lifecycle/reference/feature_list.md b/test/compatibility_lifecycle/reference/feature_list.md
+index 472ad41035186..789bed0815bb6 100644
+--- a/test/compatibility_lifecycle/reference/feature_list.md
++++ b/test/compatibility_lifecycle/reference/feature_list.md
+@@ -238,8 +238,8 @@
+ | WatchCacheInitializationPostStartHook | :ballot_box_with_check:&nbsp;1.36+ | :closed_lock_with_key:&nbsp;1.37+ |  | 1.31–1.36 | 1.37– |  |  | [code](https://cs.k8s.io/?q=%5CbWatchCacheInitializationPostStartHook%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWatchCacheInitializationPostStartHook%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | WatchCacheStallResume |  |  | 1.38– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbWatchCacheStallResume%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWatchCacheStallResume%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | WatchFromStorageWithoutPrevKV | :ballot_box_with_check:&nbsp;1.38+ |  |  | 1.38– |  |  |  | [code](https://cs.k8s.io/?q=%5CbWatchFromStorageWithoutPrevKV%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWatchFromStorageWithoutPrevKV%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+-| WatchList | :ballot_box_with_check:&nbsp;1.32+ |  | 1.27–1.31 | 1.32– |  |  |  | [code](https://cs.k8s.io/?q=%5CbWatchList%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWatchList%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+-| WatchListClient | :ballot_box_with_check:&nbsp;1.35+ |  |  | 1.30– |  |  |  | [code](https://cs.k8s.io/?q=%5CbWatchListClient%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWatchListClient%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
++| WatchList | :ballot_box_with_check:&nbsp;1.32+ | :closed_lock_with_key:&nbsp;1.38+ | 1.27–1.31 | 1.32–1.37 | 1.38– |  |  | [code](https://cs.k8s.io/?q=%5CbWatchList%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWatchList%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
++| WatchListClient | :ballot_box_with_check:&nbsp;1.35+ | :closed_lock_with_key:&nbsp;1.38+ |  | 1.30–1.37 | 1.38– |  |  | [code](https://cs.k8s.io/?q=%5CbWatchListClient%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWatchListClient%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | WatchListClientConcurrentDecoding | :ballot_box_with_check:&nbsp;1.38+ |  |  | 1.38– |  |  |  | [code](https://cs.k8s.io/?q=%5CbWatchListClientConcurrentDecoding%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWatchListClientConcurrentDecoding%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | WatchListCompression | :ballot_box_with_check:&nbsp;1.37+ |  |  | 1.37– |  |  |  | [code](https://cs.k8s.io/?q=%5CbWatchListCompression%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWatchListCompression%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | WebhookRoundTripLoadBalancing | :ballot_box_with_check:&nbsp;1.37+ |  |  | 1.37– |  |  |  | [code](https://cs.k8s.io/?q=%5CbWebhookRoundTripLoadBalancing%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbWebhookRoundTripLoadBalancing%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+diff --git a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+index 8fde16249cc0b..a13030899297a 100644
+--- a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
++++ b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+@@ -2181,6 +2181,10 @@
+     lockToDefault: false
+     preRelease: Beta
+     version: "1.34"
++  - default: true
++    lockToDefault: true
++    preRelease: GA
++    version: "1.38"
+ - name: WatchListCompression
+   versionedSpecs:
+   - default: true
+diff --git a/test/integration/apimachinery/watchlist_test.go b/test/integration/apimachinery/watchlist_test.go
+index b707fd6aad1c7..0e3432ccb2be0 100644
+--- a/test/integration/apimachinery/watchlist_test.go
++++ b/test/integration/apimachinery/watchlist_test.go
+@@ -31,8 +31,6 @@ import (
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/util/wait"
+ 	"k8s.io/apimachinery/pkg/watch"
+-	clientfeatures "k8s.io/client-go/features"
+-	clientfeaturestesting "k8s.io/client-go/features/testing"
+ 	"k8s.io/client-go/kubernetes"
+ 	"k8s.io/client-go/tools/cache"
+ 	"k8s.io/klog/v2/ktesting"
+@@ -69,15 +67,7 @@ func TestReflectorWatchListFallback(t *testing.T) {
+ 	store := &wrappedStore{Store: cache.NewStore(cache.DeletionHandlingMetaNamespaceKeyFunc)}
+ 	lw := &wrappedListWatch{&cache.ListWatch{}}
+ 	lw.SetClient(ctx, clientSet, ns)
+-	var target *cache.Reflector
+-	func() {
+-		// Enable ListWatchClient only for this reflector.
+-		// We rely on the fact that instantiation of whether watchlist is used or not is done once
+-		// during reflector creation in NewReflectorWithOptions
+-		clientfeaturestesting.SetFeatureDuringTest(t, clientfeatures.WatchListClient, true)
+-		defer clientfeaturestesting.SetFeatureDuringTest(t, clientfeatures.WatchListClient, false)
+-		target = cache.NewReflector(lw, &v1.Secret{}, store, time.Duration(0))
+-	}()
++	target := cache.NewReflector(lw, &v1.Secret{}, store, time.Duration(0))
+ 
+ 	t.Log("Waiting until the secret reflector synchronises to the store (call to the Replace method)")
+ 	reflectorCtx, reflectorCtxCancel := context.WithCancel(context.Background())
+@@ -90,7 +80,7 @@ func TestReflectorWatchListFallback(t *testing.T) {
+ 	verifyStore(t, ctx, clientSet, store, ns)
+ 
+ 	t.Log("Starting the second server with the WatchList feature disabled")
+-	server2 := kubeapiservertesting.StartTestServerOrDie(t, nil, []string{"--feature-gates=WatchList=false"}, &etcdOptions.StorageConfig)
++	server2 := kubeapiservertesting.StartTestServerOrDie(t, nil, []string{"--emulated-version=kube=1.37", "--feature-gates=WatchList=false"}, &etcdOptions.StorageConfig)
+ 	defer server2.TearDownFn()
+ 	clientSet2, err := kubernetes.NewForConfig(server2.ClientConfig)
+ 	require.NoError(t, err)

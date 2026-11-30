@@ -1,0 +1,722 @@
+diff --git a/pkg/features/kube_features.go b/pkg/features/kube_features.go
+index 0b8147716ec50..f66ad03866703 100644
+--- a/pkg/features/kube_features.go
++++ b/pkg/features/kube_features.go
+@@ -1448,6 +1448,7 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 
+ 	DRAOptionalNodeOperations: {
+ 		{Version: version.MustParse("1.37"), Default: false, PreRelease: featuregate.Alpha},
++		{Version: version.MustParse("1.38"), Default: true, PreRelease: featuregate.Beta},
+ 	},
+ 
+ 	DRAPartitionableDevices: {
+diff --git a/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources.go b/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources.go
+index dd77e0d4eb844..18a0a1d672a13 100644
+--- a/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources.go
++++ b/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources.go
+@@ -289,10 +289,40 @@ func (pl *DynamicResources) EventsToRegister(_ context.Context) ([]fwk.ClusterEv
+ 		// Adding or updating a ResourceSlice might make a pod schedulable because new resources became available.
+ 		{Event: fwk.ClusterEvent{Resource: fwk.ResourceSlice, ActionType: fwk.Add | fwk.Update}},
+ 	}
++	if pl.fts.EnableDRAOptionalNodeOperations {
++		// Devices with SkipNodeOperations require nodes to declare DRAOptionalNodeOperations,
++		// which happens after a kubelet upgrade or enabling the feature gate on the kubelet.
++		events = append(events, fwk.ClusterEventWithHint{
++			Event:          fwk.ClusterEvent{Resource: fwk.Node, ActionType: fwk.UpdateNodeDeclaredFeature},
++			QueueingHintFn: pl.isSchedulableAfterNodeDeclaredFeaturesChange,
++		})
++	}
+ 
+ 	return events, nil
+ }
+ 
++// isSchedulableAfterNodeDeclaredFeaturesChange requeues pods only when a node
++// starts declaring DRAOptionalNodeOperations; other feature changes or removals
++// cannot unblock a pod rejected by DynamicResources.
++func (pl *DynamicResources) isSchedulableAfterNodeDeclaredFeaturesChange(logger klog.Logger, pod *v1.Pod, oldObj, newObj interface{}) (fwk.QueueingHint, error) {
++	originalNode, modifiedNode, err := schedutil.As[*v1.Node](oldObj, newObj)
++	if err != nil {
++		// Shouldn't happen.
++		return fwk.Queue, fmt.Errorf("unexpected object in isSchedulableAfterNodeDeclaredFeaturesChange: %w", err)
++	}
++
++	declares := func(node *v1.Node) bool {
++		return node != nil && slices.Contains(node.Status.DeclaredFeatures, draoptionalnodeoperations.DRAOptionalNodeOperationsFeatureGate)
++	}
++	if declares(originalNode) || !declares(modifiedNode) {
++		logger.V(6).Info("node did not start declaring DRAOptionalNodeOperations", "pod", klog.KObj(pod), "node", klog.KObj(modifiedNode))
++		return fwk.QueueSkip, nil
++	}
++
++	logger.V(5).Info("node started declaring DRAOptionalNodeOperations, pod might be schedulable now", "pod", klog.KObj(pod), "node", klog.KObj(modifiedNode))
++	return fwk.Queue, nil
++}
++
+ // PreEnqueue checks if there are known reasons why a pod currently cannot be
+ // scheduled. When this fails, one of the registered events can trigger another
+ // attempt.
+diff --git a/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources_test.go b/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources_test.go
+index 11342a822dc00..b27864c0f82c5 100644
+--- a/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources_test.go
++++ b/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources_test.go
+@@ -5458,6 +5458,85 @@ func testIsSchedulableAfterTargetPodUpdate(tCtx ktesting.TContext) {
+ 	}
+ }
+ 
++func TestIsSchedulableAfterNodeDeclaredFeaturesChange(t *testing.T) {
++	tCtx := ktesting.Init(t)
++	nodeWithFeatures := func(features ...string) *v1.Node {
++		node := workerNode.DeepCopy()
++		node.Status.DeclaredFeatures = features
++		return node
++	}
++	optionalNodeOps := draoptionalnodeoperations.DRAOptionalNodeOperationsFeatureGate
++
++	testcases := map[string]struct {
++		oldObj, newObj interface{}
++		wantHint       fwk.QueueingHint
++		wantErr        bool
++	}{
++		"wrong-object": {
++			oldObj:  nodeWithFeatures(),
++			newObj:  "not-a-node",
++			wantErr: true,
++		},
++		"starts-declaring": {
++			oldObj:   nodeWithFeatures("OtherFeature"),
++			newObj:   nodeWithFeatures(optionalNodeOps, "OtherFeature"),
++			wantHint: fwk.Queue,
++		},
++		"already-declared": {
++			oldObj:   nodeWithFeatures(optionalNodeOps),
++			newObj:   nodeWithFeatures(optionalNodeOps, "OtherFeature"),
++			wantHint: fwk.QueueSkip,
++		},
++		"stops-declaring": {
++			oldObj:   nodeWithFeatures(optionalNodeOps),
++			newObj:   nodeWithFeatures(),
++			wantHint: fwk.QueueSkip,
++		},
++		"other-feature": {
++			oldObj:   nodeWithFeatures(),
++			newObj:   nodeWithFeatures("OtherFeature"),
++			wantHint: fwk.QueueSkip,
++		},
++	}
++
++	for name, tc := range testcases {
++		tCtx.Run(name, func(tCtx ktesting.TContext) {
++			pl := &DynamicResources{fts: feature.Features{EnableDRAOptionalNodeOperations: true}}
++			gotHint, err := pl.isSchedulableAfterNodeDeclaredFeaturesChange(tCtx.Logger(), podWithClaimName, tc.oldObj, tc.newObj)
++			if tc.wantErr {
++				if err == nil {
++					tCtx.Fatal("want an error, got none")
++				}
++				return
++			}
++			tCtx.ExpectNoError(err)
++			if gotHint != tc.wantHint {
++				tCtx.Fatalf("want %s, got %s", tc.wantHint, gotHint)
++			}
++		})
++	}
++}
++
++func TestEventsToRegisterOptionalNodeOperations(t *testing.T) {
++	for _, enabled := range []bool{true, false} {
++		t.Run(fmt.Sprintf("DRAOptionalNodeOperations=%v", enabled), func(t *testing.T) {
++			tCtx := ktesting.Init(t)
++			pl := &DynamicResources{fts: feature.Features{EnableDRAOptionalNodeOperations: enabled}}
++			events, err := pl.EventsToRegister(tCtx)
++			tCtx.ExpectNoError(err, "EventsToRegister")
++			registered := false
++			for _, event := range events {
++				if event.Event.Resource == fwk.Node && event.Event.ActionType&fwk.UpdateNodeDeclaredFeature != 0 {
++					registered = true
++				}
++			}
++			if registered != enabled {
++				tCtx.Errorf("UpdateNodeDeclaredFeature registered = %v, want %v", registered, enabled)
++			}
++		})
++	}
++}
++
+ // mockDeviceClassResolver is a simple mock implementation of fwk.DeviceClassResolver for testing
+ type mockDeviceClassResolver struct {
+ 	mapping map[v1.ResourceName]*resourceapi.DeviceClass
+diff --git a/test/compatibility_lifecycle/reference/feature_list.md b/test/compatibility_lifecycle/reference/feature_list.md
+index 68d14738ca505..c312890ef9273 100644
+--- a/test/compatibility_lifecycle/reference/feature_list.md
++++ b/test/compatibility_lifecycle/reference/feature_list.md
+@@ -68,7 +68,7 @@
+ | DRAFractionalCapacityRange | :ballot_box_with_check:&nbsp;1.37+ |  |  | 1.37 | 1.38– |  | DRAConsumableCapacity | [code](https://cs.k8s.io/?q=%5CbDRAFractionalCapacityRange%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbDRAFractionalCapacityRange%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | DRAListTypeAttributes | :ballot_box_with_check:&nbsp;1.38+ |  | 1.36–1.37 | 1.38– |  |  |  | [code](https://cs.k8s.io/?q=%5CbDRAListTypeAttributes%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbDRAListTypeAttributes%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | DRANodeAllocatableResources |  |  | 1.36– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbDRANodeAllocatableResources%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbDRANodeAllocatableResources%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+-| DRAOptionalNodeOperations |  |  | 1.37– |  |  |  | NodeDeclaredFeatures | [code](https://cs.k8s.io/?q=%5CbDRAOptionalNodeOperations%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbDRAOptionalNodeOperations%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
++| DRAOptionalNodeOperations | :ballot_box_with_check:&nbsp;1.38+ |  | 1.37 | 1.38– |  |  | NodeDeclaredFeatures | [code](https://cs.k8s.io/?q=%5CbDRAOptionalNodeOperations%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbDRAOptionalNodeOperations%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | DRAPartitionableDevices | :ballot_box_with_check:&nbsp;1.36+ | :closed_lock_with_key:&nbsp;1.38+ | 1.33–1.35 | 1.36–1.37 | 1.38– |  |  | [code](https://cs.k8s.io/?q=%5CbDRAPartitionableDevices%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbDRAPartitionableDevices%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | DRAPartitionableDevicesType |  |  | 1.37– |  |  |  | DRAPartitionableDevices<br>DRAResourcePoolStatus | [code](https://cs.k8s.io/?q=%5CbDRAPartitionableDevicesType%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbDRAPartitionableDevicesType%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | DRAPrioritizedList | :ballot_box_with_check:&nbsp;1.34+ | :closed_lock_with_key:&nbsp;1.37+ | 1.33 | 1.34–1.35 | 1.36– |  |  | [code](https://cs.k8s.io/?q=%5CbDRAPrioritizedList%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbDRAPrioritizedList%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+diff --git a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+index 1c1ebdfd07681..3161d7992e0bc 100644
+--- a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
++++ b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+@@ -633,6 +633,10 @@
+     lockToDefault: false
+     preRelease: Alpha
+     version: "1.37"
++  - default: true
++    lockToDefault: false
++    preRelease: Beta
++    version: "1.38"
+ - name: DRAPartitionableDevices
+   versionedSpecs:
+   - default: false
+diff --git a/test/e2e/dra/dra.go b/test/e2e/dra/dra.go
+index 6ce2500ef868a..d71c3072834b4 100644
+--- a/test/e2e/dra/dra.go
++++ b/test/e2e/dra/dra.go
+@@ -22,6 +22,7 @@ import (
+ 	"encoding/json"
+ 	"errors"
+ 	"fmt"
++	"slices"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
+@@ -44,10 +45,12 @@ import (
+ 	"k8s.io/apimachinery/pkg/fields"
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/runtime/schema"
++	utilversion "k8s.io/apimachinery/pkg/util/version"
+ 	applyv1 "k8s.io/client-go/applyconfigurations/core/v1"
+ 	"k8s.io/client-go/ktesting"
+ 	"k8s.io/client-go/kubernetes"
+ 	"k8s.io/client-go/rest"
++	"k8s.io/component-helpers/nodedeclaredfeatures/features/draoptionalnodeoperations"
+ 	metadata "k8s.io/dynamic-resource-allocation/api/metadata"
+ 	metadatav1alpha1 "k8s.io/dynamic-resource-allocation/api/metadata/v1alpha1"
+ 	metadatav1beta1 "k8s.io/dynamic-resource-allocation/api/metadata/v1beta1"
+@@ -2757,6 +2760,9 @@ var _ = framework.SIGDescribe("node")(framework.WithLabel("DRA"), func() {
+ 				for _, event := range evList.Items {
+ 					gomega.Expect(event.Reason).NotTo(gomega.Equal(events.FailedPrepareDynamicResources), "unexpected FailedPrepareDynamicResources event")
+ 				}
++
++				// With no node-local driver running, pod deletion hangs unless NodeUnprepareResources is skipped.
++				b.DeletePodAndWaitForNotFound(tCtx, pod)
+ 			})
+ 
+ 			ginkgo.It("fails node preparation when SkipNodeOperations is not set", func(ctx context.Context) {
+@@ -2918,6 +2924,45 @@ var _ = framework.SIGDescribe("node")(framework.WithLabel("DRA"), func() {
+ 		})
+ 	}
+ 
++	// Verifies scheduling behavior across kubelet version-skew jobs, where kubelets before 1.38
++	// do not declare DRAOptionalNodeOperations by default.
++	optionalNodeOperationsSkewTests := func() {
++		ginkgo.It("only schedules pods which skip node operations onto nodes which declare support", func(ctx context.Context) {
++			tCtx := f.TContext(ctx)
++			nodes := drautils.NewNodesNow(tCtx, 1, 1)
++			driver := drautils.NewDriverInstance(tCtx)
++			driver.WithKubelet = false
++			b := drautils.NewBuilderNow(tCtx, driver)
++			driver.Run(tCtx, framework.TestContext.KubeletRootDir, nodes, drautils.DriverResourcesWithSkipNodeOperationsNow(nodes, 1, resourceapi.SkipNodeOperationAll))
++
++			claim := b.ExternalClaim()
++			pod := b.PodExternal(claim.Name)
++			b.Create(tCtx, claim, pod)
++
++			node, err := f.ClientSet.CoreV1().Nodes().Get(ctx, nodes.NodeNames[0], metav1.GetOptions{})
++			framework.ExpectNoError(err, "get node")
++			kubeletVersion, err := utilversion.ParseSemantic(node.Status.NodeInfo.KubeletVersion)
++			framework.ExpectNoError(err, "parse kubelet version %q of node %s", node.Status.NodeInfo.KubeletVersion, node.Name)
++			declared := slices.Contains(node.Status.DeclaredFeatures, draoptionalnodeoperations.DRAOptionalNodeOperationsFeatureGate)
++			// Kubelets >= 1.38 enable and declare DRAOptionalNodeOperations by default.
++			// Comparing against "1.38" (major.minor, not semver "1.38.0") ensures 1.38
++			// pre-release kubelets (e.g. v1.38.0-beta.0) also match.
++			if kubeletVersion.AtLeast(utilversion.MustParse("1.38")) {
++				gomega.Expect(declared).To(gomega.BeTrueBecause("kubelet %s should declare DRAOptionalNodeOperations", node.Status.NodeInfo.KubeletVersion))
++			}
++			if declared {
++				framework.ExpectNoError(e2epod.WaitForPodRunningInNamespace(ctx, f.ClientSet, pod), "start pod")
++				return
++			}
++
++			// Node does not declare DRAOptionalNodeOperations, so the scheduler must keep the pod pending.
++			framework.ExpectNoError(e2epod.WaitForPodNameUnschedulableInNamespace(ctx, f.ClientSet, pod.Name, pod.Namespace), "pod should be unschedulable")
++			gomega.Consistently(ctx, framework.GetObject(f.ClientSet.CoreV1().Pods(pod.Namespace).Get, pod.Name, metav1.GetOptions{})).
++				WithTimeout(30*time.Second).
++				Should(gomega.HaveField("Spec.NodeName", gomega.BeEmpty()), "pod must not get scheduled onto a node without DRAOptionalNodeOperations")
++		})
++	}
++
+ 	// It is okay to use the same context multiple times (like "control plane"),
+ 	// as long as the test names the still remain unique overall.
+ 
+@@ -2940,7 +2985,14 @@ var _ = framework.SIGDescribe("node")(framework.WithLabel("DRA"), func() {
+ 
+ 	framework.Context("kubelet", feature.DynamicResourceAllocation, f.WithFeatureGate(features.GenericWorkload), f.WithFeatureGate(features.DRAWorkloadResourceClaims), f.WithKubeletMinVersion("1.36"), podGroupResourceClaimTests)
+ 
+-	framework.Context("kubelet", feature.DynamicResourceAllocation, f.WithFeatureGate(features.DRAOptionalNodeOperations), optionalNodeOperationsTests)
++	// These tests expect pods using SkipNodeOperations to get scheduled onto a supporting node.
++	// Kubelet version-skew jobs run older kubelets with default flags, and kubelets before 1.38
++	// do not enable or declare DRAOptionalNodeOperations by default.
++	framework.Context("kubelet", feature.DynamicResourceAllocation, f.WithFeatureGate(features.DRAOptionalNodeOperations), f.WithKubeletMinVersion("1.38"), optionalNodeOperationsTests)
++	// Requires kubelet >= 1.36: kind skew jobs initially register nodes with a current kubelet
++	// before downgrading it, and 1.35 kubelets (where NodeDeclaredFeatures was alpha/off) never
++	// overwrite the stale status.declaredFeatures left behind.
++	framework.Context("kubelet", feature.DynamicResourceAllocation, f.WithFeatureGate(features.DRAOptionalNodeOperations), f.WithKubeletMinVersion("1.36"), "with kubelet version skew", optionalNodeOperationsSkewTests)
+ 
+ 	framework.Context("kubelet", feature.DynamicResourceAllocation, f.WithFeatureGate(features.DRADeviceTaints), func() {
+ 		nodes := drautils.NewNodes(f, 1, 1)
+diff --git a/test/e2e/dra/utils/deploy.go b/test/e2e/dra/utils/deploy.go
+index cce4b41887a90..e8208fe41bba1 100644
+--- a/test/e2e/dra/utils/deploy.go
++++ b/test/e2e/dra/utils/deploy.go
+@@ -545,6 +545,7 @@ func (d *Driver) SetUp(tCtx ktesting.TContext, kubeletRootDir string, nodes *Nod
+ 						SharedCounters:         slice.SharedCounters,
+ 						PerDeviceNodeSelection: slice.PerDeviceNodeSelection,
+ 						PartitionTypeAttribute: slice.PartitionTypeAttribute,
++						SkipNodeOperations:     slice.SkipNodeOperations,
+ 					},
+ 				}
+ 				_, err := tCtx.Client().ResourceV1().ResourceSlices().Create(tCtx, resourceSlice, metav1.CreateOptions{})
+diff --git a/test/e2e_dra/featuregatecycle_test.go b/test/e2e_dra/featuregatecycle_test.go
+index cb79b339787e7..8e4257b5dd7a3 100644
+--- a/test/e2e_dra/featuregatecycle_test.go
++++ b/test/e2e_dra/featuregatecycle_test.go
+@@ -94,6 +94,14 @@ func testFeatureGateCycle(tCtx ktesting.TContext) {
+ 			// emulate that version so the test keeps working once the gate locks.
+ 			emulatedVersion: "1.37",
+ 		},
++		"optional-node-operations": {
++			test:                optionalNodeOperationsGateCycle,
++			driverResourcesFunc: optionalNodeOperationsClusterResources,
++			toggledGates:        []string{"DRAOptionalNodeOperations"},
++			// DRAOptionalNodeOperations is beta and toggleable in 1.38;
++			// emulate that version so the test keeps working once the gate locks.
++			emulatedVersion: "1.38",
++		},
+ 	}
+ 
+ 	for name, def := range subTests {
+diff --git a/test/e2e_dra/optionalnodeoperations_test.go b/test/e2e_dra/optionalnodeoperations_test.go
+new file mode 100644
+index 0000000000000..9944659ab7b51
+--- /dev/null
++++ b/test/e2e_dra/optionalnodeoperations_test.go
+@@ -0,0 +1,230 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package e2edra
++
++import (
++	"strings"
++	"time"
++
++	"github.com/onsi/gomega"
++
++	v1 "k8s.io/api/core/v1"
++	resourceapi "k8s.io/api/resource/v1"
++	apierrors "k8s.io/apimachinery/pkg/api/errors"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/client-go/ktesting"
++	"k8s.io/dynamic-resource-allocation/resourceslice"
++	drautils "k8s.io/kubernetes/test/e2e/dra/utils"
++	e2epod "k8s.io/kubernetes/test/e2e/framework/pod"
++)
++
++var skipAllNodeOperations = []resourceapi.SkipNodeOperation{resourceapi.SkipNodeOperationAll}
++
++// optionalNodeOperationsResources publishes one device through the kubelet plugin.
++// The plugin stays registered with kubelet, so unexpected NodePrepareResources
++// and NodeUnprepareResources calls are observable.
++func optionalNodeOperationsResources(nodes *drautils.Nodes) map[string]resourceslice.DriverResources {
++	return drautils.DriverResourcesWithSkipNodeOperationsNow(nodes, 1, skipAllNodeOperations...)
++}
++
++// optionalNodeOperationsClusterResources publishes a NodeSelector-based ResourceSlice not owned
++// by the Node, so kubelet restarts do not wipe it and the apiserver preserves its existing
++// skipNodeOperations field while the feature gate is disabled.
++func optionalNodeOperationsClusterResources(nodes *drautils.Nodes) map[string]resourceslice.DriverResources {
++	resources := drautils.NetworkResources(4, false)(nodes)
++	drautils.SkipNodeOperations(skipAllNodeOperations...)(resources)
++	return resources
++}
++
++// optionalNodeOperationsUpgradeDowngrade covers KEP-5945 scenario 3.2: a claim
++// allocated with skipNodeOperations keeps working after a downgrade to a release
++// where the feature is off by default.
++func optionalNodeOperationsUpgradeDowngrade(nodes *drautils.Nodes) initialTestFunc {
++	return func(tCtx ktesting.TContext, b *drautils.Builder) upgradedTestFunc {
++		// Releases before 1.38 drop skipNodeOperations because the feature is off
++		// by default there, so there is nothing to check yet.
++		// TODO: once the previous release is 1.38 or newer, also create a pod here
++		// to cover the feature staying enabled across upgrade and downgrade.
++		return func(tCtx ktesting.TContext) downgradedTestFunc {
++			// Re-publish so skipNodeOperations is restored: if the previous release dropped the
++			// field, the resourceslice controller latched onto the stripped spec.
++			b.Driver.PublishResources(tCtx, optionalNodeOperationsResources(nodes))
++			expectSlicesSkipNodeOperations(tCtx, b, skipAllNodeOperations)
++
++			claim, pod := createPodWithExternalClaim(tCtx, b)
++			tCtx.ExpectNoError(e2epod.WaitForPodRunningInNamespace(tCtx, tCtx.Client(), pod))
++			expectAllocationSkipNodeOperations(tCtx, claim, skipAllNodeOperations)
++			expectNoNodeOperations(tCtx, b.Driver)
++
++			return func(tCtx ktesting.TContext) {
++				// Kubelet from the previous release still skips unprepare
++				// because the decision is stored in its checkpoint.
++				tCtx.ExpectNoError(e2epod.WaitForPodRunningInNamespace(tCtx, tCtx.Client(), pod))
++				deletePodAndWait(tCtx, pod)
++				expectNoNodeOperations(tCtx, b.Driver)
++				deleteClaims(tCtx, claim)
++			}
++		}
++	}
++}
++
++// optionalNodeOperationsGateCycle covers KEP-5945 scenario 3.2 for disabling the
++// feature gate and scenario 3.3 for enabling it again:
++//
++//   - Phase 0 (gate ON): pods use devices which skip node operations.
++//   - Phase 1 (gate OFF): running pods keep running and terminate without
++//     NodeUnprepareResources. The ResourceSlice keeps skipNodeOperations, so the
++//     scheduler must not allocate its devices.
++//   - Phase 2 (gate ON again): the pending pod gets scheduled without waiting for
++//     the 5-minute unschedulable pod flush, and new pods work.
++func optionalNodeOperationsGateCycle(tCtx ktesting.TContext, b *drautils.Builder) gateOffFunc {
++	var claimSurvivor, claimToDelete *resourceapi.ResourceClaim
++	var podSurvivor, podToDelete *v1.Pod
++	tCtx.Run("pods-skip-node-operations", func(tCtx ktesting.TContext) {
++		claimSurvivor, podSurvivor = createPodWithExternalClaim(tCtx, b)
++		claimToDelete, podToDelete = createPodWithExternalClaim(tCtx, b)
++		for _, pod := range []*v1.Pod{podSurvivor, podToDelete} {
++			tCtx.ExpectNoError(e2epod.WaitForPodRunningInNamespace(tCtx, tCtx.Client(), pod))
++		}
++		expectAllocationSkipNodeOperations(tCtx, claimSurvivor, skipAllNodeOperations)
++		expectAllocationSkipNodeOperations(tCtx, claimToDelete, skipAllNodeOperations)
++		expectNoNodeOperations(tCtx, b.Driver)
++	})
++
++	return func(tCtx ktesting.TContext) gateOnAgainFunc {
++		tCtx.Run("running-pods-survive", func(tCtx ktesting.TContext) {
++			for _, pod := range []*v1.Pod{podSurvivor, podToDelete} {
++				tCtx.ExpectNoError(e2epod.WaitForPodRunningInNamespace(tCtx, tCtx.Client(), pod))
++			}
++		})
++
++		tCtx.Run("slice-keeps-skip-node-operations", func(tCtx ktesting.TContext) {
++			expectSlicesSkipNodeOperations(tCtx, b, skipAllNodeOperations)
++		})
++
++		var claimPending *resourceapi.ResourceClaim
++		var podPending *v1.Pod
++		tCtx.Run("new-pod-stays-pending", func(tCtx ktesting.TContext) {
++			claimPending, podPending = createPodWithExternalClaim(tCtx, b)
++			tCtx.ExpectNoError(e2epod.WaitForPodNameUnschedulableInNamespace(tCtx, tCtx.Client(), podPending.Name, podPending.Namespace))
++			tCtx.WithStep("pod stays unscheduled").
++				Consistently(func(tCtx ktesting.TContext) string {
++					pod, err := tCtx.Client().CoreV1().Pods(podPending.Namespace).Get(tCtx, podPending.Name, metav1.GetOptions{})
++					tCtx.ExpectNoError(err, "get pod")
++					return pod.Spec.NodeName
++				}).WithTimeout(30 * time.Second).WithPolling(time.Second).Should(gomega.BeEmpty())
++		})
++
++		tCtx.Run("delete-pod-without-unprepare", func(tCtx ktesting.TContext) {
++			deletePodAndWait(tCtx, podToDelete)
++			expectNoNodeOperations(tCtx, b.Driver)
++			deleteClaims(tCtx, claimToDelete)
++		})
++
++		return func(tCtx ktesting.TContext) {
++			tCtx.Run("pending-pod-gets-scheduled", func(tCtx ktesting.TContext) {
++				// Timeout < 5m unschedulable pod flush to verify event-driven requeueing.
++				tCtx.ExpectNoError(e2epod.WaitTimeoutForPodRunningInNamespace(tCtx, tCtx.Client(), podPending.Name, podPending.Namespace, 2*time.Minute))
++				expectAllocationSkipNodeOperations(tCtx, claimPending, skipAllNodeOperations)
++				expectNoNodeOperations(tCtx, b.Driver)
++			})
++
++			var claimFresh *resourceapi.ResourceClaim
++			var podFresh *v1.Pod
++			tCtx.Run("fresh-pod-skips-node-operations", func(tCtx ktesting.TContext) {
++				claimFresh, podFresh = createPodWithExternalClaim(tCtx, b)
++				tCtx.ExpectNoError(e2epod.WaitForPodRunningInNamespace(tCtx, tCtx.Client(), podFresh))
++				expectAllocationSkipNodeOperations(tCtx, claimFresh, skipAllNodeOperations)
++				expectNoNodeOperations(tCtx, b.Driver)
++			})
++
++			tCtx.Run("cleanup", func(tCtx ktesting.TContext) {
++				for _, pod := range []*v1.Pod{podSurvivor, podPending, podFresh} {
++					deletePodAndWait(tCtx, pod)
++				}
++				expectNoNodeOperations(tCtx, b.Driver)
++				deleteClaims(tCtx, claimSurvivor, claimPending, claimFresh)
++			})
++		}
++	}
++}
++
++func createPodWithExternalClaim(tCtx ktesting.TContext, b *drautils.Builder) (*resourceapi.ResourceClaim, *v1.Pod) {
++	tCtx.Helper()
++	claim := b.ExternalClaim()
++	pod := b.PodExternal(claim.Name)
++	b.Create(tCtx, claim, pod)
++	return claim, pod
++}
++
++func expectSlicesSkipNodeOperations(tCtx ktesting.TContext, b *drautils.Builder, want []resourceapi.SkipNodeOperation) {
++	tCtx.Helper()
++	tCtx.WithStep("wait for skipNodeOperations in ResourceSlices").
++		Eventually(b.Driver.NewGetSlices()).
++		WithTimeout(time.Minute).
++		Should(gomega.HaveField("Items", gomega.HaveEach(gomega.HaveField("Spec.SkipNodeOperations", gomega.Equal(want)))))
++}
++
++func expectAllocationSkipNodeOperations(tCtx ktesting.TContext, claim *resourceapi.ResourceClaim, want []resourceapi.SkipNodeOperation) {
++	tCtx.Helper()
++	allocated, err := tCtx.Client().ResourceV1().ResourceClaims(tCtx.Namespace()).Get(tCtx, claim.Name, metav1.GetOptions{})
++	tCtx.ExpectNoError(err, "get ResourceClaim %s", claim.Name)
++	tCtx.Expect(allocated.Status.Allocation).NotTo(gomega.BeNil(), "ResourceClaim %s must be allocated", claim.Name)
++	tCtx.Expect(allocated.Status.Allocation.Devices.Results).To(gomega.HaveEach(gomega.HaveField("SkipNodeOperations", gomega.Equal(want))), "allocation result of ResourceClaim %s", claim.Name)
++}
++
++// expectNoNodeOperations fails if kubelet called NodePrepareResources or
++// NodeUnprepareResources on any of the driver's kubelet plugins. The devices
++// in these tests skip all node operations, so neither call is ever expected.
++func expectNoNodeOperations(tCtx ktesting.TContext, driver *drautils.Driver) {
++	tCtx.Helper()
++	tCtx.Expect(driver.Nodes).NotTo(gomega.BeEmpty(), "kubelet plugins of driver %s", driver.Name)
++	for nodeName, plugin := range driver.Nodes {
++		for _, call := range plugin.GetGRPCCalls() {
++			if strings.HasSuffix(call.FullMethod, "/NodePrepareResources") || strings.HasSuffix(call.FullMethod, "/NodeUnprepareResources") {
++				tCtx.Errorf("unexpected %s call on node %s with request %+v", call.FullMethod, nodeName, call.Request)
++			}
++		}
++	}
++}
++
++// deletePodAndWait retries because the client may still hold a connection to a restarted apiserver.
++func deletePodAndWait(tCtx ktesting.TContext, pod *v1.Pod) {
++	tCtx.Helper()
++	tCtx.Eventually(func(tCtx ktesting.TContext) error {
++		err := tCtx.Client().CoreV1().Pods(pod.Namespace).Delete(tCtx, pod.Name, metav1.DeleteOptions{})
++		if apierrors.IsNotFound(err) {
++			return nil
++		}
++		return err
++	}).Should(gomega.Succeed(), "delete pod %s", pod.Name)
++	tCtx.ExpectNoError(e2epod.WaitForPodNotFoundInNamespace(tCtx, tCtx.Client(), pod.Name, pod.Namespace, 3*time.Minute), "pod %s should terminate", pod.Name)
++}
++
++// deleteClaims retries because the client may still hold a connection to a restarted apiserver.
++func deleteClaims(tCtx ktesting.TContext, claims ...*resourceapi.ResourceClaim) {
++	tCtx.Helper()
++	for _, claim := range claims {
++		tCtx.Eventually(func(tCtx ktesting.TContext) error {
++			err := tCtx.Client().ResourceV1().ResourceClaims(tCtx.Namespace()).Delete(tCtx, claim.Name, metav1.DeleteOptions{})
++			if apierrors.IsNotFound(err) {
++				return nil
++			}
++			return err
++		}).Should(gomega.Succeed(), "delete ResourceClaim %s", claim.Name)
++	}
++}
+diff --git a/test/e2e_dra/upgradedowngrade_test.go b/test/e2e_dra/upgradedowngrade_test.go
+index 87bcc4322c146..deb25e2175c21 100644
+--- a/test/e2e_dra/upgradedowngrade_test.go
++++ b/test/e2e_dra/upgradedowngrade_test.go
+@@ -303,6 +303,12 @@ func testUpgradeDowngrade(tCtx ktesting.TContext) {
+ 			test:            workloadResourceClaimsUpgradeDowngrade,
+ 			driverResources: workloadResourceClaimsDriverResources(nodes),
+ 		},
++		"optional-node-operations": {
++			test:            optionalNodeOperationsUpgradeDowngrade(nodes),
++			driverResources: optionalNodeOperationsResources(nodes),
++			// Releases before 1.38 drop skipNodeOperations because the feature is off by default there.
++			configureDriver: func(d *drautils.Driver) { d.SetExpectDroppedFields(true) },
++		},
+ 	}
+ 
+ 	// Create a driver and builder for each sub-test. Opening sockets locally
+diff --git a/test/integration/dra/dra.go b/test/integration/dra/dra.go
+index faeb789a6adec..def0903f03ef7 100644
+--- a/test/integration/dra/dra.go
++++ b/test/integration/dra/dra.go
+@@ -147,8 +147,9 @@ func run(tCtx ktesting.TContext, whatRE string) {
+ 				runSubTest(tCtx, "Pod", testPod)
+ 				runSubTest(tCtx, "ListTypeAttributes", testListTypeAttributes)
+ 				runSubTest(tCtx, "CompatibilityGroups", func(tCtx ktesting.TContext) { testCompatibilityGroups(tCtx, false) })
++				runSubTest(tCtx, "OptionalNodeOperations", func(tCtx ktesting.TContext) { testOptionalNodeOperations(tCtx, true) })
+ 				runSubTest(tCtx, "PublishResourceSlices", func(tCtx ktesting.TContext) {
+-					testPublishResourceSlices(tCtx, true, features.DRADeviceCompatibilityGroups, features.DRAOptionalNodeOperations)
++					testPublishResourceSlices(tCtx, true, features.DRADeviceCompatibilityGroups)
+ 				})
+ 				runSubTest(tCtx, "EvictClusterWithV1Rule", func(tCtx ktesting.TContext) { testEvictCluster(tCtx, useV1Rule) })
+ 				runSubTest(tCtx, "EvictClusterWithSlices", func(tCtx ktesting.TContext) { testEvictCluster(tCtx, useNoRule) })
+@@ -266,7 +267,7 @@ func run(tCtx ktesting.TContext, whatRE string) {
+ 			},
+ 			f: func(tCtx ktesting.TContext) {
+ 				runSubTest(tCtx, "PublishResourceSlices", func(tCtx ktesting.TContext) {
+-					testPublishResourceSlices(tCtx, false, features.DRAOptionalNodeOperations)
++					testPublishResourceSlices(tCtx, false)
+ 				})
+ 			},
+ 		},
+diff --git a/test/integration/dra/optional_node_operations.go b/test/integration/dra/optional_node_operations.go
+index 3dd1e94e13967..139dda7597f55 100644
+--- a/test/integration/dra/optional_node_operations.go
++++ b/test/integration/dra/optional_node_operations.go
+@@ -24,8 +24,13 @@ import (
+ 	v1 "k8s.io/api/core/v1"
+ 	resourceapi "k8s.io/api/resource/v1"
+ 	schedulingapi "k8s.io/api/scheduling/v1beta1"
++	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	"k8s.io/client-go/ktesting"
++	"k8s.io/client-go/util/retry"
++	"k8s.io/component-helpers/nodedeclaredfeatures/features/draoptionalnodeoperations"
++	"k8s.io/kubernetes/pkg/features"
+ 	st "k8s.io/kubernetes/pkg/scheduler/testing"
+ )
+ 
+@@ -37,6 +42,9 @@ func testOptionalNodeOperations(tCtx ktesting.TContext, enabled bool) {
+ 	if !enabled {
+ 		return
+ 	}
++	// Run before tCtx.Parallel(): this subtest temporarily adds a node, which would
++	// interfere with parallel tests that expect a fixed set of nodes.
++	tCtx.Run("pod-scheduled-after-node-starts-declaring-feature", testOptionalNodeOperationsRequeue)
+ 	tCtx.Parallel()
+ 
+ 	tests := map[string]struct {
+@@ -69,6 +77,9 @@ func testOptionalNodeOperations(tCtx ktesting.TContext, enabled bool) {
+ 
+ 	for name, tt := range tests {
+ 		tCtx.Run(name, func(tCtx ktesting.TContext) {
++			if tt.usePodGroup && !utilfeature.DefaultFeatureGate.Enabled(features.DRAWorkloadResourceClaims) {
++				tCtx.Skip("PodGroup ResourceClaims need the DRAWorkloadResourceClaims feature gate")
++			}
+ 			tCtx.Parallel()
+ 			namespace := createTestNamespace(tCtx, nil)
+ 			startScheduler(tCtx)
+@@ -150,3 +161,88 @@ func testOptionalNodeOperations(tCtx ktesting.TContext, enabled bool) {
+ 		})
+ 	}
+ }
++
++// testOptionalNodeOperationsRequeue verifies that a pod pending because no node declares
++// DRAOptionalNodeOperations is requeued and scheduled as soon as a node declares it,
++// rather than waiting for the 5-minute unschedulable pod flush.
++func testOptionalNodeOperationsRequeue(tCtx ktesting.TContext) {
++	namespace := createTestNamespace(tCtx, nil)
++	startScheduler(tCtx)
++	class, driverName := createTestClass(tCtx, namespace)
++	createSlice(tCtx, st.MakeResourceSliceWithAllNodes("shared-slice", driverName).
++		Devices(device1).
++		SkipNodeOperations(resourceapi.SkipNodeOperationAll).
++		Obj())
++
++	// The taint keeps pods of other tests off this node while it exists.
++	taint := v1.Taint{Key: namespace + ".example.com/dedicated", Effect: v1.TaintEffectNoSchedule}
++	node := createDedicatedNode(tCtx, namespace+"-node", taint)
++
++	claimObj := createClaim(tCtx, namespace, "", class, claim)
++	pod := podWithClaimName.DeepCopy()
++	pod.Spec.NodeSelector = map[string]string{"kubernetes.io/hostname": node.Name}
++	pod.Spec.Tolerations = []v1.Toleration{{Key: taint.Key, Operator: v1.TolerationOpExists, Effect: taint.Effect}}
++	pod = createPod(tCtx, namespace, "", pod, claimObj)
++	// Wait until DynamicResources itself rejects the pod; updating DeclaredFeatures
++	// before that (e.g. while the node informer is still syncing) wouldn't test DynamicResources requeueing.
++	tCtx.Eventually(func(tCtx ktesting.TContext) (string, error) {
++		p, err := tCtx.Client().CoreV1().Pods(namespace).Get(tCtx, pod.Name, metav1.GetOptions{})
++		if err != nil {
++			return "", err
++		}
++		for _, condition := range p.Status.Conditions {
++			if condition.Type == v1.PodScheduled && condition.Status == v1.ConditionFalse {
++				return condition.Message, nil
++			}
++		}
++		return "", nil
++	}).WithTimeout(schedulingTimeout).Should(gomega.ContainSubstring("cannot allocate all claims"), "pod should be rejected by the DynamicResources plugin")
++
++	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
++		latest, err := tCtx.Client().CoreV1().Nodes().Get(tCtx, node.Name, metav1.GetOptions{})
++		if err != nil {
++			return err
++		}
++		latest.Status.DeclaredFeatures = append(latest.Status.DeclaredFeatures, draoptionalnodeoperations.DRAOptionalNodeOperationsFeatureGate)
++		_, err = tCtx.Client().CoreV1().Nodes().UpdateStatus(tCtx, latest, metav1.UpdateOptions{})
++		return err
++	})
++	tCtx.ExpectNoError(err, "declare DRAOptionalNodeOperations on node %s", node.Name)
++
++	tCtx.Eventually(func(tCtx ktesting.TContext) (*v1.Pod, error) {
++		return tCtx.Client().CoreV1().Pods(namespace).Get(tCtx, pod.Name, metav1.GetOptions{})
++	}).WithTimeout(schedulingTimeout).Should(gomega.HaveField("Spec.NodeName", node.Name), "pod should get scheduled once node %s declares DRAOptionalNodeOperations", node.Name)
++}
++
++// createDedicatedNode creates a ready node with the given taint and removes it when the test is done.
++func createDedicatedNode(tCtx ktesting.TContext, name string, taint v1.Taint) *v1.Node {
++	tCtx.Helper()
++	node, err := tCtx.Client().CoreV1().Nodes().Create(tCtx, &v1.Node{
++		ObjectMeta: metav1.ObjectMeta{
++			Name:   name,
++			Labels: map[string]string{"kubernetes.io/hostname": name},
++		},
++	}, metav1.CreateOptions{FieldValidation: "Strict"})
++	tCtx.ExpectNoError(err, "create node %s", name)
++	tCtx.CleanupCtx(func(tCtx ktesting.TContext) {
++		tCtx.ExpectNoError(tCtx.Client().CoreV1().Nodes().Delete(tCtx, name, metav1.DeleteOptions{}), "delete node %s", name)
++	})
++
++	node.Status = v1.NodeStatus{
++		Capacity: v1.ResourceList{
++			v1.ResourceCPU:    resource.MustParse(nodeCPUCapacity),
++			v1.ResourceMemory: resource.MustParse(nodeMemoryCapacity),
++			v1.ResourcePods:   *resource.NewScaledQuantity(maxPodsPerNode, 0),
++		},
++		Phase:      v1.NodeRunning,
++		Conditions: []v1.NodeCondition{{Type: v1.NodeReady, Status: v1.ConditionTrue}},
++	}
++	node, err = tCtx.Client().CoreV1().Nodes().UpdateStatus(tCtx, node, metav1.UpdateOptions{})
++	tCtx.ExpectNoError(err, "set status of node %s", name)
++
++	// Replaces the not-ready taint added by the TaintNodesByCondition admission check.
++	node.Spec.Taints = []v1.Taint{taint}
++	node, err = tCtx.Client().CoreV1().Nodes().Update(tCtx, node, metav1.UpdateOptions{})
++	tCtx.ExpectNoError(err, "taint node %s", name)
++	return node
++}
+diff --git a/test/integration/scheduler_perf/dra/dra_test.go b/test/integration/scheduler_perf/dra/dra_test.go
+index f9178eb9c5cf6..5d9ffc8a16639 100644
+--- a/test/integration/scheduler_perf/dra/dra_test.go
++++ b/test/integration/scheduler_perf/dra/dra_test.go
+@@ -74,6 +74,10 @@ func TestSchedulerPerf(t *testing.T) {
+ 					if gate.EmulationVersion().AtLeast(version.MustParse("1.36")) {
+ 						overrides[features.DRAListTypeAttributes] = false
+ 					}
++					// "stable" does not support DRAOptionalNodeOperations (on by default since 1.38).
++					if gate.EmulationVersion().AtLeast(version.MustParse("1.38")) {
++						overrides[features.DRAOptionalNodeOperations] = false
++					}
+ 					featuregatetesting.SetFeatureGatesDuringTest(tCtx, utilfeature.DefaultFeatureGate, overrides)
+ 					return nil, nil
+ 				}))

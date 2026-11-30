@@ -1,0 +1,51 @@
+diff --git a/build/build-image/cross/VERSION b/build/build-image/cross/VERSION
+index 96c30f571f174..ce0a56e47c494 100644
+--- a/build/build-image/cross/VERSION
++++ b/build/build-image/cross/VERSION
+@@ -1 +1 @@
+-v1.38.0-go1.27.3-trixie.0
++v1.38.0-go1.27.4-trixie.0
+diff --git a/build/common.sh b/build/common.sh
+index 3bfb7ff7cd75e..24d95d05fda6f 100755
+--- a/build/common.sh
++++ b/build/common.sh
+@@ -77,8 +77,8 @@ readonly REMOTE_OUTPUT_BINPATH="${REMOTE_OUTPUT_SUBPATH}/bin"
+ readonly REMOTE_OUTPUT_GOPATH="${REMOTE_OUTPUT_SUBPATH}/go"
+ 
+ # These are the default versions (image tags) for their respective base images.
+-readonly __default_distroless_iptables_version=v0.11.2
+-readonly __default_go_runner_version=v2.4.0-go1.27.3-trixie.0
++readonly __default_distroless_iptables_version=v0.11.3
++readonly __default_go_runner_version=v2.4.0-go1.27.4-trixie.0
+ readonly __default_setcap_version=trixie-v1.0.1
+ 
+ # The default image for all binaries which are dynamically linked.
+diff --git a/build/dependencies.yaml b/build/dependencies.yaml
+index 013bee2c86a9a..9ffc403da50af 100644
+--- a/build/dependencies.yaml
++++ b/build/dependencies.yaml
+@@ -121,7 +121,7 @@ dependencies:
+   # should also be updated, but go-runner is much harder to exploit and has
+   # far less relevancy to go updates for Kubernetes more generally.
+   - name: "registry.k8s.io/kube-cross: dependents"
+-    version: v1.38.0-go1.27.3-trixie.0
++    version: v1.38.0-go1.27.4-trixie.0
+     refPaths:
+     - path: build/build-image/cross/VERSION
+ 
+@@ -159,13 +159,13 @@ dependencies:
+       match: registry\.k8s\.io\/build-image\/debian-base:[a-zA-Z]+\-v((([0-9]+)\.([0-9]+)\.([0-9]+)(?:-([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?)(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?)
+ 
+   - name: "registry.k8s.io/distroless-iptables: dependents"
+-    version: v0.11.2
++    version: v0.11.3
+     refPaths:
+     - path: build/common.sh
+       match: __default_distroless_iptables_version=
+ 
+   - name: "registry.k8s.io/go-runner: dependents"
+-    version: v2.4.0-go1.27.3-trixie.0
++    version: v2.4.0-go1.27.4-trixie.0
+     refPaths:
+     - path: build/common.sh
+       match: __default_go_runner_version=

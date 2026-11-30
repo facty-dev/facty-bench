@@ -1,0 +1,145 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+index a2f590ed14ebe..66f837bddf5cd 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+@@ -698,7 +698,10 @@ func (c *Cacher) Get(ctx context.Context, key string, opts storage.GetOptions, o
+ 	if err != nil {
+ 		return err
+ 	}
+-	getRV, err := c.versioner.ParseResourceVersion(opts.ResourceVersion)
++	if opts.ResourceVersion == "" {
++		return storage.NewInternalError(fmt.Errorf("cacher doesn't support consistent Get"))
++	}
++	minResourceVersion, err := c.versioner.ParseResourceVersion(opts.ResourceVersion)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -708,7 +711,7 @@ func (c *Cacher) Get(ctx context.Context, key string, opts storage.GetOptions, o
+ 		return err
+ 	}
+ 
+-	obj, exists, readResourceVersion, err := c.watchCache.WaitUntilFreshAndGet(ctx, getRV, key)
++	obj, exists, readResourceVersion, err := c.get(ctx, key, minResourceVersion)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -716,11 +719,7 @@ func (c *Cacher) Get(ctx context.Context, key string, opts storage.GetOptions, o
+ 	defer span.End(500 * time.Millisecond)
+ 
+ 	if exists {
+-		elem, ok := obj.(*store.Element)
+-		if !ok {
+-			return fmt.Errorf("non *store.Element returned from storage: %v", obj)
+-		}
+-		objVal.Set(reflect.ValueOf(elem.Object).Elem())
++		objVal.Set(reflect.ValueOf(obj).Elem())
+ 	} else {
+ 		objVal.Set(reflect.Zero(objVal.Type()))
+ 		if !opts.IgnoreNotFound {
+@@ -730,6 +729,21 @@ func (c *Cacher) Get(ctx context.Context, key string, opts storage.GetOptions, o
+ 	return nil
+ }
+ 
++func (c *Cacher) get(ctx context.Context, key string, minResourceVersion uint64) (runtime.Object, bool, uint64, error) {
++	obj, exists, readResourceVersion, err := c.watchCache.WaitUntilFreshAndGet(ctx, minResourceVersion, key)
++	if err != nil {
++		return nil, false, 0, err
++	}
++	if !exists {
++		return nil, false, readResourceVersion, nil
++	}
++	elem, ok := obj.(*store.Element)
++	if !ok {
++		return nil, false, 0, fmt.Errorf("non *store.Element returned from storage: %v", obj)
++	}
++	return elem.Object, true, readResourceVersion, nil
++}
++
+ // computeListLimit determines whether the cacher should
+ // apply a limit to an incoming LIST request and returns its value.
+ //
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
+index 73b1811a9529b..8b05a56bff1dc 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
+@@ -28,7 +28,6 @@ import (
+ 	"k8s.io/apiserver/pkg/storage/cacher/consistency"
+ 	"k8s.io/apiserver/pkg/storage/cacher/delegator"
+ 	"k8s.io/apiserver/pkg/storage/cacher/metrics"
+-	"k8s.io/apiserver/pkg/storage/cacher/store"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	"k8s.io/klog/v2"
+ )
+@@ -81,13 +80,12 @@ func (c *CacheDelegator) EnableResourceSizeEstimation(keys storage.KeysFunc) err
+ func (c *CacheDelegator) Delete(ctx context.Context, key string, out runtime.Object, preconditions *storage.Preconditions, validateDeletion storage.ValidateObjectFunc, cachedExistingObject runtime.Object, opts storage.DeleteOptions) error {
+ 	// Ignore the suggestion and try to pass down the current version of the object
+ 	// read from cache.
+-	if elem, exists, err := c.cacher.watchCache.storage.LatestSnapshot().GetByKey(key); err != nil {
++	if obj, exists, _, err := c.cacher.get(ctx, key, 0); err != nil {
+ 		klog.Errorf("GetByKey returned error: %v", err)
+ 	} else if exists {
+ 		// DeepCopy the object since we modify resource version when serializing the
+ 		// current object.
+-		currObj := elem.(*store.Element).Object.DeepCopyObject()
+-		return c.storage.Delete(ctx, key, out, preconditions, validateDeletion, currObj, opts)
++		return c.storage.Delete(ctx, key, out, preconditions, validateDeletion, obj.DeepCopyObject(), opts)
+ 	}
+ 	// If we couldn't get the object, fallback to no-suggestion.
+ 	return c.storage.Delete(ctx, key, out, preconditions, validateDeletion, nil, opts)
+@@ -193,13 +191,12 @@ func shouldDelegateListOnNotReadyCache(opts storage.ListOptions) bool {
+ func (c *CacheDelegator) GuaranteedUpdate(ctx context.Context, key string, destination runtime.Object, ignoreNotFound bool, preconditions *storage.Preconditions, tryUpdate storage.UpdateFunc, cachedExistingObject runtime.Object) error {
+ 	// Ignore the suggestion and try to pass down the current version of the object
+ 	// read from cache.
+-	if elem, exists, err := c.cacher.watchCache.storage.LatestSnapshot().GetByKey(key); err != nil {
++	if obj, exists, _, err := c.cacher.get(ctx, key, 0); err != nil {
+ 		klog.Errorf("GetByKey returned error: %v", err)
+ 	} else if exists {
+ 		// DeepCopy the object since we modify resource version when serializing the
+ 		// current object.
+-		currObj := elem.(*store.Element).Object.DeepCopyObject()
+-		return c.storage.GuaranteedUpdate(ctx, key, destination, ignoreNotFound, preconditions, tryUpdate, currObj)
++		return c.storage.GuaranteedUpdate(ctx, key, destination, ignoreNotFound, preconditions, tryUpdate, obj.DeepCopyObject())
+ 	}
+ 	// If we couldn't get the object, fallback to no-suggestion.
+ 	return c.storage.GuaranteedUpdate(ctx, key, destination, ignoreNotFound, preconditions, tryUpdate, nil)
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go
+index c87f390505711..e3400e0a89c6c 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/watch_cache.go
+@@ -551,11 +551,19 @@ func (w *watchCache) notFresh(resourceVersion uint64) bool {
+ }
+ 
+ // WaitUntilFreshAndGet returns a pointers to <storeElement> object.
+-func (w *watchCache) WaitUntilFreshAndGet(ctx context.Context, resourceVersion uint64, key string) (interface{}, bool, uint64, error) {
++func (w *watchCache) WaitUntilFreshAndGet(ctx context.Context, minResourceVersion uint64, key string) (interface{}, bool, uint64, error) {
+ 	span := tracing.SpanFromContext(ctx)
+-	snap, readResourceVersion, _, err := w.waitAndGetLatestSnapshot(ctx, resourceVersion, nil)
+-	if err != nil {
+-		return nil, false, 0, err
++	var snap store.Snapshot
++	var readResourceVersion uint64
++	if minResourceVersion == 0 {
++		snap = w.storage.LatestSnapshot()
++		readResourceVersion = snap.ResourceVersion()
++	} else {
++		var err error
++		snap, readResourceVersion, _, err = w.waitAndGetLatestSnapshot(ctx, minResourceVersion, nil)
++		if err != nil {
++			return nil, false, 0, err
++		}
+ 	}
+ 	value, exists, err := snap.GetByKey(key)
+ 	if err != nil {
+diff --git a/test/integration/apiserver/tracing/tracing_test.go b/test/integration/apiserver/tracing/tracing_test.go
+index 6c883a58f9583..e5fb3b5311e04 100644
+--- a/test/integration/apiserver/tracing/tracing_test.go
++++ b/test/integration/apiserver/tracing/tracing_test.go
+@@ -670,8 +670,6 @@ endpoint: %s`, listener.Addr().String())), os.FileMode(0755)); err != nil {
+ 						},
+ 					},
+ 					events: []string{
+-						"watchCache locked acquired",
+-						"watchCache fresh enough",
+ 						"GetByKey success",
+ 					},
+ 				},

@@ -1,0 +1,550 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
+index ef901cfe4b724..cda2bbc2b0256 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
+@@ -55,6 +55,7 @@ import (
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+ 	"k8s.io/klog/v2"
+ 	"k8s.io/utils/clock"
++	testingclock "k8s.io/utils/clock/testing"
+ )
+ 
+ func init() {
+@@ -634,6 +635,16 @@ func TestWatch(t *testing.T) {
+ 				t.Cleanup(terminate)
+ 				storagetesting.RunSendInitialEventsBackwardCompatibility(ctx, t, store)
+ 			})
++			t.Run("WatchResync", func(t *testing.T) {
++				t.Parallel()
++				fakeClock := testingclock.NewFakeClock(time.Now())
++				ctx, cacher, server, terminate := testSetupWithEtcdServer(t, withClock(fakeClock))
++				t.Cleanup(terminate)
++				store := &createWrapper{CacheDelegator: cacher}
++				storagetesting.RunTestWatchResync(ctx, t, store, true, compactWatch(cacher, server.V3Client.Client), func() {
++					fakeClock.Step(100 * time.Millisecond)
++				})
++			})
+ 			// These tests override WatchList and must finish before the parallel subtests start.
+ 			t.Run("WatchSemantics", func(t *testing.T) {
+ 				store, terminate := testSetupWithEtcdAndCreateWrapper(t)
+@@ -734,6 +745,12 @@ func withTransformer(transformer value.Transformer) setupOption {
+ 	}
+ }
+ 
++func withClock(c clock.WithTicker) setupOption {
++	return func(options *setupOptions) {
++		options.clock = c
++	}
++}
++
+ func testSetup(t *testing.T, opts ...setupOption) (context.Context, *CacheDelegator, tearDownFunc) {
+ 	ctx, cacher, _, tearDown := testSetupWithEtcdServer(t, opts...)
+ 	return ctx, cacher, tearDown
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_testing_utils_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_testing_utils_test.go
+index 33aa9daeea994..32c2a9b6fc5b9 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_testing_utils_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_testing_utils_test.go
+@@ -161,13 +161,6 @@ func compactWatch(c *CacheDelegator, client *clientv3.Client) storagetesting.Com
+ 			t.Fatalf("Can't compact into a future version: %v", resourceVersion)
+ 		}
+ 
+-		if len(c.cacher.watchers.scopeWatchers) > 0 || len(c.cacher.watchers.indexWatchers) > 0 {
+-			// We could consider terminating those watchers, but given
+-			// watchcache doesn't really support compaction and we don't
+-			// exercise it in tests, we just throw an error here.
+-			t.Error("Open watchers are not supported during compaction")
+-		}
+-
+ 		for c.cacher.watchCache.history.startIndex < c.cacher.watchCache.history.endIndex {
+ 			index := c.cacher.watchCache.history.startIndex % c.cacher.watchCache.history.capacity
+ 			if c.cacher.watchCache.history.cache[index].ResourceVersion > rv {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher_test.go
+index 4f49fb4cb6bf2..102a802b3b982 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/etcd3/watcher_test.go
+@@ -172,6 +172,10 @@ func TestWatch(t *testing.T) {
+ 		ctx, store, _ := testSetup(t)
+ 		storagetesting.RunWatchErrorIsBlockingFurtherEvents(ctx, t, &storeWithPrefixTransformer{store})
+ 	})
++	t.Run("WatchResync", func(t *testing.T) {
++		ctx, store, client := testSetup(t)
++		storagetesting.RunTestWatchResync(ctx, t, store, false, compactStorage(store, client.Client), nil)
++	})
+ }
+ 
+ // =======================================================================
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go
+index 7a9f368bf7b00..8b8f5ff11df34 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/watcher_tests.go
+@@ -21,6 +21,7 @@ import (
+ 	"fmt"
+ 	"net/http"
+ 	"path"
++	"strconv"
+ 	"strings"
+ 	"sync"
+ 	"testing"
+@@ -2463,6 +2464,462 @@ func RunWatchErrorIsBlockingFurtherEvents(ctx context.Context, t *testing.T, sto
+ 	wg.Wait()
+ }
+ 
++func RunTestWatchResync(ctx context.Context, t *testing.T, store storage.Interface, isWatchCache bool, compact Compaction, resync func()) {
++	type testRV string
++	const (
++		rvUnset        testRV = ""
++		rvZero         testRV = "0"
++		rvOne          testRV = "1"
++		rvBeforeTest   testRV = "beforeTest"
++		rvBeforeWatch  testRV = "beforeWatch"
++		rvBeforeResync testRV = "beforeResync"
++		rvAfterResync  testRV = "afterResync"
++	)
++
++	pod1, pod2, pod3 := makePod("1"), makePod("2"), makePod("3")
++	bookmarkPod := &example.Pod{
++		ObjectMeta: metav1.ObjectMeta{
++			Annotations: map[string]string{metav1.InitialEventsAnnotationKey: "true"},
++		},
++	}
++	added := func(pod *example.Pod) watch.Event {
++		return watch.Event{Type: watch.Added, Object: pod}
++	}
++	initialBookmark := watch.Event{Type: watch.Bookmark, Object: bookmarkPod}
++
++	tests := []struct {
++		name                string
++		rv                  testRV
++		allowWatchBookmarks bool
++		sendInitialEvents   *bool
++		podsBeforeWatch     []*example.Pod
++		podsBeforeResync    []*example.Pod
++		compactBeforeResync *example.Pod
++		podsAfterResync     []*example.Pod
++		expectedOut         []watch.Event
++		skipEtcd3           bool
++	}{
++		{
++			name:                "allowWatchBookmarks=true, sendInitialEvents=true, RV=unset",
++			allowWatchBookmarks: true,
++			sendInitialEvents:   ptr.To(true),
++			podsBeforeWatch:     []*example.Pod{pod1},
++			podsBeforeResync:    []*example.Pod{pod2},
++			podsAfterResync:     []*example.Pod{pod3},
++			expectedOut:         []watch.Event{added(pod1), initialBookmark, added(pod2), added(pod3)},
++			skipEtcd3:           true,
++		},
++		{
++			name:                "allowWatchBookmarks=true, sendInitialEvents=false, RV=unset",
++			allowWatchBookmarks: true,
++			sendInitialEvents:   ptr.To(false),
++			podsBeforeWatch:     []*example.Pod{pod1},
++			podsBeforeResync:    []*example.Pod{pod2},
++			podsAfterResync:     []*example.Pod{pod3},
++			expectedOut:         []watch.Event{added(pod2), added(pod3)},
++		},
++		{
++			name:              "allowWatchBookmarks=false, sendInitialEvents=false, RV=unset",
++			sendInitialEvents: ptr.To(false),
++			podsBeforeWatch:   []*example.Pod{pod1},
++			podsBeforeResync:  []*example.Pod{pod2},
++			podsAfterResync:   []*example.Pod{pod3},
++			expectedOut:       []watch.Event{added(pod2), added(pod3)},
++		},
++		{
++			name:              "allowWatchBookmarks=false, sendInitialEvents=true, RV=unset",
++			sendInitialEvents: ptr.To(true),
++			podsBeforeWatch:   []*example.Pod{pod1},
++			podsBeforeResync:  []*example.Pod{pod2},
++			podsAfterResync:   []*example.Pod{pod3},
++			expectedOut:       []watch.Event{added(pod1), added(pod2), added(pod3)},
++		},
++		{
++			name:             "legacy, RV=unset",
++			podsBeforeWatch:  []*example.Pod{pod1},
++			podsBeforeResync: []*example.Pod{pod2},
++			podsAfterResync:  []*example.Pod{pod3},
++			expectedOut:      []watch.Event{added(pod1), added(pod2), added(pod3)},
++		},
++		{
++			name:                "allowWatchBookmarks=true, sendInitialEvents=true, RV=0",
++			rv:                  rvZero,
++			allowWatchBookmarks: true,
++			sendInitialEvents:   ptr.To(true),
++			podsBeforeWatch:     []*example.Pod{pod1},
++			podsBeforeResync:    []*example.Pod{pod2},
++			podsAfterResync:     []*example.Pod{pod3},
++			expectedOut:         []watch.Event{added(pod1), initialBookmark, added(pod2), added(pod3)},
++			skipEtcd3:           true,
++		},
++		{
++			name:                "allowWatchBookmarks=true, sendInitialEvents=false, RV=0",
++			rv:                  rvZero,
++			allowWatchBookmarks: true,
++			sendInitialEvents:   ptr.To(false),
++			podsBeforeWatch:     []*example.Pod{pod1},
++			podsBeforeResync:    []*example.Pod{pod2},
++			podsAfterResync:     []*example.Pod{pod3},
++			expectedOut:         []watch.Event{added(pod2), added(pod3)},
++		},
++		{
++			name:              "allowWatchBookmarks=false, sendInitialEvents=false, RV=0",
++			rv:                rvZero,
++			sendInitialEvents: ptr.To(false),
++			podsBeforeWatch:   []*example.Pod{pod1},
++			podsBeforeResync:  []*example.Pod{pod2},
++			podsAfterResync:   []*example.Pod{pod3},
++			expectedOut:       []watch.Event{added(pod2), added(pod3)},
++		},
++		{
++			name:              "allowWatchBookmarks=false, sendInitialEvents=true, RV=0",
++			rv:                rvZero,
++			sendInitialEvents: ptr.To(true),
++			podsBeforeWatch:   []*example.Pod{pod1},
++			podsBeforeResync:  []*example.Pod{pod2},
++			podsAfterResync:   []*example.Pod{pod3},
++			expectedOut:       []watch.Event{added(pod1), added(pod2), added(pod3)},
++		},
++		{
++			name:             "legacy, RV=0",
++			rv:               rvZero,
++			podsBeforeWatch:  []*example.Pod{pod1},
++			podsBeforeResync: []*example.Pod{pod2},
++			podsAfterResync:  []*example.Pod{pod3},
++			expectedOut:      []watch.Event{added(pod1), added(pod2), added(pod3)},
++		},
++		// TODO: Uncomment once cacher marks cacheInterval.initialEventsEndBookmark as received
++		// so WatchList watchers are not scheduled in bucket 0 for an immediate 1s periodic bookmark.
++		// {
++		// 	name:                "allowWatchBookmarks=true, sendInitialEvents=true, RV=1",
++		// 	rv:                  rvOne,
++		// 	allowWatchBookmarks: true,
++		// 	sendInitialEvents:   ptr.To(true),
++		// 	podsBeforeWatch:     []*example.Pod{pod1},
++		// 	podsBeforeResync:    []*example.Pod{pod2},
++		// 	podsAfterResync:     []*example.Pod{pod3},
++		// 	expectedOut:         []watch.Event{added(pod1), initialBookmark, added(pod2), added(pod3)},
++		// 	skipEtcd3:           true,
++		// },
++		{
++			name:                "allowWatchBookmarks=true, sendInitialEvents=false, RV=1",
++			rv:                  rvOne,
++			allowWatchBookmarks: true,
++			sendInitialEvents:   ptr.To(false),
++			podsBeforeWatch:     []*example.Pod{pod1},
++			podsBeforeResync:    []*example.Pod{pod2},
++			podsAfterResync:     []*example.Pod{pod3},
++			expectedOut:         []watch.Event{added(pod1), added(pod2), added(pod3)},
++		},
++		{
++			name:              "allowWatchBookmarks=false, sendInitialEvents=false, RV=1",
++			rv:                rvOne,
++			sendInitialEvents: ptr.To(false),
++			podsBeforeWatch:   []*example.Pod{pod1},
++			podsBeforeResync:  []*example.Pod{pod2},
++			podsAfterResync:   []*example.Pod{pod3},
++			expectedOut:       []watch.Event{added(pod1), added(pod2), added(pod3)},
++		},
++		{
++			name:              "allowWatchBookmarks=false, sendInitialEvents=true, RV=1",
++			rv:                rvOne,
++			sendInitialEvents: ptr.To(true),
++			podsBeforeWatch:   []*example.Pod{pod1},
++			podsBeforeResync:  []*example.Pod{pod2},
++			podsAfterResync:   []*example.Pod{pod3},
++			expectedOut:       []watch.Event{added(pod1), added(pod2), added(pod3)},
++		},
++		{
++			name:             "legacy, RV=1",
++			rv:               rvOne,
++			podsBeforeWatch:  []*example.Pod{pod1},
++			podsBeforeResync: []*example.Pod{pod2},
++			podsAfterResync:  []*example.Pod{pod3},
++			expectedOut:      []watch.Event{added(pod1), added(pod2), added(pod3)},
++		},
++		{
++			name:                "allowWatchBookmarks=true, sendInitialEvents=true, RV=beforeTest",
++			rv:                  rvBeforeTest,
++			allowWatchBookmarks: true,
++			sendInitialEvents:   ptr.To(true),
++			podsBeforeWatch:     []*example.Pod{pod1},
++			podsBeforeResync:    []*example.Pod{pod2},
++			podsAfterResync:     []*example.Pod{pod3},
++			expectedOut:         []watch.Event{added(pod1), initialBookmark, added(pod2), added(pod3)},
++			skipEtcd3:           true,
++		},
++		{
++			name:                "allowWatchBookmarks=true, sendInitialEvents=false, RV=beforeTest",
++			rv:                  rvBeforeTest,
++			allowWatchBookmarks: true,
++			sendInitialEvents:   ptr.To(false),
++			podsBeforeWatch:     []*example.Pod{pod1},
++			podsBeforeResync:    []*example.Pod{pod2},
++			podsAfterResync:     []*example.Pod{pod3},
++			expectedOut:         []watch.Event{added(pod1), added(pod2), added(pod3)},
++		},
++		{
++			name:              "allowWatchBookmarks=false, sendInitialEvents=false, RV=beforeTest",
++			rv:                rvBeforeTest,
++			sendInitialEvents: ptr.To(false),
++			podsBeforeWatch:   []*example.Pod{pod1},
++			podsBeforeResync:  []*example.Pod{pod2},
++			podsAfterResync:   []*example.Pod{pod3},
++			expectedOut:       []watch.Event{added(pod1), added(pod2), added(pod3)},
++		},
++		{
++			name:              "allowWatchBookmarks=false, sendInitialEvents=true, RV=beforeTest",
++			rv:                rvBeforeTest,
++			sendInitialEvents: ptr.To(true),
++			podsBeforeWatch:   []*example.Pod{pod1},
++			podsBeforeResync:  []*example.Pod{pod2},
++			podsAfterResync:   []*example.Pod{pod3},
++			expectedOut:       []watch.Event{added(pod1), added(pod2), added(pod3)},
++		},
++		{
++			name:             "legacy, RV=beforeTest",
++			rv:               rvBeforeTest,
++			podsBeforeWatch:  []*example.Pod{pod1},
++			podsBeforeResync: []*example.Pod{pod2},
++			podsAfterResync:  []*example.Pod{pod3},
++			expectedOut:      []watch.Event{added(pod1), added(pod2), added(pod3)},
++		},
++		// TODO: Uncomment once cacher marks cacheInterval.initialEventsEndBookmark as received
++		// so WatchList watchers are not scheduled in bucket 0 for an immediate 1s periodic bookmark.
++		// {
++		// 	name:                "allowWatchBookmarks=true, sendInitialEvents=true, RV=beforeWatch",
++		// 	rv:                  rvBeforeWatch,
++		// 	allowWatchBookmarks: true,
++		// 	sendInitialEvents:   ptr.To(true),
++		// 	podsBeforeWatch:     []*example.Pod{pod1},
++		// 	podsBeforeResync:    []*example.Pod{pod2},
++		// 	podsAfterResync:     []*example.Pod{pod3},
++		// 	expectedOut:         []watch.Event{added(pod1), initialBookmark, added(pod2), added(pod3)},
++		// 	skipEtcd3:           true,
++		// },
++		{
++			name:                "allowWatchBookmarks=true, sendInitialEvents=false, RV=beforeWatch",
++			rv:                  rvBeforeWatch,
++			allowWatchBookmarks: true,
++			sendInitialEvents:   ptr.To(false),
++			podsBeforeWatch:     []*example.Pod{pod1},
++			podsBeforeResync:    []*example.Pod{pod2},
++			podsAfterResync:     []*example.Pod{pod3},
++			expectedOut:         []watch.Event{added(pod2), added(pod3)},
++		},
++		{
++			name:              "allowWatchBookmarks=false, sendInitialEvents=false, RV=beforeWatch",
++			rv:                rvBeforeWatch,
++			sendInitialEvents: ptr.To(false),
++			podsBeforeWatch:   []*example.Pod{pod1},
++			podsBeforeResync:  []*example.Pod{pod2},
++			podsAfterResync:   []*example.Pod{pod3},
++			expectedOut:       []watch.Event{added(pod2), added(pod3)},
++		},
++		{
++			name:              "allowWatchBookmarks=false, sendInitialEvents=true, RV=beforeWatch",
++			rv:                rvBeforeWatch,
++			sendInitialEvents: ptr.To(true),
++			podsBeforeWatch:   []*example.Pod{pod1},
++			podsBeforeResync:  []*example.Pod{pod2},
++			podsAfterResync:   []*example.Pod{pod3},
++			expectedOut:       []watch.Event{added(pod1), added(pod2), added(pod3)},
++		},
++		{
++			name:             "legacy, RV=beforeWatch",
++			rv:               rvBeforeWatch,
++			podsBeforeWatch:  []*example.Pod{pod1},
++			podsBeforeResync: []*example.Pod{pod2},
++			podsAfterResync:  []*example.Pod{pod3},
++			expectedOut:      []watch.Event{added(pod2), added(pod3)},
++		},
++		// TODO: Uncomment once background watch resync is implemented (watching from RV=beforeResync
++		// with sendInitialEvents=true requires resyncing after podsBeforeResync are created).
++		// {
++		// 	name:                "allowWatchBookmarks=true, sendInitialEvents=true, RV=beforeResync",
++		// 	rv:                  rvBeforeResync,
++		// 	allowWatchBookmarks: true,
++		// 	sendInitialEvents:   ptr.To(true),
++		// 	podsBeforeWatch:     []*example.Pod{pod1},
++		// 	podsBeforeResync:    []*example.Pod{pod2},
++		// 	podsAfterResync:     []*example.Pod{pod3},
++		// 	expectedOut:         []watch.Event{added(pod1), added(pod2), initialBookmark, added(pod3)},
++		// 	skipEtcd3:           true,
++		// },
++		{
++			name:                "allowWatchBookmarks=true, sendInitialEvents=false, RV=beforeResync",
++			rv:                  rvBeforeResync,
++			allowWatchBookmarks: true,
++			sendInitialEvents:   ptr.To(false),
++			podsBeforeWatch:     []*example.Pod{pod1},
++			podsBeforeResync:    []*example.Pod{pod2},
++			podsAfterResync:     []*example.Pod{pod3},
++			expectedOut:         []watch.Event{added(pod3)},
++		},
++		{
++			name:              "allowWatchBookmarks=false, sendInitialEvents=false, RV=beforeResync",
++			rv:                rvBeforeResync,
++			sendInitialEvents: ptr.To(false),
++			podsBeforeWatch:   []*example.Pod{pod1},
++			podsBeforeResync:  []*example.Pod{pod2},
++			podsAfterResync:   []*example.Pod{pod3},
++			expectedOut:       []watch.Event{added(pod3)},
++		},
++		// TODO: Uncomment once background watch resync is implemented (watching from RV=beforeResync
++		// with sendInitialEvents=true requires resyncing after podsBeforeResync are created).
++		// {
++		// 	name:              "allowWatchBookmarks=false, sendInitialEvents=true, RV=beforeResync",
++		// 	rv:                rvBeforeResync,
++		// 	sendInitialEvents: ptr.To(true),
++		// 	podsBeforeWatch:   []*example.Pod{pod1},
++		// 	podsBeforeResync:  []*example.Pod{pod2},
++		// 	podsAfterResync:   []*example.Pod{pod3},
++		// 	expectedOut:       []watch.Event{added(pod1), added(pod2), added(pod3)},
++		// 	skipEtcd3:         true,
++		// },
++		{
++			name:             "legacy, RV=beforeResync",
++			rv:               rvBeforeResync,
++			podsBeforeWatch:  []*example.Pod{pod1},
++			podsBeforeResync: []*example.Pod{pod2},
++			podsAfterResync:  []*example.Pod{pod3},
++			expectedOut:      []watch.Event{added(pod3)},
++		},
++		{
++			name:                "compacted at watch RV before resync, RV=beforeWatch",
++			rv:                  rvBeforeWatch,
++			podsBeforeWatch:     []*example.Pod{pod1},
++			podsBeforeResync:    []*example.Pod{pod2},
++			compactBeforeResync: pod1,
++			podsAfterResync:     []*example.Pod{pod3},
++			expectedOut:         []watch.Event{added(pod2), added(pod3)},
++		},
++		{
++			name:                "compacted past watch RV before resync, RV=beforeWatch",
++			rv:                  rvBeforeWatch,
++			podsBeforeWatch:     []*example.Pod{pod1},
++			podsBeforeResync:    []*example.Pod{pod2},
++			compactBeforeResync: pod2,
++			podsAfterResync:     []*example.Pod{pod3},
++			expectedOut:         []watch.Event{added(pod2), added(pod3)},
++		},
++		{
++			name:                "compacted before resync, sendInitialEvents=false, RV=unset",
++			sendInitialEvents:   ptr.To(false),
++			podsBeforeWatch:     []*example.Pod{pod1},
++			podsBeforeResync:    []*example.Pod{pod2},
++			compactBeforeResync: pod2,
++			podsAfterResync:     []*example.Pod{pod3},
++			expectedOut:         []watch.Event{added(pod2), added(pod3)},
++		},
++		{
++			name:                "compacted before resync, sendInitialEvents=false, RV=0",
++			rv:                  rvZero,
++			sendInitialEvents:   ptr.To(false),
++			podsBeforeWatch:     []*example.Pod{pod1},
++			podsBeforeResync:    []*example.Pod{pod2},
++			compactBeforeResync: pod2,
++			podsAfterResync:     []*example.Pod{pod3},
++			expectedOut:         []watch.Event{added(pod2), added(pod3)},
++		},
++		{
++			name:                "compacted before resync, legacy, RV=unset",
++			podsBeforeWatch:     []*example.Pod{pod1},
++			podsBeforeResync:    []*example.Pod{pod2},
++			compactBeforeResync: pod2,
++			podsAfterResync:     []*example.Pod{pod3},
++			expectedOut:         []watch.Event{added(pod1), added(pod2), added(pod3)},
++		},
++		{
++			name:                "compacted before resync, legacy, RV=0",
++			rv:                  rvZero,
++			podsBeforeWatch:     []*example.Pod{pod1},
++			podsBeforeResync:    []*example.Pod{pod2},
++			compactBeforeResync: pod2,
++			podsAfterResync:     []*example.Pod{pod3},
++			expectedOut:         []watch.Event{added(pod1), added(pod2), added(pod3)},
++		},
++		// TODO: Uncomment once cacher marks cacheInterval.initialEventsEndBookmark as received
++		// so WatchList watchers are not scheduled in bucket 0 for an immediate 1s periodic bookmark.
++		// {
++		// 	name:                "compacted before resync, allowWatchBookmarks=true, sendInitialEvents=true",
++		// 	allowWatchBookmarks: true,
++		// 	sendInitialEvents:   ptr.To(true),
++		// 	podsBeforeWatch:     []*example.Pod{pod1},
++		// 	podsBeforeResync:    []*example.Pod{pod2},
++		// 	compactBeforeResync: pod2,
++		// 	podsAfterResync:     []*example.Pod{pod3},
++		// 	expectedOut:         []watch.Event{added(pod1), initialBookmark, added(pod2), added(pod3)},
++		// 	skipEtcd3:           true,
++		// },
++	}
++
++	for idx, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			if !isWatchCache && tt.skipEtcd3 {
++				t.Skip("skipping etcd3 due to watch initialization race")
++			}
++			ns := fmt.Sprintf("ns-%d", idx)
++			createPods := func(pods []*example.Pod) {
++				for _, pod := range pods {
++					pod.Namespace = ns
++					pod.ResourceVersion = ""
++					require.NoError(t, store.Create(ctx, computePodKey(pod), pod, pod, 0))
++				}
++			}
++
++			beforeTestRV, err := store.GetCurrentResourceVersion(ctx)
++			require.NoError(t, err)
++
++			createPods(tt.podsBeforeWatch)
++
++			beforeWatchRV, err := store.GetCurrentResourceVersion(ctx)
++			require.NoError(t, err)
++			bookmarkPod.ResourceVersion = strconv.FormatUint(beforeWatchRV, 10)
++			beforeResyncRV := beforeWatchRV + uint64(len(tt.podsBeforeResync))
++			afterResyncRV := beforeResyncRV + uint64(len(tt.podsAfterResync))
++
++			var rv string
++			switch tt.rv {
++			case rvUnset, rvZero, rvOne:
++				rv = string(tt.rv)
++			case rvBeforeTest:
++				rv = strconv.FormatUint(beforeTestRV, 10)
++			case rvBeforeWatch:
++				rv = strconv.FormatUint(beforeWatchRV, 10)
++			case rvBeforeResync:
++				rv = strconv.FormatUint(beforeResyncRV, 10)
++			case rvAfterResync:
++				rv = strconv.FormatUint(afterResyncRV, 10)
++			default:
++				t.Fatalf("unexpected rv: %q", tt.rv)
++			}
++
++			pred := storage.Everything
++			pred.AllowWatchBookmarks = tt.allowWatchBookmarks
++			w, err := store.Watch(ctx, fmt.Sprintf("/pods/%s", ns), storage.ListOptions{
++				ResourceVersion:   rv,
++				SendInitialEvents: tt.sendInitialEvents,
++				Predicate:         pred,
++				Recursive:         true,
++			})
++			require.NoError(t, err)
++			defer w.Stop()
++
++			createPods(tt.podsBeforeResync)
++			if tt.compactBeforeResync != nil {
++				compact(ctx, t, tt.compactBeforeResync.ResourceVersion)
++			}
++			if resync != nil {
++				resync()
++			}
++			createPods(tt.podsAfterResync)
++
++			TestCheckResultsInStrictOrder(t, w, tt.expectedOut)
++		})
++	}
++}
++
+ func makePod(namePrefix string) *example.Pod {
+ 	return &example.Pod{
+ 		ObjectMeta: metav1.ObjectMeta{

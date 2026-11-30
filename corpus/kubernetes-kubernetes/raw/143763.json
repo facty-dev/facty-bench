@@ -1,0 +1,7 @@
+{
+ "number": 143763,
+ "title": "Remove TTL from RunTestGet to prevent flaking, TTL is already tested by RunTestGuaranteedUpdateWithTTL",
+ "body": "Ref https://github.com/kubernetes/enhancements/issues/6404\r\n\r\n/kind flake\r\n\r\n```release-note\r\nNONE\r\n```\r\n\r\n#### AI usage disclosure:\r\n\r\nYes",
+ "diff": "diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go\nindex 90048190b45a4..e2def27e72c82 100644\n--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go\n+++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go\n@@ -126,10 +126,9 @@ func RunTestGet(ctx context.Context, t *testing.T, store storage.Interface, incr\n \tupdateObj.Annotations = map[string]string{\"test-annotation\": \"1\"}\n \tstoredObj := &example.Pod{}\n \terr := store.GuaranteedUpdate(ctx, key, storedObj, true, nil,\n-\t\tfunc(_ runtime.Object, _ storage.ResponseMeta) (runtime.Object, *uint64, error) {\n-\t\t\tttl := uint64(1)\n-\t\t\treturn updateObj, &ttl, nil\n-\t\t}, nil)\n+\t\tstorage.SimpleUpdate(func(_ runtime.Object) (runtime.Object, error) {\n+\t\t\treturn updateObj, nil\n+\t\t}), nil)\n \tif err != nil {\n \t\tt.Fatalf(\"Update failed: %v\", err)\n \t}\n",
+ "repo": "kubernetes/kubernetes"
+}

@@ -1,0 +1,755 @@
+diff --git a/pkg/features/kube_features.go b/pkg/features/kube_features.go
+index 2b93279671fc4..4833c650c1af8 100644
+--- a/pkg/features/kube_features.go
++++ b/pkg/features/kube_features.go
+@@ -2150,6 +2150,10 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 		{Version: version.MustParse("1.38"), Default: false, PreRelease: featuregate.Alpha},
+ 	},
+ 
++	genericfeatures.ConsistentGetFromCache: {
++		{Version: version.MustParse("1.38"), Default: false, PreRelease: featuregate.Alpha},
++	},
++
+ 	genericfeatures.ConsistentListFromCacheSkipTimeoutFallback: {
+ 		{Version: version.MustParse("1.37"), Default: false, PreRelease: featuregate.Alpha},
+ 	},
+@@ -2710,6 +2714,8 @@ var defaultKubernetesFeatureGateDependencies = map[featuregate.Feature][]feature
+ 
+ 	genericfeatures.ConditionalAuthorization: {},
+ 
++	genericfeatures.ConsistentGetFromCache: {},
++
+ 	genericfeatures.ConsistentListFromCacheSkipTimeoutFallback: {},
+ 
+ 	genericfeatures.ConstrainedImpersonation: {},
+diff --git a/staging/src/k8s.io/apiserver/pkg/features/kube_features.go b/staging/src/k8s.io/apiserver/pkg/features/kube_features.go
+index 75e40a1333c2f..616f5925b61a6 100644
+--- a/staging/src/k8s.io/apiserver/pkg/features/kube_features.go
++++ b/staging/src/k8s.io/apiserver/pkg/features/kube_features.go
+@@ -99,6 +99,12 @@ const (
+ 	// conditions are enforced during the validating admission phase.
+ 	ConditionalAuthorization featuregate.Feature = "ConditionalAuthorization"
+ 
++	// owner: @serathius
++	// kep: https://kep.k8s.io/6404
++	//
++	// Enables serving consistent GET requests from watch cache.
++	ConsistentGetFromCache featuregate.Feature = "ConsistentGetFromCache"
++
+ 	// owner: @yedou37
+ 	//
+ 	// Skip the timeout fallback to storage when a consistent LIST from cache cannot be served,
+@@ -405,6 +411,10 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 		{Version: version.MustParse("1.38"), Default: false, PreRelease: featuregate.Alpha},
+ 	},
+ 
++	ConsistentGetFromCache: {
++		{Version: version.MustParse("1.38"), Default: false, PreRelease: featuregate.Alpha},
++	},
++
+ 	ConsistentListFromCacheSkipTimeoutFallback: {
+ 		{Version: version.MustParse("1.37"), Default: false, PreRelease: featuregate.Alpha},
+ 	},
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+index 3dcb4edee5fed..c28541f58aa7a 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+@@ -299,6 +299,8 @@ type Cacher struct {
+ 	// Versioner is used to handle resource versions.
+ 	versioner storage.Versioner
+ 
++	codec runtime.Codec
++
+ 	// newFunc is a function that creates new empty object storing a object of type Type.
+ 	newFunc func() runtime.Object
+ 
+@@ -398,6 +400,7 @@ func NewCacherFromConfig(config Config) (*Cacher, error) {
+ 		objectType:     objType,
+ 		groupResource:  config.GroupResource,
+ 		versioner:      config.Versioner,
++		codec:          config.Codec,
+ 		newFunc:        config.NewFunc,
+ 		newListFunc:    config.NewListFunc,
+ 		indexedTrigger: indexedTrigger,
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
+index d0dd33ec14e3e..bf875accbf476 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
+@@ -175,96 +175,103 @@ func (tc *testCodec) Decode(data []byte, defaults *schema.GroupVersionKind, into
+ }
+ 
+ func TestDelete(t *testing.T) {
+-	t.Run("UnconditionalDelete", func(t *testing.T) {
+-		t.Parallel()
+-		ctx, cacher, terminate := testSetup(t)
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestUnconditionalDelete(ctx, t, cacher)
+-	})
+-	t.Run("ConditionalDelete", func(t *testing.T) {
+-		t.Parallel()
+-		ctx, cacher, terminate := testSetup(t)
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestConditionalDelete(ctx, t, cacher)
+-	})
+-	t.Run("DeleteWithSuggestion", func(t *testing.T) {
+-		t.Parallel()
+-		ctx, cacher, terminate := testSetup(t)
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestDeleteWithSuggestion(ctx, t, cacher)
+-	})
+-	t.Run("DeleteWithSuggestionAndConflict", func(t *testing.T) {
+-		t.Parallel()
+-		ctx, cacher, terminate := testSetup(t)
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestDeleteWithSuggestionAndConflict(ctx, t, cacher)
+-	})
+-	t.Run("DeleteWithSuggestionOfDeletedObject", func(t *testing.T) {
+-		t.Parallel()
+-		ctx, cacher, terminate := testSetup(t)
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestDeleteWithSuggestionOfDeletedObject(ctx, t, cacher)
+-	})
+-	t.Run("ValidateDeletionWithSuggestion", func(t *testing.T) {
+-		t.Parallel()
+-		ctx, cacher, terminate := testSetup(t)
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestValidateDeletionWithSuggestion(ctx, t, cacher)
+-	})
+-	t.Run("ValidateDeletionWithOnlySuggestionValid", func(t *testing.T) {
+-		t.Parallel()
+-		ctx, cacher, terminate := testSetup(t)
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestValidateDeletionWithOnlySuggestionValid(ctx, t, cacher)
+-	})
+-	t.Run("DeleteWithConflict", func(t *testing.T) {
+-		t.Parallel()
+-		ctx, cacher, terminate := testSetup(t)
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestDeleteWithConflict(ctx, t, cacher)
+-	})
+-	t.Run("DeleteWithConflictAndMissingExpectedTransformOrDecodeError", func(t *testing.T) {
+-		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.AllowUnsafeMalformedObjectDeletion, true)
+-		transformer := &testTransformer{Transformer: identity.NewEncryptCheckTransformer()}
+-		ctx, s, terminate := testSetup(t, withTransformer(transformer))
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestDeleteWithConflictAndMissingExpectedTransformOrDecodeError(ctx, t, s, transformer.setFailing)
+-	})
+-	t.Run("DeleteWithConflictAndExpectedTransformError", func(t *testing.T) {
+-		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.AllowUnsafeMalformedObjectDeletion, true)
+-		transformer := &testTransformer{Transformer: identity.NewEncryptCheckTransformer()}
+-		ctx, cacher, terminate := testSetup(t, withTransformer(transformer))
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestDeleteExpectedTransformOrDecodeError(ctx, t, cacher, transformer.setFailing)
+-	})
+-	t.Run("DeleteWithConflictAndExpectedDecodeError", func(t *testing.T) {
+-		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.AllowUnsafeMalformedObjectDeletion, true)
+-		// Decode errors cause a panic when they occur during tests. Disable for this particular
+-		// test since it is deliberately exercising a case where the stored bytes cannot be decoded.
+-		etcd3.TestOnlySetFatalOnDecodeError(t, false)
+-		codec := &testCodec{Codec: apitesting.TestCodec(codecs, examplev1.SchemeGroupVersion)}
+-		ctx, cacher, terminate := testSetup(t, withCodec(codec))
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestDeleteExpectedTransformOrDecodeError(ctx, t, cacher, codec.setFailing)
+-	})
+-	t.Run("DeleteWithSuggestionAndMissingExpectedTransformOrDecodeError", func(t *testing.T) {
+-		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.AllowUnsafeMalformedObjectDeletion, true)
+-		ctx, cacher, terminate := testSetup(t)
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestDeleteWithSuggestionAndMissingExpectedTransformOrDecodeError(ctx, t, cacher)
+-	})
+-	t.Run("PreconditionalDeleteWithSuggestion", func(t *testing.T) {
+-		t.Parallel()
+-		ctx, cacher, terminate := testSetup(t)
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestPreconditionalDeleteWithSuggestion(ctx, t, cacher)
+-	})
+-	t.Run("PreconditionalDeleteWithSuggestionPass", func(t *testing.T) {
+-		t.Parallel()
+-		ctx, cacher, terminate := testSetup(t)
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestPreconditionalDeleteWithOnlySuggestionPass(ctx, t, cacher)
+-	})
++	for _, consistentGetFromCache := range []bool{true, false} {
++		t.Run(fmt.Sprintf("ConsistentGetFromCache=%v", consistentGetFromCache), func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.ConsistentGetFromCache, consistentGetFromCache)
++			forceRequestWatchProgressSupport(t)
++
++			t.Run("UnconditionalDelete", func(t *testing.T) {
++				t.Parallel()
++				ctx, cacher, terminate := testSetup(t)
++				t.Cleanup(terminate)
++				storagetesting.RunTestUnconditionalDelete(ctx, t, cacher)
++			})
++			t.Run("ConditionalDelete", func(t *testing.T) {
++				t.Parallel()
++				ctx, cacher, terminate := testSetup(t)
++				t.Cleanup(terminate)
++				storagetesting.RunTestConditionalDelete(ctx, t, cacher)
++			})
++			t.Run("DeleteWithSuggestion", func(t *testing.T) {
++				t.Parallel()
++				ctx, cacher, terminate := testSetup(t)
++				t.Cleanup(terminate)
++				storagetesting.RunTestDeleteWithSuggestion(ctx, t, cacher)
++			})
++			t.Run("DeleteWithSuggestionAndConflict", func(t *testing.T) {
++				t.Parallel()
++				ctx, cacher, terminate := testSetup(t)
++				t.Cleanup(terminate)
++				storagetesting.RunTestDeleteWithSuggestionAndConflict(ctx, t, cacher)
++			})
++			t.Run("DeleteWithSuggestionOfDeletedObject", func(t *testing.T) {
++				t.Parallel()
++				ctx, cacher, terminate := testSetup(t)
++				t.Cleanup(terminate)
++				storagetesting.RunTestDeleteWithSuggestionOfDeletedObject(ctx, t, cacher)
++			})
++			t.Run("ValidateDeletionWithSuggestion", func(t *testing.T) {
++				t.Parallel()
++				ctx, cacher, terminate := testSetup(t)
++				t.Cleanup(terminate)
++				storagetesting.RunTestValidateDeletionWithSuggestion(ctx, t, cacher)
++			})
++			t.Run("ValidateDeletionWithOnlySuggestionValid", func(t *testing.T) {
++				t.Parallel()
++				ctx, cacher, terminate := testSetup(t)
++				t.Cleanup(terminate)
++				storagetesting.RunTestValidateDeletionWithOnlySuggestionValid(ctx, t, cacher)
++			})
++			t.Run("DeleteWithConflict", func(t *testing.T) {
++				t.Parallel()
++				ctx, cacher, terminate := testSetup(t)
++				t.Cleanup(terminate)
++				storagetesting.RunTestDeleteWithConflict(ctx, t, cacher)
++			})
++			t.Run("DeleteWithConflictAndMissingExpectedTransformOrDecodeError", func(t *testing.T) {
++				featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.AllowUnsafeMalformedObjectDeletion, true)
++				transformer := &testTransformer{Transformer: identity.NewEncryptCheckTransformer()}
++				ctx, s, terminate := testSetup(t, withTransformer(transformer))
++				t.Cleanup(terminate)
++				storagetesting.RunTestDeleteWithConflictAndMissingExpectedTransformOrDecodeError(ctx, t, s, transformer.setFailing)
++			})
++			t.Run("DeleteWithConflictAndExpectedTransformError", func(t *testing.T) {
++				featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.AllowUnsafeMalformedObjectDeletion, true)
++				transformer := &testTransformer{Transformer: identity.NewEncryptCheckTransformer()}
++				ctx, cacher, terminate := testSetup(t, withTransformer(transformer))
++				t.Cleanup(terminate)
++				storagetesting.RunTestDeleteExpectedTransformOrDecodeError(ctx, t, cacher, transformer.setFailing)
++			})
++			t.Run("DeleteWithConflictAndExpectedDecodeError", func(t *testing.T) {
++				featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.AllowUnsafeMalformedObjectDeletion, true)
++				// Decode errors cause a panic when they occur during tests. Disable for this particular
++				// test since it is deliberately exercising a case where the stored bytes cannot be decoded.
++				etcd3.TestOnlySetFatalOnDecodeError(t, false)
++				codec := &testCodec{Codec: apitesting.TestCodec(codecs, examplev1.SchemeGroupVersion)}
++				ctx, cacher, terminate := testSetup(t, withCodec(codec))
++				t.Cleanup(terminate)
++				storagetesting.RunTestDeleteExpectedTransformOrDecodeError(ctx, t, cacher, codec.setFailing)
++			})
++			t.Run("DeleteWithSuggestionAndMissingExpectedTransformOrDecodeError", func(t *testing.T) {
++				featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.AllowUnsafeMalformedObjectDeletion, true)
++				ctx, cacher, terminate := testSetup(t)
++				t.Cleanup(terminate)
++				storagetesting.RunTestDeleteWithSuggestionAndMissingExpectedTransformOrDecodeError(ctx, t, cacher)
++			})
++			t.Run("PreconditionalDeleteWithSuggestion", func(t *testing.T) {
++				t.Parallel()
++				ctx, cacher, terminate := testSetup(t)
++				t.Cleanup(terminate)
++				storagetesting.RunTestPreconditionalDeleteWithSuggestion(ctx, t, cacher)
++			})
++			t.Run("PreconditionalDeleteWithSuggestionPass", func(t *testing.T) {
++				t.Parallel()
++				ctx, cacher, terminate := testSetup(t)
++				t.Cleanup(terminate)
++				storagetesting.RunTestPreconditionalDeleteWithOnlySuggestionPass(ctx, t, cacher)
++			})
++		})
++	}
+ }
+ 
+ func TestListPaging(t *testing.T) {
+@@ -512,39 +519,46 @@ func (c *cacherWithPrefixTransformer) UpdatePrefixTransformer(modifier storagete
+ }
+ 
+ func TestGuaranteedUpdate(t *testing.T) {
+-	t.Run("GuaranteedUpdate", func(t *testing.T) {
+-		t.Parallel()
+-		transformer := newSwappablePrefixTransformer()
+-		ctx, cacher, terminate := testSetup(t, withTransformer(transformer))
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestGuaranteedUpdate(ctx, t, &cacherWithPrefixTransformer{CacheDelegator: cacher, transformer: transformer}, checkStorageInvariants)
+-	})
+-	t.Run("GuaranteedUpdateWithTTL", func(t *testing.T) {
+-		t.Parallel()
+-		ctx, cacher, terminate := testSetup(t)
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestGuaranteedUpdateWithTTL(ctx, t, cacher)
+-	})
+-	t.Run("GuaranteedUpdateChecksStoredData", func(t *testing.T) {
+-		t.Parallel()
+-		transformer := newSwappablePrefixTransformer()
+-		// Leading-whitespace normalization in RunTestGuaranteedUpdateChecksStoredData requires a JSON codec.
+-		ctx, cacher, terminate := testSetup(t, withCodec(apitesting.TestCodec(codecs, examplev1.SchemeGroupVersion)), withTransformer(transformer))
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestGuaranteedUpdateChecksStoredData(ctx, t, &cacherWithPrefixTransformer{CacheDelegator: cacher, transformer: transformer})
+-	})
+-	t.Run("GuaranteedUpdateWithConflict", func(t *testing.T) {
+-		t.Parallel()
+-		ctx, cacher, terminate := testSetup(t)
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestGuaranteedUpdateWithConflict(ctx, t, cacher)
+-	})
+-	t.Run("GuaranteedUpdateWithSuggestionAndConflict", func(t *testing.T) {
+-		t.Parallel()
+-		ctx, cacher, terminate := testSetup(t)
+-		t.Cleanup(terminate)
+-		storagetesting.RunTestGuaranteedUpdateWithSuggestionAndConflict(ctx, t, cacher)
+-	})
++	for _, consistentGetFromCache := range []bool{true, false} {
++		t.Run(fmt.Sprintf("ConsistentGetFromCache=%v", consistentGetFromCache), func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.ConsistentGetFromCache, consistentGetFromCache)
++			forceRequestWatchProgressSupport(t)
++
++			t.Run("GuaranteedUpdate", func(t *testing.T) {
++				t.Parallel()
++				transformer := newSwappablePrefixTransformer()
++				ctx, cacher, terminate := testSetup(t, withTransformer(transformer))
++				t.Cleanup(terminate)
++				storagetesting.RunTestGuaranteedUpdate(ctx, t, &cacherWithPrefixTransformer{CacheDelegator: cacher, transformer: transformer}, checkStorageInvariants)
++			})
++			t.Run("GuaranteedUpdateWithTTL", func(t *testing.T) {
++				t.Parallel()
++				ctx, cacher, terminate := testSetup(t)
++				t.Cleanup(terminate)
++				storagetesting.RunTestGuaranteedUpdateWithTTL(ctx, t, cacher)
++			})
++			t.Run("GuaranteedUpdateChecksStoredData", func(t *testing.T) {
++				t.Parallel()
++				transformer := newSwappablePrefixTransformer()
++				// Leading-whitespace normalization in RunTestGuaranteedUpdateChecksStoredData requires a JSON codec.
++				ctx, cacher, terminate := testSetup(t, withCodec(apitesting.TestCodec(codecs, examplev1.SchemeGroupVersion)), withTransformer(transformer))
++				t.Cleanup(terminate)
++				storagetesting.RunTestGuaranteedUpdateChecksStoredData(ctx, t, &cacherWithPrefixTransformer{CacheDelegator: cacher, transformer: transformer})
++			})
++			t.Run("GuaranteedUpdateWithConflict", func(t *testing.T) {
++				t.Parallel()
++				ctx, cacher, terminate := testSetup(t)
++				t.Cleanup(terminate)
++				storagetesting.RunTestGuaranteedUpdateWithConflict(ctx, t, cacher)
++			})
++			t.Run("GuaranteedUpdateWithSuggestionAndConflict", func(t *testing.T) {
++				t.Parallel()
++				ctx, cacher, terminate := testSetup(t)
++				t.Cleanup(terminate)
++				storagetesting.RunTestGuaranteedUpdateWithSuggestionAndConflict(ctx, t, cacher)
++			})
++		})
++	}
+ }
+ 
+ func TestTransformationFailure(t *testing.T) {
+@@ -715,11 +729,17 @@ func testWatch(t *testing.T) {
+ }
+ 
+ func TestOptimisticConcurrency(t *testing.T) {
+-	transformer := newSwappablePrefixTransformer()
+-	ctx, delegator, server, terminate := testSetupWithEtcdServer(t, withTransformer(transformer))
+-	t.Cleanup(terminate)
+-	recorder := server.V3Client.Kubernetes.(*storagetesting.KubernetesRecorder)
+-	storagetesting.RunTestOptimisticConcurrency(ctx, t, &cacherWithPrefixTransformer{CacheDelegator: delegator, transformer: transformer}, true, recorder)
++	for _, consistentGetFromCache := range []bool{true, false} {
++		t.Run(fmt.Sprintf("ConsistentGetFromCache=%v", consistentGetFromCache), func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.ConsistentGetFromCache, consistentGetFromCache)
++			forceRequestWatchProgressSupport(t)
++			transformer := newSwappablePrefixTransformer()
++			ctx, delegator, server, terminate := testSetupWithEtcdServer(t, withTransformer(transformer))
++			t.Cleanup(terminate)
++			recorder := server.V3Client.Kubernetes.(*storagetesting.KubernetesRecorder)
++			storagetesting.RunTestOptimisticConcurrency(ctx, t, &cacherWithPrefixTransformer{CacheDelegator: delegator, transformer: transformer}, true, recorder)
++		})
++	}
+ }
+ 
+ // ===================================================
+@@ -1033,8 +1053,13 @@ func BenchmarkStoreStats(b *testing.B) {
+ }
+ 
+ func TestCorrectness(t *testing.T) {
+-	forceRequestWatchProgressSupport(t)
+-	ctx, cacher, server, terminate := testSetupWithEtcdServer(t)
+-	t.Cleanup(terminate)
+-	correctness.RunTestCorrectness(ctx, t, cacher, etcd3testing.PathPrefix(), cacher.cacher.watchCache.config.keyFunc, compactStore(cacher, server.V3Client.Client))
++	for _, consistentGetFromCache := range []bool{true, false} {
++		t.Run(fmt.Sprintf("ConsistentGetFromCache=%v", consistentGetFromCache), func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.ConsistentGetFromCache, consistentGetFromCache)
++			forceRequestWatchProgressSupport(t)
++			ctx, cacher, server, terminate := testSetupWithEtcdServer(t)
++			t.Cleanup(terminate)
++			correctness.RunTestCorrectness(ctx, t, cacher, etcd3testing.PathPrefix(), cacher.cacher.watchCache.config.keyFunc, compactStore(cacher, server.V3Client.Client))
++		})
++	}
+ }
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
+index fa22972b9efcc..4450749e06cfb 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
+@@ -18,17 +18,25 @@ package cacher
+ 
+ import (
+ 	"context"
++	"fmt"
++	"reflect"
+ 	"sync"
++	"time"
++
++	"go.opentelemetry.io/otel/attribute"
+ 
+ 	"k8s.io/apimachinery/pkg/api/errors"
++	"k8s.io/apimachinery/pkg/conversion"
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/watch"
++	"k8s.io/apiserver/pkg/audit"
+ 	"k8s.io/apiserver/pkg/features"
+ 	"k8s.io/apiserver/pkg/storage"
+ 	"k8s.io/apiserver/pkg/storage/cacher/consistency"
+ 	"k8s.io/apiserver/pkg/storage/cacher/delegator"
+ 	"k8s.io/apiserver/pkg/storage/cacher/metrics"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
++	"k8s.io/component-base/tracing"
+ 	"k8s.io/klog/v2"
+ )
+ 
+@@ -78,17 +86,52 @@ func (c *CacheDelegator) EnableResourceSizeEstimation(keys storage.KeysFunc) err
+ }
+ 
+ func (c *CacheDelegator) Delete(ctx context.Context, key string, out runtime.Object, preconditions *storage.Preconditions, validateDeletion storage.ValidateObjectFunc, cachedExistingObject runtime.Object, opts storage.DeleteOptions) error {
+-	// Ignore the suggestion and try to pass down the current version of the object
++	expectTransformOrDecodeError := opts.ExpectTransformOrDecodeError && utilfeature.DefaultFeatureGate.Enabled(features.AllowUnsafeMalformedObjectDeletion)
++	canServeDeleteFromCache := !expectTransformOrDecodeError && utilfeature.DefaultFeatureGate.Enabled(features.ConsistentGetFromCache) && delegator.ConsistentReadSupported()
++	if !canServeDeleteFromCache {
++		return c.deleteUsingStore(ctx, key, out, preconditions, validateDeletion, opts)
++	}
++	err := c.deleteUsingCache(ctx, key, out, preconditions, validateDeletion)
++	if err != nil {
++		// IsTooLargeResourceVersion occurs when the requested RV is higher than cache's current RV
++		// and cache hasn't caught up within the timeout period.
++		if storage.IsTooLargeResourceVersion(err) {
++			if utilfeature.DefaultFeatureGate.Enabled(features.ConsistentListFromCacheSkipTimeoutFallback) {
++				err = errors.NewTooManyRequests(err.Error(), resourceVersionTooHighRetrySeconds)
++			} else {
++				err = c.deleteUsingStore(ctx, key, out, preconditions, validateDeletion, opts)
++			}
++		}
++	}
++	return err
++}
++
++func (c *CacheDelegator) deleteUsingStore(ctx context.Context, key string, out runtime.Object, preconditions *storage.Preconditions, validateDeletion storage.ValidateObjectFunc, opts storage.DeleteOptions) error {
++	// Ignore the caller's suggestion and try to pass down the current version of the object
+ 	// read from cache.
+-	if obj, exists, err := c.cacher.get(ctx, key, "0", true); err != nil {
+-		klog.Errorf("GetByKey returned error: %v", err)
+-	} else if exists && preconditions.Check(key, obj) == nil {
+-		// DeepCopy the object since we modify resource version when serializing the
+-		// current object.
+-		return c.storage.Delete(ctx, key, out, preconditions, validateDeletion, obj.DeepCopyObject(), opts)
++	return c.storage.Delete(ctx, key, out, preconditions, validateDeletion, c.cachedSuggestion(ctx, key, preconditions), opts)
++}
++
++func (c *CacheDelegator) deleteUsingCache(ctx context.Context, key string, out runtime.Object, preconditions *storage.Preconditions, validateDeletion storage.ValidateObjectFunc) error {
++	preparedKey, err := c.cacher.prepareKey(key, false)
++	if err != nil {
++		return err
+ 	}
+-	// If we couldn't get the object, fallback to no-suggestion.
+-	return c.storage.Delete(ctx, key, out, preconditions, validateDeletion, nil, opts)
++	if _, err := conversion.EnforcePtr(out); err != nil {
++		return fmt.Errorf("unable to convert output object to pointer: %v", err)
++	}
++
++	d := &txnDelegator{
++		cacher:  c.cacher,
++		storage: c.storage,
++		key:     preparedKey,
++	}
++	origState, err := d.getInitialState(ctx, false)
++	if err != nil {
++		return err
++	}
++
++	return storage.ConditionalDelete(ctx, d, preparedKey, out, preconditions, validateDeletion, origState)
+ }
+ 
+ func (c *CacheDelegator) DeleteOnce(ctx context.Context, key string, origState *storage.ObjState, out runtime.Object) error {
+@@ -193,17 +236,72 @@ func shouldDelegateListOnNotReadyCache(opts storage.ListOptions) bool {
+ }
+ 
+ func (c *CacheDelegator) GuaranteedUpdate(ctx context.Context, key string, destination runtime.Object, ignoreNotFound bool, preconditions *storage.Preconditions, tryUpdate storage.UpdateFunc, cachedExistingObject runtime.Object) error {
+-	// Ignore the suggestion and try to pass down the current version of the object
++	canServeUpdateFromCache := utilfeature.DefaultFeatureGate.Enabled(features.ConsistentGetFromCache) && delegator.ConsistentReadSupported()
++	if !canServeUpdateFromCache {
++		return c.updateUsingStore(ctx, key, destination, ignoreNotFound, preconditions, tryUpdate)
++	}
++	err := c.updateUsingCache(ctx, key, destination, ignoreNotFound, preconditions, tryUpdate)
++	if err != nil {
++		// IsTooLargeResourceVersion occurs when the requested RV is higher than cache's current RV
++		// and cache hasn't caught up within the timeout period.
++		if storage.IsTooLargeResourceVersion(err) {
++			if utilfeature.DefaultFeatureGate.Enabled(features.ConsistentListFromCacheSkipTimeoutFallback) {
++				err = errors.NewTooManyRequests(err.Error(), resourceVersionTooHighRetrySeconds)
++			} else {
++				err = c.updateUsingStore(ctx, key, destination, ignoreNotFound, preconditions, tryUpdate)
++			}
++		}
++	}
++	return err
++}
++
++func (c *CacheDelegator) updateUsingStore(ctx context.Context, key string, destination runtime.Object, ignoreNotFound bool, preconditions *storage.Preconditions, tryUpdate storage.UpdateFunc) error {
++	// Ignore the caller's suggestion and try to pass down the current version of the object
+ 	// read from cache.
++	return c.storage.GuaranteedUpdate(ctx, key, destination, ignoreNotFound, preconditions, tryUpdate, c.cachedSuggestion(ctx, key, preconditions))
++}
++
++func (c *CacheDelegator) updateUsingCache(ctx context.Context, key string, destination runtime.Object, ignoreNotFound bool, preconditions *storage.Preconditions, tryUpdate storage.UpdateFunc) error {
++	preparedKey, err := c.cacher.prepareKey(key, false)
++	if err != nil {
++		return err
++	}
++	if _, err := conversion.EnforcePtr(destination); err != nil {
++		return fmt.Errorf("unable to convert output object to pointer: %v", err)
++	}
++
++	ctx, span := tracing.Start(ctx, "cacher.GuaranteedUpdate",
++		attribute.String("audit-id", audit.GetAuditIDTruncated(ctx)),
++		attribute.String("key", key),
++		attribute.String("type", reflect.TypeOf(destination).String()),
++		attribute.String("group", c.cacher.groupResource.Group),
++		attribute.String("resource", c.cacher.groupResource.Resource))
++	defer span.End(500 * time.Millisecond)
++
++	d := &txnDelegator{
++		cacher:  c.cacher,
++		storage: c.storage,
++		key:     preparedKey,
++	}
++	origState, err := d.getInitialState(ctx, ignoreNotFound)
++	if err != nil {
++		return err
++	}
++	span.AddEvent("initial value restored")
++
++	return storage.GuaranteedUpdate(ctx, d, preparedKey, destination, ignoreNotFound, preconditions, tryUpdate, origState)
++}
++
++func (c *CacheDelegator) cachedSuggestion(ctx context.Context, key string, preconditions *storage.Preconditions) runtime.Object {
+ 	if obj, exists, err := c.cacher.get(ctx, key, "0", true); err != nil {
+ 		klog.Errorf("GetByKey returned error: %v", err)
+ 	} else if exists && preconditions.Check(key, obj) == nil {
+ 		// DeepCopy the object since we modify resource version when serializing the
+ 		// current object.
+-		return c.storage.GuaranteedUpdate(ctx, key, destination, ignoreNotFound, preconditions, tryUpdate, obj.DeepCopyObject())
++		return obj.DeepCopyObject()
+ 	}
+ 	// If we couldn't get the object, fallback to no-suggestion.
+-	return c.storage.GuaranteedUpdate(ctx, key, destination, ignoreNotFound, preconditions, tryUpdate, nil)
++	return nil
+ }
+ 
+ func (c *CacheDelegator) UpdateOnce(ctx context.Context, key string, origState *storage.ObjState, obj runtime.Object, ttl uint64, destination runtime.Object, ignoreNotFound bool) (*storage.ObjState, error) {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/txn_delegator.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/txn_delegator.go
+new file mode 100644
+index 0000000000000..c33c421b85c25
+--- /dev/null
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/txn_delegator.go
+@@ -0,0 +1,122 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package cacher
++
++import (
++	"context"
++	"fmt"
++
++	"k8s.io/apimachinery/pkg/runtime"
++	"k8s.io/apiserver/pkg/storage"
++	"k8s.io/klog/v2"
++)
++
++type txnDelegator struct {
++	cacher  *Cacher
++	storage txnStorage
++	key     string
++}
++
++// txnStorage provides subset of storage.Interface with just Txn operations needed for delegator.
++type txnStorage interface {
++	DeleteOnce(ctx context.Context, key string, origState *storage.ObjState, out runtime.Object) error
++	UpdateOnce(ctx context.Context, key string, origState *storage.ObjState, obj runtime.Object, ttl uint64, destination runtime.Object, ignoreNotFound bool) (*storage.ObjState, error)
++}
++
++var _ storage.TxnDelegator = (*txnDelegator)(nil)
++
++func (d *txnDelegator) getInitialState(ctx context.Context, ignoreNotFound bool) (*storage.ObjState, error) {
++	obj, exists, err := d.cacher.get(ctx, d.key, "0", true)
++	if err != nil {
++		klog.Errorf("Watch cache get failed for %s: %v", d.key, err)
++		return d.GetCurrentState(ctx, ignoreNotFound)
++	}
++	if !exists {
++		return d.GetCurrentState(ctx, ignoreNotFound)
++	}
++	// DeepCopy before GetStateFromObject clears and restores ResourceVersion for encoding.
++	return storage.GetStateFromObject(d.cacher.versioner, d.cacher.codec, obj.DeepCopyObject(), false)
++}
++
++// DeleteOnce implements storage.TxnDelegator.
++func (d *txnDelegator) DeleteOnce(ctx context.Context, origState *storage.ObjState, out runtime.Object) (*storage.ObjState, bool, error) {
++	err := d.storage.DeleteOnce(ctx, d.key, origState, out)
++	if err == nil {
++		return origState, true, nil
++	}
++	if !storage.IsConflict(err) {
++		return origState, false, err
++	}
++	// Ignore failure RV parsing and use empty string to execute consistent read.
++	rv, _ := storage.ResourceVersion(err)
++	state, err := d.getStateNotOlderThan(ctx, rv, false)
++	if err != nil {
++		return state, false, err
++	}
++	if state.Rev == origState.Rev {
++		return state, false, storage.NewInternalError(fmt.Errorf("watch cache returned unchanged revision %d after delete conflict on %s", state.Rev, d.key))
++	}
++	return state, false, nil
++}
++
++// UpdateOnce implements storage.TxnDelegator.
++func (d *txnDelegator) UpdateOnce(ctx context.Context, origState *storage.ObjState, obj runtime.Object, ttl uint64, destination runtime.Object, ignoreNotFound bool) (*storage.ObjState, bool, error) {
++	state, err := d.storage.UpdateOnce(ctx, d.key, origState, obj, ttl, destination, ignoreNotFound)
++	if err == nil {
++		return state, true, nil
++	}
++	if !storage.IsConflict(err) {
++		return state, false, err
++	}
++	if state != nil {
++		// UpdateOnce refreshed state from storage during a no-op write check.
++		return state, false, nil
++	}
++	// Ignore failure RV parsing and use empty string to execute consistent read.
++	rv, _ := storage.ResourceVersion(err)
++	state, err = d.getStateNotOlderThan(ctx, rv, ignoreNotFound)
++	if err != nil {
++		return nil, false, err
++	}
++	// When origState.Rev == 0 (create-on-update with ignoreNotFound), a concurrent create
++	// followed by a delete before the cache is read legitimately yields state.Rev == 0.
++	if origState.Rev != 0 && state.Rev == origState.Rev {
++		return state, false, storage.NewInternalError(fmt.Errorf("watch cache returned unchanged revision %d after update conflict on %s", state.Rev, d.key))
++	}
++	return state, false, nil
++}
++
++// GetCurrentState implements storage.TxnDelegator.
++func (d *txnDelegator) GetCurrentState(ctx context.Context, ignoreNotFound bool) (*storage.ObjState, error) {
++	return d.getStateNotOlderThan(ctx, "", ignoreNotFound)
++}
++
++func (d *txnDelegator) getStateNotOlderThan(ctx context.Context, resourceVersion string, ignoreNotFound bool) (*storage.ObjState, error) {
++	obj, exists, err := d.cacher.get(ctx, d.key, resourceVersion, ignoreNotFound)
++	if err != nil {
++		return nil, err
++	}
++	if exists {
++		obj = obj.DeepCopyObject()
++	} else {
++		obj = d.cacher.newFunc()
++		if err := runtime.SetZeroValue(obj); err != nil {
++			return nil, fmt.Errorf("unable to zero object: %w", err)
++		}
++	}
++	return storage.GetStateFromObject(d.cacher.versioner, d.cacher.codec, obj, true)
++}
+diff --git a/test/compatibility_lifecycle/reference/feature_list.md b/test/compatibility_lifecycle/reference/feature_list.md
+index faa24815805b9..c14fb3f666a4e 100644
+--- a/test/compatibility_lifecycle/reference/feature_list.md
++++ b/test/compatibility_lifecycle/reference/feature_list.md
+@@ -44,6 +44,7 @@
+ | CompositePodGroup |  |  | 1.37 | 1.38– |  |  | GenericWorkload<br>TopologyAwareWorkloadScheduling | [code](https://cs.k8s.io/?q=%5CbCompositePodGroup%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbCompositePodGroup%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | ConcurrentWatchObjectDecode | :ballot_box_with_check:&nbsp;1.37+ |  |  | 1.31– |  |  |  | [code](https://cs.k8s.io/?q=%5CbConcurrentWatchObjectDecode%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbConcurrentWatchObjectDecode%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | ConditionalAuthorization |  |  | 1.38– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbConditionalAuthorization%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbConditionalAuthorization%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
++| ConsistentGetFromCache |  |  | 1.38– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbConsistentGetFromCache%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbConsistentGetFromCache%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | ConsistentListFromCacheSkipTimeoutFallback |  |  | 1.37– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbConsistentListFromCacheSkipTimeoutFallback%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbConsistentListFromCacheSkipTimeoutFallback%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | ConstrainedImpersonation | :ballot_box_with_check:&nbsp;1.36+ |  | 1.35 | 1.36– |  |  |  | [code](https://cs.k8s.io/?q=%5CbConstrainedImpersonation%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbConstrainedImpersonation%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | ContainerCheckpoint | :ballot_box_with_check:&nbsp;1.30+ |  | 1.25–1.29 | 1.30– |  |  |  | [code](https://cs.k8s.io/?q=%5CbContainerCheckpoint%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbContainerCheckpoint%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+diff --git a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+index d7e0a845ad751..6b7b82669894f 100644
+--- a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
++++ b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+@@ -230,6 +230,12 @@
+     lockToDefault: false
+     preRelease: Alpha
+     version: "1.38"
++- name: ConsistentGetFromCache
++  versionedSpecs:
++  - default: false
++    lockToDefault: false
++    preRelease: Alpha
++    version: "1.38"
+ - name: ConsistentListFromCacheSkipTimeoutFallback
+   versionedSpecs:
+   - default: false
+diff --git a/test/integration/apiserver/storage/correctness_test.go b/test/integration/apiserver/storage/correctness_test.go
+index 40d0b3e89cdd7..60bbb49eb6104 100644
+--- a/test/integration/apiserver/storage/correctness_test.go
++++ b/test/integration/apiserver/storage/correctness_test.go
+@@ -292,6 +292,14 @@ func TestCorrectness(t *testing.T) {
+ 				return setupCacher(tCtx, store), prefix
+ 			},
+ 		},
++		{
++			name: "cacher with ConsistentGetFromCache",
++			setupStorage: func(tCtx ktesting.TContext) (storage.Interface, string) {
++				featuregatetesting.SetFeatureGateDuringTest(tCtx, utilfeature.DefaultFeatureGate, features.ConsistentGetFromCache, true)
++				store, prefix := setupStore(tCtx, nil)
++				return setupCacher(tCtx, store), prefix
++			},
++		},
+ 		{
+ 			name: "cacher with prefix transformer",
+ 			setupStorage: func(tCtx ktesting.TContext) (storage.Interface, string) {
+diff --git a/test/integration/apiserver/storage/setup.go b/test/integration/apiserver/storage/setup.go
+index 46d1353cacb12..bbfcaa0b44c5e 100644
+--- a/test/integration/apiserver/storage/setup.go
++++ b/test/integration/apiserver/storage/setup.go
+@@ -34,6 +34,7 @@ import (
+ 	serverstorage "k8s.io/apiserver/pkg/server/storage"
+ 	"k8s.io/apiserver/pkg/storage"
+ 	"k8s.io/apiserver/pkg/storage/cacher"
++	cacherdelegator "k8s.io/apiserver/pkg/storage/cacher/delegator"
+ 	"k8s.io/apiserver/pkg/storage/storagebackend"
+ 	"k8s.io/apiserver/pkg/storage/value"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+@@ -151,5 +152,6 @@ func setupCacher(tCtx ktesting.TContext, s storage.Interface) storage.Interface
+ 		c.Stop()
+ 	})
+ 	tCtx.Eventually(delegator.ReadinessCheck).WithPolling(10*time.Millisecond).WithTimeout(5*time.Second).Should(gomega.Succeed(), "storage ready")
++	tCtx.Eventually(cacherdelegator.ConsistentReadSupported).WithPolling(10*time.Millisecond).WithTimeout(5*time.Second).Should(gomega.BeTrue(), "RequestWatchProgress supported")
+ 	return delegator
+ }

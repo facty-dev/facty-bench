@@ -1,0 +1,2101 @@
+diff --git a/pkg/kubelet/allocation/allocation_manager.go b/pkg/kubelet/allocation/allocation_manager.go
+index 168dd878048bb..1f3369df3eb0d 100644
+--- a/pkg/kubelet/allocation/allocation_manager.go
++++ b/pkg/kubelet/allocation/allocation_manager.go
+@@ -630,7 +630,7 @@ func (m *manager) handlePendingAllocation(ctx context.Context, pod *v1.Pod) (lif
+ 
+ 	// Desired pod != allocated pod. Can we update the allocation to the desired pod?
+ 	allocatedPods := slices.DeleteFunc(m.getAllocatedPods(m.podProvider.GetActivePods()), func(p *v1.Pod) bool { return p.UID == pod.UID })
+-	result := m.canAdmitPod(ctx, &lifecycle.PodAdmitAttributes{
++	attrs := &lifecycle.PodAdmitAttributes{
+ 		Pod:       pod,
+ 		OtherPods: allocatedPods,
+ 		Operation: lifecycle.UpdateOperation,
+@@ -638,12 +638,23 @@ func (m *manager) handlePendingAllocation(ctx context.Context, pod *v1.Pod) (lif
+ 			AllocatedPod: allocatedPod,
+ 			Resize:       resizeRequested,
+ 		},
+-	})
++	}
++	// Every path that does not reach the commit point completes the transaction
++	// as failed, including a rejection, which is not an error.
++	committed := false
++	defer func() {
++		if !committed {
++			m.completeAdmit(ctx, attrs, lifecycle.AdmitFailure)
++		}
++	}()
++	result := m.canAdmitPod(ctx, attrs)
+ 	if result.Admit {
+ 		// Update pod resource allocation checkpoint
+ 		if err := m.SetAllocatedPod(logger, pod); err != nil {
+ 			return lifecycle.PodAdmitResult{}, false, err
+ 		}
++		committed = true
++		m.completeAdmit(ctx, attrs, lifecycle.AdmitSuccess)
+ 		resolution := metrics.DeferredResizeResolutionAccepted
+ 		if !resizeRequested {
+ 			// Any resize that was pending has been reverted, even if other changes were allocated.
+@@ -755,6 +766,17 @@ func (m *manager) canAdmitPod(ctx context.Context, attrs *lifecycle.PodAdmitAttr
+ 	return lifecycle.PodAdmitResult{Admit: true}
+ }
+ 
++// completeAdmit completes the admission in every admit handler that implements
++// lifecycle.PodAdmitTransactionalHandler, whether its Admit was called, called in
++// dry run, or not called.
++func (m *manager) completeAdmit(ctx context.Context, attrs *lifecycle.PodAdmitAttributes, result lifecycle.AdmitResult) {
++	for _, podAdmitHandler := range m.admitHandlers {
++		if tx, ok := podAdmitHandler.(lifecycle.PodAdmitTransactionalHandler); ok {
++			tx.CompleteAdmit(ctx, attrs, result)
++		}
++	}
++}
++
+ func (m *manager) getAllocatedPods(activePods []*v1.Pod) []*v1.Pod {
+ 	allocatedPods := make([]*v1.Pod, 0, len(activePods))
+ 	for _, pod := range activePods {
+diff --git a/pkg/kubelet/allocation/allocation_manager_test.go b/pkg/kubelet/allocation/allocation_manager_test.go
+index 2767ad14e9ae3..8437efae79dc1 100644
+--- a/pkg/kubelet/allocation/allocation_manager_test.go
++++ b/pkg/kubelet/allocation/allocation_manager_test.go
+@@ -3191,6 +3191,188 @@ func (a *testPodAdmitHandler) Admit(_ context.Context, attrs *lifecycle.PodAdmit
+ 	return a.admitFunc(attrs)
+ }
+ 
++// testPodAdmitTransactionalHandler is a lifecycle.PodAdmitTransactionalHandler that records its CompleteAdmit calls
++// together with whether the desired pod resources are persisted as allocated.
++type testPodAdmitTransactionalHandler struct {
++	testPodAdmitHandler
++	allocated func() bool
++	calls     []string
++}
++
++func (a *testPodAdmitTransactionalHandler) CompleteAdmit(_ context.Context, attrs *lifecycle.PodAdmitAttributes, result lifecycle.AdmitResult) {
++	a.calls = append(a.calls, fmt.Sprintf("Complete(%s, %s, allocated=%t)", attrs.Operation, result, a.allocated()))
++}
++
++// failingSetPodState fails every attempt to persist a pod allocation.
++type failingSetPodState struct {
++	state.State
++}
++
++func (failingSetPodState) SetPod(klog.Logger, *v1.Pod) error {
++	return fmt.Errorf("injected checkpoint failure")
++}
++
++func TestRetryPendingResizesAdmitTransaction(t *testing.T) {
++	if goruntime.GOOS == "windows" {
++		t.Skip("InPlacePodVerticalScaling is not currently supported for Windows")
++	}
++
++	cpu := func(quantity string) v1.ResourceRequirements {
++		return v1.ResourceRequirements{Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse(quantity)}}
++	}
++
++	tests := []struct {
++		name string
++		// revert keeps the desired pod equal to the allocated pod.
++		revert bool
++		// rejectBefore makes an admit handler that runs before the transactional one reject the pod.
++		rejectBefore bool
++		// rejectAfter makes an admit handler that runs after the transactional one reject the pod.
++		rejectAfter bool
++		// rejectionType is the rejection type of the rejecting handler.
++		rejectionType   lifecycle.RejectionType
++		failCheckpoint  bool
++		expectedCalls   []string
++		expectAllocated bool
++		expectPending   bool
++		// expectInProgress is the reason of the expected PodResizeInProgress condition, if any.
++		expectInProgress *string
++	}{
++		{
++			name:             "accepted",
++			expectedCalls:    []string{"Admit(update)", "Complete(update, success, allocated=true)"},
++			expectAllocated:  true,
++			expectInProgress: new(""),
++		},
++		{
++			name:          "rejected by a later handler",
++			rejectAfter:   true,
++			expectedCalls: []string{"Admit(update)", "Complete(update, failure, allocated=false)"},
++			expectPending: true,
++		},
++		{
++			// The remaining handlers are consulted in dry run, and the admission is still completed.
++			name:          "rejected by an earlier handler",
++			rejectBefore:  true,
++			expectedCalls: []string{"Admit(update, dry run)", "Complete(update, failure, allocated=false)"},
++			expectPending: true,
++		},
++		{
++			// Admit of the transactional handler is not called, but its admission is still completed.
++			name:          "rejected as infeasible by an earlier handler",
++			rejectBefore:  true,
++			rejectionType: lifecycle.RejectionInfeasible,
++			expectedCalls: []string{"Complete(update, failure, allocated=false)"},
++		},
++		{
++			name:           "allocation checkpoint fails",
++			failCheckpoint: true,
++			expectedCalls:  []string{"Admit(update)", "Complete(update, failure, allocated=false)"},
++			expectPending:  true,
++		},
++		{
++			name:            "reverted",
++			revert:          true,
++			expectAllocated: true,
++		},
++	}
++
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			logger, tCtx := ktesting.NewTestContext(t)
++			pod := &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "1111", Name: "pod", Namespace: "ns", Generation: 1},
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{{Name: "c1", Image: "i1", Resources: cpu("500m")}},
++				},
++			}
++			allocatedPod := pod.DeepCopy()
++			if !tc.revert {
++				// The resize asks for 1 CPU instead of 500m. In the revert scenario the spec was
++				// changed back to the allocated 500m, so there is nothing to admit.
++				pod.Spec.Containers[0].Resources = cpu("1")
++			}
++
++			allocationManager := makeAllocationManager(t, &containertest.FakeRuntime{}, []*v1.Pod{pod}, nil)
++			require.NoError(t, allocationManager.SetAllocatedPod(logger, allocatedPod))
++			if tc.failCheckpoint {
++				m := allocationManager.(*manager)
++				m.allocated = failingSetPodState{m.allocated}
++			}
++
++			tx := &testPodAdmitTransactionalHandler{
++				allocated: func() bool {
++					// UpdatePodFromAllocation reports a pending change while the desired resources are not allocated.
++					_, pending := allocationManager.UpdatePodFromAllocation(pod)
++					return !pending
++				},
++			}
++			tx.admitFunc = func(attrs *lifecycle.PodAdmitAttributes) lifecycle.PodAdmitResult {
++				if attrs.DryRun {
++					tx.calls = append(tx.calls, fmt.Sprintf("Admit(%s, dry run)", attrs.Operation))
++				} else {
++					tx.calls = append(tx.calls, fmt.Sprintf("Admit(%s)", attrs.Operation))
++				}
++				return lifecycle.PodAdmitResult{Admit: true}
++			}
++			rejecting := &testPodAdmitHandler{
++				admitFunc: func(*lifecycle.PodAdmitAttributes) lifecycle.PodAdmitResult {
++					return lifecycle.PodAdmitResult{Admit: false, Reason: "Rejected", Message: "rejected by the test", RejectionType: tc.rejectionType}
++				},
++			}
++			handlers := lifecycle.PodAdmitHandlers{tx}
++			if tc.rejectBefore {
++				handlers = lifecycle.PodAdmitHandlers{rejecting, tx}
++			}
++			if tc.rejectAfter {
++				handlers = append(handlers, rejecting)
++			}
++			allocationManager.AddPodAdmitHandlers(handlers)
++
++			allocationManager.PushPendingAllocation(logger, pod.UID)
++			allocationManager.RetryPendingAllocations(tCtx, TriggerReasonPodUpdated)
++
++			assert.Equal(t, tc.expectedCalls, tx.calls, "transaction calls")
++			assert.Equal(t, tc.expectAllocated, tx.allocated(), "allocated")
++			assert.Equal(t, tc.expectPending, allocationManager.HasPendingAllocations(), "pending allocation")
++
++			var inProgress *v1.PodCondition
++			for _, condition := range allocationManager.(*manager).statusManager.GetPodResizeConditions(pod.UID) {
++				if condition.Type == v1.PodResizeInProgress {
++					inProgress = condition
++				}
++			}
++			if tc.expectInProgress == nil {
++				assert.Nil(t, inProgress, "PodResizeInProgress condition")
++			} else if assert.NotNil(t, inProgress, "PodResizeInProgress condition") {
++				assert.Equal(t, *tc.expectInProgress, inProgress.Reason, "PodResizeInProgress reason")
++			}
++		})
++	}
++}
++
++func TestAddPodDoesNotUseAdmitTransaction(t *testing.T) {
++	if goruntime.GOOS == "windows" {
++		t.Skip("InPlacePodVerticalScaling is not currently supported for Windows")
++	}
++	_, tCtx := ktesting.NewTestContext(t)
++
++	pod := &v1.Pod{
++		ObjectMeta: metav1.ObjectMeta{UID: "1111", Name: "pod", Namespace: "ns"},
++		Spec:       v1.PodSpec{Containers: []v1.Container{{Name: "c1", Image: "i1"}}},
++	}
++	allocationManager := makeAllocationManager(t, &containertest.FakeRuntime{}, nil, nil)
++
++	// allocated is only read when CompleteAdmit is called, which this test does not expect; it is
++	// set so that a failure is reported by the assertion instead of a nil pointer dereference.
++	tx := &testPodAdmitTransactionalHandler{allocated: func() bool { return allocationManager.HasPodAllocatedResources(pod.UID) }}
++	allocationManager.AddPodAdmitHandlers(lifecycle.PodAdmitHandlers{tx})
++
++	ok, _, _ := allocationManager.AddPod(tCtx, nil, pod)
++	require.True(t, ok)
++	assert.Empty(t, tx.calls, "an added pod is cleaned up by garbage collection, not by the transaction")
++}
++
+ func TestAllocationManagerAddPodWithPLR(t *testing.T) {
+ 	if goruntime.GOOS == "windows" {
+ 		t.Skip("InPlacePodVerticalScaling is not currently supported for Windows")
+diff --git a/pkg/kubelet/cm/cpumanager/admit_transaction.go b/pkg/kubelet/cm/cpumanager/admit_transaction.go
+new file mode 100644
+index 0000000000000..6482cf095e310
+--- /dev/null
++++ b/pkg/kubelet/cm/cpumanager/admit_transaction.go
+@@ -0,0 +1,241 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package cpumanager
++
++import (
++	"context"
++	"fmt"
++
++	v1 "k8s.io/api/core/v1"
++	"k8s.io/klog/v2"
++
++	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
++	"k8s.io/kubernetes/pkg/kubelet/cm/cpumanager/state"
++	"k8s.io/kubernetes/pkg/kubelet/cm/topologymanager"
++	"k8s.io/kubernetes/pkg/kubelet/lifecycle"
++	"k8s.io/utils/cpuset"
++)
++
++var _ topologymanager.AdmitTransactionalHintProvider = &manager{}
++
++// resizeTransaction is the resize of a pod that is being admitted.
++// The policy allocates it on a scratch copy of the state.
++//
++// The transaction is kept in memory only. If the kubelet stops after the
++// allocation manager persisted the pod allocation of the resize, but before
++// CompleteAdmit committed the resize to the state, the prepared resize is lost.
++// The pod is then admitted again with the persisted pod allocation, which does
++// not match its CPU assignment, and the policy handles it as a resize (see
++// staticPolicy.allocateForAdd).
++//
++// That resize can fail, although the same resize was admitted before the
++// restart, only if all of the following happen:
++//   - the kubelet stops in the short window described above;
++//   - a new pod, not admitted before the restart, appears from another pod
++//     source than the resized pod, for example a new static pod manifest.
++//     Within one source, the pods admitted before the restart are admitted
++//     before new pods;
++//   - the source of the new pod is handled first after the restart;
++//   - the new pod takes CPUs that the resize needs. Free CPUs do not have to
++//     run out: it is enough to take the CPUs on the NUMA node or the cores that
++//     the resize needs, including a NUMA node required by the hints of another
++//     hint provider, such as the Memory Manager.
++//
++// The running pod is then rejected when it is admitted again, by the restricted
++// and single-numa-node Topology Manager policies or when the policy fails to
++// allocate the resize, or it gets the resize with a worse alignment. The new
++// pod is admitted instead.
++type resizeTransaction struct {
++	podUID  string
++	scratch state.State
++}
++
++// admissionStateLocked returns the state the policy allocates on while admitting the pod.
++// An update, such as a resize, gets the scratch state of its transaction, which is
++// started on first use. A dry run of the admission only computes hints on it, and
++// always ends with lifecycle.AdmitFailure, which drops it.
++// The caller must hold m.Mutex.
++func (m *manager) admissionStateLocked(logger klog.Logger, pod *v1.Pod, operation lifecycle.Operation) state.State {
++	if operation != lifecycle.UpdateOperation {
++		return m.state
++	}
++	podUID := string(pod.UID)
++	if m.pendingResize != nil {
++		if m.pendingResize.podUID == podUID {
++			return m.pendingResize.scratch
++		}
++		// The allocation manager admits one pod at a time and completes each
++		// admission, so this is a bug; the stale transaction must not leak into this one.
++		logger.Error(nil, "Discarding a resize transaction that was not completed", "pod", klog.KObj(pod), "stalePodUID", m.pendingResize.podUID)
++	}
++	m.pendingResize = &resizeTransaction{
++		podUID: podUID,
++		// The scratch state logs every change at info level, while only the
++		// changes that get committed are worth it.
++		scratch: cloneState(logger.V(5), m.state),
++	}
++	return m.pendingResize.scratch
++}
++
++// removeFromResizeTransactionLocked removes the container from the scratch
++// state of the resize transaction of its pod, if one is in progress. It is
++// called when the container is removed from the state: the scratch state was
++// copied before the removal, so committing it would restore the removed
++// assignment.
++//
++// The CPUs of the removed container are not returned to the default CPU set of
++// the scratch state. The policy calls that follow in the same admission
++// therefore see fewer free CPUs than there really are. At worst, the resize is
++// rejected and retried, but it never gets CPUs that are not free. The commit is
++// not affected: it does not use the default CPU set of the scratch state (see
++// state.PendingResizeDelta).
++// The caller must hold m.Mutex.
++func (m *manager) removeFromResizeTransactionLocked(podUID string, containerName string) {
++	if m.pendingResize == nil || m.pendingResize.podUID != podUID {
++		return
++	}
++	scratch := m.pendingResize.scratch
++	scratch.Delete(podUID, containerName)
++	// The policy removes the pod-level assignment from the state with the last
++	// container of the pod. The scratch state follows the state.
++	if _, ok := m.state.GetPodCPUSet(podUID); !ok {
++		scratch.DeletePod(podUID)
++	}
++}
++
++// CompleteAdmit ends the resize transaction of the pod. On success, it applies
++// the resize prepared on the scratch state to the state with a single write,
++// otherwise it only drops the scratch state. A failure is an implementation
++// bug, so it is only logged.
++func (m *manager) CompleteAdmit(ctx context.Context, pod *v1.Pod, operation lifecycle.Operation, result lifecycle.AdmitResult) {
++	if operation != lifecycle.UpdateOperation {
++		return
++	}
++	logger := klog.FromContext(ctx)
++	m.Lock()
++	defer m.Unlock()
++
++	tx, err := m.getResizeTransactionLocked(pod)
++	if err != nil {
++		// The allocation manager admits one pod at a time and completes each
++		// admission, so this is a bug; the stale transaction must not leak into the next one.
++		logger.Error(err, "Discarding a resize transaction that was not completed", "pod", klog.KObj(pod), "result", result)
++		m.pendingResize = nil
++		return
++	}
++	if tx == nil {
++		return
++	}
++	m.pendingResize = nil
++	if result != lifecycle.AdmitSuccess {
++		return
++	}
++
++	pending, changed, err := m.buildPendingResizeLocked(tx, pod)
++	if err != nil {
++		logger.Error(err, "Cannot commit the resize, the CPU assignment stays unchanged", "pod", klog.KObj(pod))
++		return
++	}
++	if !changed {
++		return
++	}
++	// Other pods may have released CPUs since the resize was prepared, which the
++	// commit keeps, but none may have taken the CPUs the resize takes.
++	if err := m.checkCPUsFree(pending); err != nil {
++		logger.Error(err, "Cannot commit the resize, the CPU assignment stays unchanged", "pod", klog.KObj(pod))
++		return
++	}
++	m.state.CommitPendingResize(pending)
++	// TODO(#140629): notify the policy that the resize was committed, so that
++	// it can update the metrics derived from the assignments. No policy
++	// changes the scratch state yet, so there is nothing to update now.
++}
++
++// checkCPUsFree fails if a CPU the pending resize takes from the default CPU
++// set is no longer free. The state validation would not catch it, since it
++// does not check that the assignments of different pods are disjoint.
++func (m *manager) checkCPUsFree(pending state.PendingResize) error {
++	taken, _ := state.PendingResizeDelta(m.state.GetCPUAssignments(), m.state.GetPodCPUAssignments(), pending)
++	if free := m.state.GetDefaultCPUSet(); !taken.IsSubsetOf(free) {
++		return fmt.Errorf("cannot resize pod UID %s: CPUs %s are no longer free", pending.PodUID, taken.Difference(free))
++	}
++	return nil
++}
++
++// buildPendingResizeLocked returns the pending resize that commits the transaction,
++// and false if the transaction changes no assignment.
++//
++// It fails if the transaction deleted an assignment of the pod. The commit can
++// only change assignments, and the rest of such a transaction must not be
++// committed either: the CPUs of the deleted assignment would stay assigned,
++// although the transaction may have given them to another container of the pod.
++// The caller must hold m.Mutex.
++func (m *manager) buildPendingResizeLocked(tx *resizeTransaction, pod *v1.Pod) (state.PendingResize, bool, error) {
++	pending := state.PendingResize{PodUID: tx.podUID}
++	for containerName := range m.state.GetCPUAssignments()[tx.podUID] {
++		if _, ok := tx.scratch.GetCPUSet(tx.podUID, containerName); !ok {
++			return pending, false, fmt.Errorf("cannot resize pod UID %s: the resize transaction deleted the assignment of container %s", tx.podUID, containerName)
++		}
++	}
++	if _, ok := m.state.GetPodCPUSet(tx.podUID); ok {
++		if _, ok := tx.scratch.GetPodCPUSet(tx.podUID); !ok {
++			return pending, false, fmt.Errorf("cannot resize pod UID %s: the resize transaction deleted the pod-level assignment", tx.podUID)
++		}
++	}
++	for container := range podutil.ContainerIter(&pod.Spec, podutil.InitContainers|podutil.Containers) {
++		containerTarget, ok := tx.scratch.GetCPUSet(tx.podUID, container.Name)
++		if !ok {
++			// The container has no assignment.
++			continue
++		}
++		if containerCurrent, _ := m.state.GetCPUSet(tx.podUID, container.Name); containerCurrent.Equals(containerTarget) {
++			continue
++		}
++		if pending.ContainerCPUSets == nil {
++			pending.ContainerCPUSets = make(map[string]cpuset.CPUSet)
++		}
++		pending.ContainerCPUSets[container.Name] = containerTarget
++	}
++	if podTarget, ok := tx.scratch.GetPodCPUSet(tx.podUID); ok {
++		if podCurrent, _ := m.state.GetPodCPUSet(tx.podUID); !podCurrent.Equals(podTarget) {
++			pending.PodCPUSet = &podTarget
++		}
++	}
++	return pending, len(pending.ContainerCPUSets) > 0 || pending.PodCPUSet != nil, nil
++}
++
++// getResizeTransactionLocked returns the resize transaction of the pod, or nil if
++// nothing was prepared for it. The caller must hold m.Mutex.
++func (m *manager) getResizeTransactionLocked(pod *v1.Pod) (*resizeTransaction, error) {
++	if m.pendingResize == nil {
++		return nil, nil
++	}
++	if m.pendingResize.podUID != string(pod.UID) {
++		return nil, fmt.Errorf("the resize transaction in progress belongs to pod UID %s, not to pod %s (UID %s)", m.pendingResize.podUID, klog.KObj(pod), pod.UID)
++	}
++	return m.pendingResize, nil
++}
++
++// cloneState returns an in-memory copy of the state.
++func cloneState(logger klog.Logger, s state.Reader) state.State {
++	c := state.NewMemoryState(logger)
++	c.SetCPUAssignments(s.GetCPUAssignments())
++	c.SetPodCPUAssignments(s.GetPodCPUAssignments())
++	c.SetCPUBaselines(s.GetCPUBaselines())
++	c.SetDefaultCPUSet(s.GetDefaultCPUSet())
++	return c
++}
+diff --git a/pkg/kubelet/cm/cpumanager/admit_transaction_test.go b/pkg/kubelet/cm/cpumanager/admit_transaction_test.go
+new file mode 100644
+index 0000000000000..d161a7d8b5c0c
+--- /dev/null
++++ b/pkg/kubelet/cm/cpumanager/admit_transaction_test.go
+@@ -0,0 +1,722 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package cpumanager
++
++import (
++	"runtime"
++	"slices"
++	"testing"
++
++	"github.com/stretchr/testify/require"
++	v1 "k8s.io/api/core/v1"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/types"
++	utilfeature "k8s.io/apiserver/pkg/util/feature"
++	featuregatetesting "k8s.io/component-base/featuregate/testing"
++	"k8s.io/klog/v2"
++	"k8s.io/ktesting"
++
++	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
++	pkgfeatures "k8s.io/kubernetes/pkg/features"
++	"k8s.io/kubernetes/pkg/kubelet/cm/containermap"
++	"k8s.io/kubernetes/pkg/kubelet/cm/cpumanager/state"
++	"k8s.io/kubernetes/pkg/kubelet/cm/topologymanager"
++	"k8s.io/kubernetes/pkg/kubelet/lifecycle"
++	"k8s.io/utils/cpuset"
++)
++
++// resizingPolicy assigns the CPUs in resized to the containers it allocates,
++// and the CPUs in resizedPod to the pods it allocates, moving the difference
++// between them and the default CPU set. It returns the CPUs of the containers
++// it removes to the default CPU set, except for the CPUs that other containers
++// of the pod share with them.
++type resizingPolicy struct {
++	mockPolicy
++	resized    map[string]cpuset.CPUSet
++	resizedPod cpuset.CPUSet
++	// hintsSaw records the CPUs of the pod visible to each GetTopologyHints call.
++	hintsSaw []cpuset.CPUSet
++	// hintStates records the state given to each GetTopologyHints and
++	// GetPodTopologyHints call.
++	hintStates []state.Reader
++}
++
++func (p *resizingPolicy) Allocate(_ klog.Logger, s state.State, pod *v1.Pod, container *v1.Container, _ lifecycle.Operation) error {
++	target, ok := p.resized[container.Name]
++	if !ok {
++		return nil
++	}
++	current, _ := s.GetCPUSet(string(pod.UID), container.Name)
++	s.SetCPUSet(string(pod.UID), container.Name, target)
++	s.SetDefaultCPUSet(s.GetDefaultCPUSet().Union(current.Difference(target)).Difference(target))
++	return nil
++}
++
++func (p *resizingPolicy) AllocatePod(_ klog.Logger, s state.State, pod *v1.Pod, _ lifecycle.Operation) error {
++	if p.resizedPod.IsEmpty() {
++		return nil
++	}
++	current, _ := s.GetPodCPUSet(string(pod.UID))
++	s.SetPodCPUSet(string(pod.UID), p.resizedPod)
++	s.SetDefaultCPUSet(s.GetDefaultCPUSet().Union(current.Difference(p.resizedPod)).Difference(p.resizedPod))
++	return nil
++}
++
++func (p *resizingPolicy) RemoveContainer(_ klog.Logger, s state.State, podUID string, containerName string) error {
++	released, ok := s.GetCPUSet(podUID, containerName)
++	if !ok {
++		return nil
++	}
++	s.Delete(podUID, containerName)
++	if podSet, ok := s.GetPodCPUSet(podUID); ok {
++		// The pod-level CPUs are released with the last container of the pod.
++		if len(s.GetCPUAssignments()[podUID]) > 0 {
++			return nil
++		}
++		s.DeletePod(podUID)
++		released = podSet
++	}
++	released = released.Difference(assignedPodCPUs(s, podUID))
++	s.SetDefaultCPUSet(s.GetDefaultCPUSet().Union(released))
++	return nil
++}
++
++func (p *resizingPolicy) GetTopologyHints(_ klog.Logger, s state.State, pod *v1.Pod, _ *v1.Container, _ lifecycle.Operation) map[string][]topologymanager.TopologyHint {
++	p.hintsSaw = append(p.hintsSaw, assignedPodCPUs(s, string(pod.UID)))
++	p.hintStates = append(p.hintStates, s)
++	return nil
++}
++
++func (p *resizingPolicy) GetPodTopologyHints(_ klog.Logger, s state.State, _ *v1.Pod, _ lifecycle.Operation) map[string][]topologymanager.TopologyHint {
++	p.hintStates = append(p.hintStates, s)
++	return nil
++}
++
++// assignedPodCPUs returns all the CPUs assigned to the pod and its containers.
++func assignedPodCPUs(s state.Reader, podUID string) cpuset.CPUSet {
++	cpus, _ := s.GetPodCPUSet(podUID)
++	for _, cset := range s.GetCPUAssignments()[podUID] {
++		cpus = cpus.Union(cset)
++	}
++	return cpus
++}
++
++// writeRecordingState records the writes to the state.
++type writeRecordingState struct {
++	state.State
++	writes []string
++}
++
++func (s *writeRecordingState) SetCPUSet(podUID string, containerName string, cset cpuset.CPUSet) {
++	s.writes = append(s.writes, "SetCPUSet")
++	s.State.SetCPUSet(podUID, containerName, cset)
++}
++
++func (s *writeRecordingState) SetDefaultCPUSet(cset cpuset.CPUSet) {
++	s.writes = append(s.writes, "SetDefaultCPUSet")
++	s.State.SetDefaultCPUSet(cset)
++}
++
++func (s *writeRecordingState) SetCPUAssignments(a state.ContainerCPUAssignments) {
++	s.writes = append(s.writes, "SetCPUAssignments")
++	s.State.SetCPUAssignments(a)
++}
++
++func (s *writeRecordingState) Delete(podUID string, containerName string) {
++	s.writes = append(s.writes, "Delete")
++	s.State.Delete(podUID, containerName)
++}
++
++func (s *writeRecordingState) ClearState() {
++	s.writes = append(s.writes, "ClearState")
++	s.State.ClearState()
++}
++
++func (s *writeRecordingState) SetPodCPUSet(podUID string, cset cpuset.CPUSet) {
++	s.writes = append(s.writes, "SetPodCPUSet")
++	s.State.SetPodCPUSet(podUID, cset)
++}
++
++func (s *writeRecordingState) SetPodCPUAssignments(a state.PodCPUAssignments) {
++	s.writes = append(s.writes, "SetPodCPUAssignments")
++	s.State.SetPodCPUAssignments(a)
++}
++
++func (s *writeRecordingState) DeletePod(podUID string) {
++	s.writes = append(s.writes, "DeletePod")
++	s.State.DeletePod(podUID)
++}
++
++func (s *writeRecordingState) SetCPUBaselines(a state.ContainerCPUBaselines) {
++	s.writes = append(s.writes, "SetCPUBaselines")
++	s.State.SetCPUBaselines(a)
++}
++
++func (s *writeRecordingState) CommitPendingResize(pending state.PendingResize) {
++	s.writes = append(s.writes, "CommitPendingResize")
++	s.State.CommitPendingResize(pending)
++}
++
++const otherPodUID = "other-pod"
++
++func newResizeTestPod(uid types.UID) *v1.Pod {
++	return &v1.Pod{
++		ObjectMeta: metav1.ObjectMeta{UID: uid, Name: string(uid), Namespace: "ns"},
++		Spec:       v1.PodSpec{Containers: []v1.Container{{Name: "c1"}, {Name: "c2"}}},
++	}
++}
++
++// newResizeTestManager returns a manager where the pod has c1={1,2} and
++// c2={3}, another pod has {7} and {4,5,6} are free. All these pods are active.
++func newResizeTestManager(logger klog.Logger, policy Policy, pods ...*v1.Pod) *manager {
++	s := state.NewMemoryState(logger)
++	s.SetCPUSet(string(pods[0].UID), "c1", cpuset.New(1, 2))
++	s.SetCPUSet(string(pods[0].UID), "c2", cpuset.New(3))
++	s.SetCPUSet(otherPodUID, "c", cpuset.New(7))
++	s.SetDefaultCPUSet(cpuset.New(4, 5, 6))
++	otherPod := &v1.Pod{
++		ObjectMeta: metav1.ObjectMeta{UID: otherPodUID, Name: otherPodUID, Namespace: "ns"},
++		Spec:       v1.PodSpec{Containers: []v1.Container{{Name: "c"}}},
++	}
++	return &manager{
++		policy:          policy,
++		state:           s,
++		lastUpdateState: state.NewMemoryState(logger),
++		containerMap:    containermap.NewContainerMap(),
++		sourcesReady:    &sourcesReadyStub{},
++		activePods:      func() []*v1.Pod { return append([]*v1.Pod{otherPod}, pods...) },
++	}
++}
++
++func TestResizeAdmitTransaction(t *testing.T) {
++	tests := []struct {
++		name    string
++		resized map[string]cpuset.CPUSet
++		// between changes the state after the resize is prepared, as other pods would.
++		between       func(s state.State)
++		result        lifecycle.AdmitResult
++		expectC1      cpuset.CPUSet
++		expectC2      cpuset.CPUSet
++		expectDefault cpuset.CPUSet
++		// expectCommit tells whether the resize is written to the state.
++		expectCommit bool
++	}{
++		{
++			name:          "scale up is committed",
++			resized:       map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2, 4)},
++			result:        lifecycle.AdmitSuccess,
++			expectC1:      cpuset.New(1, 2, 4),
++			expectC2:      cpuset.New(3),
++			expectDefault: cpuset.New(5, 6),
++			expectCommit:  true,
++		},
++		{
++			name:          "scale down is committed",
++			resized:       map[string]cpuset.CPUSet{"c1": cpuset.New(1)},
++			result:        lifecycle.AdmitSuccess,
++			expectC1:      cpuset.New(1),
++			expectC2:      cpuset.New(3),
++			expectDefault: cpuset.New(2, 4, 5, 6),
++			expectCommit:  true,
++		},
++		{
++			name:          "a failure leaves the state untouched",
++			resized:       map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2, 4)},
++			result:        lifecycle.AdmitFailure,
++			expectC1:      cpuset.New(1, 2),
++			expectC2:      cpuset.New(3),
++			expectDefault: cpuset.New(4, 5, 6),
++		},
++		{
++			name:    "the commit keeps the CPUs released meanwhile",
++			resized: map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2, 4)},
++			between: func(s state.State) {
++				s.Delete(otherPodUID, "c")
++				s.SetDefaultCPUSet(s.GetDefaultCPUSet().Union(cpuset.New(7)))
++			},
++			result:        lifecycle.AdmitSuccess,
++			expectC1:      cpuset.New(1, 2, 4),
++			expectC2:      cpuset.New(3),
++			expectDefault: cpuset.New(5, 6, 7),
++			expectCommit:  true,
++		},
++		{
++			name:    "a CPU taken meanwhile leaves the assignment unchanged",
++			resized: map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2, 4)},
++			between: func(s state.State) {
++				s.SetCPUSet(otherPodUID, "c", cpuset.New(4, 7))
++				s.SetDefaultCPUSet(s.GetDefaultCPUSet().Difference(cpuset.New(4)))
++			},
++			result:        lifecycle.AdmitSuccess,
++			expectC1:      cpuset.New(1, 2),
++			expectC2:      cpuset.New(3),
++			expectDefault: cpuset.New(5, 6),
++		},
++	}
++
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			logger, ctx := ktesting.NewTestContext(t)
++			pod := newResizeTestPod("pod")
++			policy := &resizingPolicy{resized: tc.resized}
++			m := newResizeTestManager(logger, policy, pod)
++
++			for container := range podutil.ContainerIter(&pod.Spec, podutil.InitContainers|podutil.Containers) {
++				m.GetTopologyHints(logger, pod, container, lifecycle.UpdateOperation)
++				require.NoError(t, m.Allocate(ctx, pod, container, lifecycle.UpdateOperation))
++			}
++			c1, _ := m.State().GetCPUSet(string(pod.UID), "c1")
++			require.True(t, c1.Equals(cpuset.New(1, 2)), "the resize must not change the state before it is committed, c1 is %s", c1)
++			require.Len(t, policy.hintsSaw, len(pod.Spec.Containers), "the hints of every container must reach the policy")
++			// c2 keeps {3}, and its hints see c1 as prepared by the resize.
++			prepared := tc.resized["c1"].Union(cpuset.New(3))
++			require.True(t, policy.hintsSaw[1].Equals(prepared), "the hints of c2 must see what was prepared for c1, expected %s, saw %s", prepared, policy.hintsSaw[1])
++			for _, s := range policy.hintStates {
++				require.NotSame(t, m.State(), s, "the hints of a resize must not be computed on the state")
++			}
++
++			if tc.between != nil {
++				tc.between(m.state)
++			}
++			recorder := &writeRecordingState{State: m.state}
++			m.state = recorder
++			m.CompleteAdmit(ctx, pod, lifecycle.UpdateOperation, tc.result)
++			if tc.expectCommit {
++				require.Equal(t, []string{"CommitPendingResize"}, recorder.writes, "the commit must write the state once")
++			} else {
++				require.Empty(t, recorder.writes, "the state must not be written")
++			}
++
++			c1, _ = m.State().GetCPUSet(string(pod.UID), "c1")
++			require.True(t, tc.expectC1.Equals(c1), "expected c1 %s, got %s", tc.expectC1, c1)
++			c2, _ := m.State().GetCPUSet(string(pod.UID), "c2")
++			require.True(t, tc.expectC2.Equals(c2), "expected c2 %s, got %s", tc.expectC2, c2)
++			require.True(t, tc.expectDefault.Equals(m.state.GetDefaultCPUSet()), "expected default %s, got %s", tc.expectDefault, m.state.GetDefaultCPUSet())
++			require.Nil(t, m.pendingResize, "CompleteAdmit must end the transaction")
++		})
++	}
++}
++
++func TestResizeAdmitTransactionPodLevel(t *testing.T) {
++	tests := []struct {
++		name          string
++		resizedPod    cpuset.CPUSet
++		result        lifecycle.AdmitResult
++		expectPod     cpuset.CPUSet
++		expectDefault cpuset.CPUSet
++	}{
++		{
++			name:          "scale up is committed",
++			resizedPod:    cpuset.New(1, 2, 3, 4, 5),
++			result:        lifecycle.AdmitSuccess,
++			expectPod:     cpuset.New(1, 2, 3, 4, 5),
++			expectDefault: cpuset.New(6),
++		},
++		{
++			name:          "scale down is committed",
++			resizedPod:    cpuset.New(1, 2, 3),
++			result:        lifecycle.AdmitSuccess,
++			expectPod:     cpuset.New(1, 2, 3),
++			expectDefault: cpuset.New(4, 5, 6),
++		},
++		{
++			name:          "a failed scale up leaves the state untouched",
++			resizedPod:    cpuset.New(1, 2, 3, 4, 5),
++			result:        lifecycle.AdmitFailure,
++			expectPod:     cpuset.New(1, 2, 3, 4),
++			expectDefault: cpuset.New(5, 6),
++		},
++	}
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			logger, ctx := ktesting.NewTestContext(t)
++			pod := newResizeTestPod("pod")
++			policy := &resizingPolicy{resizedPod: tc.resizedPod}
++			m := newResizeTestManager(logger, policy, pod)
++			// The pod-level assignment holds the CPUs of its containers and CPU 4,
++			// which none of them uses.
++			m.state.SetPodCPUSet(string(pod.UID), cpuset.New(1, 2, 3, 4))
++			m.state.SetDefaultCPUSet(cpuset.New(5, 6))
++
++			m.GetPodTopologyHints(logger, pod, lifecycle.UpdateOperation)
++			require.NoError(t, m.AllocatePod(logger, pod, lifecycle.UpdateOperation))
++			podSet, _ := m.State().GetPodCPUSet(string(pod.UID))
++			require.True(t, podSet.Equals(cpuset.New(1, 2, 3, 4)), "the resize must not change the state before it is committed, the pod has %s", podSet)
++			require.Len(t, policy.hintStates, 1, "GetPodTopologyHints must reach the policy")
++			require.Same(t, m.pendingResize.scratch, policy.hintStates[0], "the pod hints of a resize must be computed on the scratch state")
++
++			m.CompleteAdmit(ctx, pod, lifecycle.UpdateOperation, tc.result)
++
++			podSet, _ = m.State().GetPodCPUSet(string(pod.UID))
++			require.True(t, tc.expectPod.Equals(podSet), "expected pod %s, got %s", tc.expectPod, podSet)
++			require.True(t, tc.expectDefault.Equals(m.state.GetDefaultCPUSet()), "expected default %s, got %s", tc.expectDefault, m.state.GetDefaultCPUSet())
++			require.Nil(t, m.pendingResize, "CompleteAdmit must end the transaction")
++		})
++	}
++}
++
++// TestResizeAdmitTransactionContainerRemoved checks that the commit does not
++// restore an assignment that was removed from the state after the resize of
++// its pod was prepared, as when the pod terminates during the admission.
++func TestResizeAdmitTransactionContainerRemoved(t *testing.T) {
++	tests := []struct {
++		name string
++		// resized and resizedPod are the resize prepared by the policy.
++		resized    map[string]cpuset.CPUSet
++		resizedPod cpuset.CPUSet
++		// podLevel gives the pod the pod-level assignment {1,2,3,4}, which
++		// leaves {5,6} free.
++		podLevel bool
++		// initContainers gives the pod the init container init={1,2}, which
++		// shares its CPUs with c1, and the restartable init container
++		// sidecar={4}, which leaves {5,6} free.
++		initContainers bool
++		// active are the containers still in the spec of the pod when the stale
++		// state is removed. The pod is not active anymore if there are none.
++		active []string
++		result lifecycle.AdmitResult
++		// expect are the assignments of the containers of the pod. A container
++		// that is not listed must have no assignment.
++		expect        map[string]cpuset.CPUSet
++		expectDefault cpuset.CPUSet
++		// expectCommit tells whether the resize is written to the state.
++		expectCommit bool
++	}{
++		{
++			name:          "a pod that is not active anymore is not restored",
++			resized:       map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2, 4)},
++			result:        lifecycle.AdmitSuccess,
++			expectDefault: cpuset.New(1, 2, 3, 4, 5, 6),
++		},
++		{
++			name:          "a removed container is not restored, the resize of the other one is committed",
++			resized:       map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2, 4)},
++			active:        []string{"c1"},
++			result:        lifecycle.AdmitSuccess,
++			expect:        map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2, 4)},
++			expectDefault: cpuset.New(3, 5, 6),
++			expectCommit:  true,
++		},
++		{
++			name:          "a failure keeps the removal",
++			resized:       map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2, 4)},
++			active:        []string{"c1"},
++			result:        lifecycle.AdmitFailure,
++			expect:        map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2)},
++			expectDefault: cpuset.New(3, 4, 5, 6),
++		},
++		{
++			name:          "the pod-level assignment of a pod that is not active anymore is not restored",
++			resizedPod:    cpuset.New(1, 2, 3, 4, 5),
++			podLevel:      true,
++			result:        lifecycle.AdmitSuccess,
++			expectDefault: cpuset.New(1, 2, 3, 4, 5, 6),
++		},
++		{
++			name:           "the init containers of a pod that is not active anymore are not restored",
++			resized:        map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2, 5), "sidecar": cpuset.New(4, 6)},
++			initContainers: true,
++			result:         lifecycle.AdmitSuccess,
++			expectDefault:  cpuset.New(1, 2, 3, 4, 5, 6),
++		},
++		{
++			name:           "a removed init container is not restored, the CPUs it shares stay assigned",
++			resized:        map[string]cpuset.CPUSet{"sidecar": cpuset.New(4, 6)},
++			initContainers: true,
++			active:         []string{"sidecar", "c1", "c2"},
++			result:         lifecycle.AdmitSuccess,
++			expect: map[string]cpuset.CPUSet{
++				"sidecar": cpuset.New(4, 6),
++				"c1":      cpuset.New(1, 2),
++				"c2":      cpuset.New(3),
++			},
++			expectDefault: cpuset.New(5),
++			expectCommit:  true,
++		},
++		{
++			name:           "the pod-level assignment of a pod with init containers that is not active anymore is not restored",
++			resizedPod:     cpuset.New(1, 2, 3, 4, 5),
++			podLevel:       true,
++			initContainers: true,
++			result:         lifecycle.AdmitSuccess,
++			expectDefault:  cpuset.New(1, 2, 3, 4, 5, 6),
++		},
++	}
++
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			logger, ctx := ktesting.NewTestContext(t)
++			pod := newResizeTestPod("pod")
++			podUID := string(pod.UID)
++			m := newResizeTestManager(logger, &resizingPolicy{resized: tc.resized, resizedPod: tc.resizedPod}, pod)
++			if tc.initContainers {
++				restartAlways := v1.ContainerRestartPolicyAlways
++				pod.Spec.InitContainers = []v1.Container{{Name: "init"}, {Name: "sidecar", RestartPolicy: &restartAlways}}
++				m.state.SetCPUSet(podUID, "init", cpuset.New(1, 2))
++				m.state.SetCPUSet(podUID, "sidecar", cpuset.New(4))
++				m.state.SetDefaultCPUSet(cpuset.New(5, 6))
++			}
++			if tc.podLevel {
++				m.state.SetPodCPUSet(podUID, cpuset.New(1, 2, 3, 4))
++				m.state.SetDefaultCPUSet(cpuset.New(5, 6))
++			}
++
++			require.NoError(t, m.AllocatePod(logger, pod, lifecycle.UpdateOperation))
++			for container := range podutil.ContainerIter(&pod.Spec, podutil.InitContainers|podutil.Containers) {
++				require.NoError(t, m.Allocate(ctx, pod, container, lifecycle.UpdateOperation))
++			}
++			require.NotNil(t, m.pendingResize, "the resize must be prepared")
++
++			// The stale state is removed before the admission is completed.
++			activePods := m.activePods
++			m.activePods = func() []*v1.Pod {
++				var active []*v1.Pod
++				for _, p := range activePods() {
++					if p.UID != pod.UID {
++						active = append(active, p)
++						continue
++					}
++					if len(tc.active) == 0 {
++						continue
++					}
++					p = p.DeepCopy()
++					removed := func(c v1.Container) bool { return !slices.Contains(tc.active, c.Name) }
++					p.Spec.InitContainers = slices.DeleteFunc(p.Spec.InitContainers, removed)
++					p.Spec.Containers = slices.DeleteFunc(p.Spec.Containers, removed)
++					active = append(active, p)
++				}
++				return active
++			}
++			m.removeStaleState(logger)
++
++			recorder := &writeRecordingState{State: m.state}
++			m.state = recorder
++			m.CompleteAdmit(ctx, pod, lifecycle.UpdateOperation, tc.result)
++			if tc.expectCommit {
++				require.Equal(t, []string{"CommitPendingResize"}, recorder.writes, "the commit must write the state once")
++			} else {
++				require.Empty(t, recorder.writes, "the state must not be written")
++			}
++
++			for container := range podutil.ContainerIter(&pod.Spec, podutil.InitContainers|podutil.Containers) {
++				cset, ok := m.State().GetCPUSet(podUID, container.Name)
++				expected, assigned := tc.expect[container.Name]
++				if !assigned {
++					require.False(t, ok, "%s must have no assignment, got %s", container.Name, cset)
++					continue
++				}
++				require.True(t, ok && expected.Equals(cset), "expected %s %s, got %s", container.Name, expected, cset)
++			}
++			podSet, ok := m.State().GetPodCPUSet(podUID)
++			require.False(t, ok, "the pod must have no pod-level assignment, got %s", podSet)
++			require.True(t, tc.expectDefault.Equals(m.State().GetDefaultCPUSet()), "expected default %s, got %s", tc.expectDefault, m.State().GetDefaultCPUSet())
++			require.Nil(t, m.pendingResize, "CompleteAdmit must end the transaction")
++		})
++	}
++}
++
++// TestResizeAdmitTransactionDeletedAssignment checks that a resize is not
++// committed, not even in part, if an assignment of the pod was deleted on the
++// scratch state, which the commit does not support.
++func TestResizeAdmitTransactionDeletedAssignment(t *testing.T) {
++	tests := []struct {
++		name string
++		// podLevel gives the pod the pod-level assignment {1,2,3,4}, which
++		// leaves {5,6} free.
++		podLevel bool
++		// deleteAssignment deletes an assignment of the pod on the scratch
++		// state, as a policy could do while it allocates the resize.
++		deleteAssignment func(scratch state.State, podUID string)
++	}{
++		{
++			name:             "a container assignment",
++			deleteAssignment: func(scratch state.State, podUID string) { scratch.Delete(podUID, "c2") },
++		},
++		{
++			name:             "the pod-level assignment",
++			podLevel:         true,
++			deleteAssignment: func(scratch state.State, podUID string) { scratch.DeletePod(podUID) },
++		},
++	}
++
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			logger, ctx := ktesting.NewTestContext(t)
++			pod := newResizeTestPod("pod")
++			podUID := string(pod.UID)
++			m := newResizeTestManager(logger, &resizingPolicy{resized: map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2, 4)}}, pod)
++			if tc.podLevel {
++				m.state.SetPodCPUSet(podUID, cpuset.New(1, 2, 3, 4))
++				m.state.SetDefaultCPUSet(cpuset.New(5, 6))
++			}
++
++			require.NoError(t, m.AllocatePod(logger, pod, lifecycle.UpdateOperation))
++			for container := range podutil.ContainerIter(&pod.Spec, podutil.InitContainers|podutil.Containers) {
++				require.NoError(t, m.Allocate(ctx, pod, container, lifecycle.UpdateOperation))
++			}
++			require.NotNil(t, m.pendingResize, "the resize must be prepared")
++			tc.deleteAssignment(m.pendingResize.scratch, podUID)
++
++			recorder := &writeRecordingState{State: m.state}
++			m.state = recorder
++			m.CompleteAdmit(ctx, pod, lifecycle.UpdateOperation, lifecycle.AdmitSuccess)
++			require.Empty(t, recorder.writes, "the state must not be written")
++			cset, _ := m.State().GetCPUSet(podUID, "c1")
++			require.True(t, cpuset.New(1, 2).Equals(cset), "expected c1 1-2, got %s", cset)
++			require.Nil(t, m.pendingResize, "CompleteAdmit must end the transaction")
++		})
++	}
++}
++
++// TestCompleteAdmitEndsTransaction checks that the next resize admission of the
++// pod starts from the state, not from the scratch state of the completed one.
++func TestCompleteAdmitEndsTransaction(t *testing.T) {
++	for _, result := range []lifecycle.AdmitResult{lifecycle.AdmitSuccess, lifecycle.AdmitFailure} {
++		t.Run(string(result), func(t *testing.T) {
++			logger, ctx := ktesting.NewTestContext(t)
++			pod := newResizeTestPod("pod")
++			policy := &resizingPolicy{resized: map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2, 4)}}
++			m := newResizeTestManager(logger, policy, pod)
++			m.GetTopologyHints(logger, pod, &pod.Spec.Containers[0], lifecycle.UpdateOperation)
++			require.NoError(t, m.Allocate(ctx, pod, &pod.Spec.Containers[0], lifecycle.UpdateOperation))
++			m.CompleteAdmit(ctx, pod, lifecycle.UpdateOperation, result)
++
++			m.GetTopologyHints(logger, pod, &pod.Spec.Containers[0], lifecycle.UpdateOperation)
++			require.Len(t, policy.hintStates, 2, "the hints must reach the policy")
++			require.NotSame(t, policy.hintStates[0], policy.hintStates[1], "the next admission must not reuse the scratch state of the completed one")
++			expected := assignedPodCPUs(m.State(), string(pod.UID))
++			require.True(t, policy.hintsSaw[1].Equals(expected), "the next admission must start from the state %s, saw %s", expected, policy.hintsSaw[1])
++		})
++	}
++}
++
++// TestResizeAdmitTransactionOfAnotherPod is a defensive test of conditions that
++// should never happen: the allocation manager admits one pod at a time and
++// completes every admission before it starts the next one. If a transaction is
++// left uncompleted anyway, the next admission of another pod discards it without
++// applying it, both when it starts a transaction and when it is only completed.
++// As it checks the transaction itself, it reads the internal fields of the manager.
++func TestResizeAdmitTransactionOfAnotherPod(t *testing.T) {
++	for _, result := range []lifecycle.AdmitResult{lifecycle.AdmitSuccess, lifecycle.AdmitFailure} {
++		t.Run(string(result), func(t *testing.T) {
++			logger, ctx := ktesting.NewTestContext(t)
++			pod := newResizeTestPod("pod")
++			another := newResizeTestPod("another")
++			m := newResizeTestManager(logger, &resizingPolicy{resized: map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2, 4)}}, pod, another)
++
++			require.NoError(t, m.Allocate(ctx, pod, &pod.Spec.Containers[0], lifecycle.UpdateOperation))
++			// The transaction of pod is never completed, so the one of another replaces it.
++			require.NoError(t, m.Allocate(ctx, another, &another.Spec.Containers[1], lifecycle.UpdateOperation))
++			require.Equal(t, string(another.UID), m.pendingResize.podUID)
++
++			// The transaction of another is never completed either, so completing
++			// an admission of pod discards it.
++			recorder := &writeRecordingState{State: m.state}
++			m.state = recorder
++			m.CompleteAdmit(ctx, pod, lifecycle.UpdateOperation, result)
++			require.Nil(t, m.pendingResize, "the stale transaction must be discarded")
++			require.Empty(t, recorder.writes, "the discarded resize must not be committed")
++
++			c1, _ := m.State().GetCPUSet(string(pod.UID), "c1")
++			require.True(t, c1.Equals(cpuset.New(1, 2)), "the discarded resize must not be committed, c1 is %s", c1)
++		})
++	}
++}
++
++func TestAddAdmitWithoutTransaction(t *testing.T) {
++	logger, ctx := ktesting.NewTestContext(t)
++	pod := newResizeTestPod("pod")
++	policy := &resizingPolicy{resized: map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2, 4)}}
++	m := newResizeTestManager(logger, policy, pod)
++
++	m.GetTopologyHints(logger, pod, &pod.Spec.Containers[0], lifecycle.AddOperation)
++	m.GetPodTopologyHints(logger, pod, lifecycle.AddOperation)
++	require.Len(t, policy.hintStates, 2, "the hints must reach the policy")
++	for _, s := range policy.hintStates {
++		require.Same(t, m.State(), s, "the hints of an added pod must be computed on the state")
++	}
++	require.NoError(t, m.Allocate(ctx, pod, &pod.Spec.Containers[0], lifecycle.AddOperation))
++	require.Nil(t, m.pendingResize)
++	c1, _ := m.state.GetCPUSet(string(pod.UID), "c1")
++	require.True(t, c1.Equals(cpuset.New(1, 2, 4)), "the allocation must be applied to the state, c1 is %s", c1)
++
++	m.CompleteAdmit(ctx, pod, lifecycle.AddOperation, lifecycle.AdmitSuccess)
++	m.CompleteAdmit(ctx, pod, lifecycle.AddOperation, lifecycle.AdmitFailure)
++	c1, _ = m.State().GetCPUSet(string(pod.UID), "c1")
++	require.True(t, c1.Equals(cpuset.New(1, 2, 4)), "the transaction must not change the allocation, c1 is %s", c1)
++}
++
++// TestCompleteAdmitWithoutTransaction completes the admission of a resize for
++// which nothing was prepared, as when an earlier admit handler rejects the pod.
++func TestCompleteAdmitWithoutTransaction(t *testing.T) {
++	for _, result := range []lifecycle.AdmitResult{lifecycle.AdmitSuccess, lifecycle.AdmitFailure} {
++		t.Run(string(result), func(t *testing.T) {
++			logger, ctx := ktesting.NewTestContext(t)
++			pod := newResizeTestPod("pod")
++			m := newResizeTestManager(logger, &resizingPolicy{}, pod)
++			recorder := &writeRecordingState{State: m.state}
++			m.state = recorder
++
++			m.CompleteAdmit(ctx, pod, lifecycle.UpdateOperation, result)
++
++			require.Empty(t, recorder.writes, "the state must not be written")
++			c1, _ := m.State().GetCPUSet(string(pod.UID), "c1")
++			require.True(t, c1.Equals(cpuset.New(1, 2)), "expected c1 to keep its CPUs, got %s", c1)
++			require.True(t, m.State().GetDefaultCPUSet().Equals(cpuset.New(4, 5, 6)), "expected default 4-6, got %s", m.State().GetDefaultCPUSet())
++		})
++	}
++}
++
++// TestResizeWithStaticPolicyChangesNothing checks that this transaction alone
++// does not change the behavior: the static policy handles only the add
++// operation and skips an update, so admitting a resize leaves the state exactly
++// as before. The exclusive CPU resize of KEP-5554 will have to adapt this test.
++func TestResizeWithStaticPolicyChangesNothing(t *testing.T) {
++	if runtime.GOOS == "windows" {
++		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.WindowsCPUAndMemoryAffinity, true)
++	}
++
++	for _, result := range []lifecycle.AdmitResult{lifecycle.AdmitSuccess, lifecycle.AdmitFailure} {
++		t.Run(string(result), func(t *testing.T) {
++			logger, ctx := ktesting.NewTestContext(t)
++			policy, err := NewStaticPolicy(logger, topoSingleSocketHT, 1, cpuset.New(), topologymanager.NewFakeManager(logger), nil)
++			require.NoError(t, err)
++			pod := makePod("pod", "c1", "2", "2")
++			m := &manager{
++				policy:          policy,
++				state:           state.NewMemoryState(logger),
++				lastUpdateState: state.NewMemoryState(logger),
++				containerMap:    containermap.NewContainerMap(),
++				sourcesReady:    &sourcesReadyStub{},
++				activePods:      func() []*v1.Pod { return []*v1.Pod{pod} },
++			}
++			require.NoError(t, policy.Start(logger, m.state))
++			require.NoError(t, m.Allocate(ctx, pod, &pod.Spec.Containers[0], lifecycle.AddOperation))
++			c1, _ := m.State().GetCPUSet("pod", "c1")
++			require.Equal(t, 2, c1.Size(), "the pod must get exclusive CPUs, c1 is %s", c1)
++			before := cloneState(logger, m.State())
++
++			resized := makePod("pod", "c1", "4", "4")
++			m.GetTopologyHints(logger, resized, &resized.Spec.Containers[0], lifecycle.UpdateOperation)
++			require.NoError(t, m.Allocate(ctx, resized, &resized.Spec.Containers[0], lifecycle.UpdateOperation))
++			m.CompleteAdmit(ctx, resized, lifecycle.UpdateOperation, result)
++
++			require.Equal(t, before.GetCPUAssignments(), m.State().GetCPUAssignments(), "assignments")
++			require.True(t, before.GetDefaultCPUSet().Equals(m.State().GetDefaultCPUSet()), "expected default %s, got %s", before.GetDefaultCPUSet(), m.State().GetDefaultCPUSet())
++		})
++	}
++}
+diff --git a/pkg/kubelet/cm/cpumanager/cpu_manager.go b/pkg/kubelet/cm/cpumanager/cpu_manager.go
+index a284fc722880d..190ec11146f96 100644
+--- a/pkg/kubelet/cm/cpumanager/cpu_manager.go
++++ b/pkg/kubelet/cm/cpumanager/cpu_manager.go
+@@ -162,6 +162,11 @@ type manager struct {
+ 	// stateFileDirectory holds the directory where the state file for checkpoints is held.
+ 	stateFileDirectory string
+ 
++	// pendingResize is the resize admission in progress, if any. One is enough:
++	// the allocation manager admits one pod at a time and completes each
++	// admission before it starts the next one.
++	pendingResize *resizeTransaction
++
+ 	// allCPUs is the set of online CPUs as reported by the system
+ 	allCPUs cpuset.CPUSet
+ 
+@@ -285,7 +290,7 @@ func (m *manager) Allocate(ctx context.Context, p *v1.Pod, c *v1.Container, oper
+ 	defer m.Unlock()
+ 
+ 	// Call down into the policy to assign this container CPUs if required.
+-	err := m.policy.Allocate(logger, m.state, p, c, operation)
++	err := m.policy.Allocate(logger, m.admissionStateLocked(logger, p, operation), p, c, operation)
+ 	if err != nil {
+ 		logger.Error(err, "policy error")
+ 		return err
+@@ -302,7 +307,7 @@ func (m *manager) AllocatePod(logger klog.Logger, pod *v1.Pod, operation lifecyc
+ 	defer m.Unlock()
+ 
+ 	// Call down into the policy to assign this container CPUs if required.
+-	if err := m.policy.AllocatePod(logger, m.state, pod, operation); err != nil {
++	if err := m.policy.AllocatePod(logger, m.admissionStateLocked(logger, pod, operation), pod, operation); err != nil {
+ 		logger.Error(err, "AllocatePod error", "pod", klog.KObj(pod))
+ 		return err
+ 	}
+@@ -342,6 +347,7 @@ func (m *manager) policyRemoveContainerByID(logger klog.Logger, containerID stri
+ 	if err == nil {
+ 		m.lastUpdateState.Delete(podUID, containerName)
+ 		m.containerMap.RemoveByContainerID(containerID)
++		m.removeFromResizeTransactionLocked(podUID, containerName)
+ 	}
+ 
+ 	return err
+@@ -352,6 +358,7 @@ func (m *manager) policyRemoveContainerByRef(logger klog.Logger, podUID string,
+ 	if err == nil {
+ 		m.lastUpdateState.Delete(podUID, containerName)
+ 		m.containerMap.RemoveByContainerRef(podUID, containerName)
++		m.removeFromResizeTransactionLocked(podUID, containerName)
+ 	}
+ 
+ 	return err
+@@ -364,15 +371,21 @@ func (m *manager) State() state.Reader {
+ func (m *manager) GetTopologyHints(logger klog.Logger, pod *v1.Pod, container *v1.Container, operation lifecycle.Operation) map[string][]topologymanager.TopologyHint {
+ 	// Garbage collect any stranded resources before providing TopologyHints
+ 	m.removeStaleState(logger)
++	m.Lock()
++	s := m.admissionStateLocked(logger, pod, operation)
++	m.Unlock()
+ 	// Delegate to active policy
+-	return m.policy.GetTopologyHints(logger, m.state, pod, container, operation)
++	return m.policy.GetTopologyHints(logger, s, pod, container, operation)
+ }
+ 
+ func (m *manager) GetPodTopologyHints(logger klog.Logger, pod *v1.Pod, operation lifecycle.Operation) map[string][]topologymanager.TopologyHint {
+ 	// Garbage collect any stranded resources before providing TopologyHints
+ 	m.removeStaleState(logger)
++	m.Lock()
++	s := m.admissionStateLocked(logger, pod, operation)
++	m.Unlock()
+ 	// Delegate to active policy
+-	return m.policy.GetPodTopologyHints(logger, m.state, pod, operation)
++	return m.policy.GetPodTopologyHints(logger, s, pod, operation)
+ }
+ 
+ func (m *manager) GetAllocatableCPUs() cpuset.CPUSet {
+diff --git a/pkg/kubelet/cm/cpumanager/cpu_manager_test.go b/pkg/kubelet/cm/cpumanager/cpu_manager_test.go
+index 73ae1c77bad47..b7a2c4a036e0c 100644
+--- a/pkg/kubelet/cm/cpumanager/cpu_manager_test.go
++++ b/pkg/kubelet/cm/cpumanager/cpu_manager_test.go
+@@ -151,6 +151,17 @@ func (s *mockState) SetCPUBaselines(a state.ContainerCPUBaselines) {
+ 	s.baselines = a.Clone()
+ }
+ 
++func (s *mockState) CommitPendingResize(pending state.PendingResize) {
++	taken, released := state.PendingResizeDelta(s.assignments, s.podAssignments, pending)
++	for containerName, target := range pending.ContainerCPUSets {
++		s.SetCPUSet(pending.PodUID, containerName, target)
++	}
++	if pending.PodCPUSet != nil {
++		s.SetPodCPUSet(pending.PodUID, *pending.PodCPUSet)
++	}
++	s.defaultCPUSet = s.defaultCPUSet.Difference(taken).Union(released)
++}
++
+ func (s *mockState) GetCPUAssignments() state.ContainerCPUAssignments {
+ 	return s.assignments.Clone()
+ }
+diff --git a/pkg/kubelet/cm/cpumanager/policy.go b/pkg/kubelet/cm/cpumanager/policy.go
+index 012829cd06eca..cd3a297232362 100644
+--- a/pkg/kubelet/cm/cpumanager/policy.go
++++ b/pkg/kubelet/cm/cpumanager/policy.go
+@@ -29,7 +29,11 @@ import (
+ type Policy interface {
+ 	Name() string
+ 	Start(logger klog.Logger, s state.State) error
+-	// Allocate call is idempotent
++	// Allocate call is idempotent.
++	// For an update, such as a resize, s is a scratch copy of the state, which
++	// becomes effective only if the admission succeeds; until then the policy must
++	// not change anything else, such as its internal state or metrics derived from
++	// the assignments.
+ 	Allocate(logger klog.Logger, s state.State, pod *v1.Pod, container *v1.Container, operation lifecycle.Operation) error
+ 	// RemoveContainer call is idempotent
+ 	RemoveContainer(logger klog.Logger, s state.State, podUID string, containerName string) error
+@@ -42,6 +46,7 @@ type Policy interface {
+ 	// among this and other resource controllers.
+ 	GetPodTopologyHints(logger klog.Logger, s state.State, pod *v1.Pod, operation lifecycle.Operation) map[string][]topologymanager.TopologyHint
+ 	// AllocatePod is called to trigger the allocation of CPUs to a pod.
++	// For an update, the same rules as for Allocate apply.
+ 	AllocatePod(logger klog.Logger, s state.State, pod *v1.Pod, operation lifecycle.Operation) error
+ 	// GetAllocatableCPUs returns the total set of CPUs available for allocation.
+ 	GetAllocatableCPUs(m state.State) cpuset.CPUSet
+diff --git a/pkg/kubelet/cm/cpumanager/policy_static.go b/pkg/kubelet/cm/cpumanager/policy_static.go
+index e1127a24ce265..d63b5fdc64dd0 100644
+--- a/pkg/kubelet/cm/cpumanager/policy_static.go
++++ b/pkg/kubelet/cm/cpumanager/policy_static.go
+@@ -894,6 +894,8 @@ func (p *staticPolicy) Allocate(logger klog.Logger, s state.State, pod *v1.Pod,
+ 	switch operation {
+ 	case lifecycle.AddOperation:
+ 		return p.allocateForAdd(logger, s, pod, container)
++	case lifecycle.UpdateOperation:
++		return p.allocateForResize(logger, s, pod, container)
+ 	default:
+ 		logger.V(2).Info("CPU Manager container-level resource allocation skipped, operation not supported by the static CPU manager policy")
+ 		return nil
+@@ -936,8 +938,24 @@ func (p *staticPolicy) allocateForAdd(logger klog.Logger, s state.State, pod *v1
+ 	// restarted with full-pcpus-only=true, checkpointed allocations that don't
+ 	// satisfy SMT alignment are accepted to avoid disrupting running workloads.
+ 	if cset, ok := s.GetCPUSet(string(pod.UID), container.Name); ok {
++		if cset.Size() != numCPUs && utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodVerticalScalingExclusiveCPUs) {
++			// The pod is admitted again, for example after a kubelet restart,
++			// with allocated resources that differ from its CPU assignment: a
++			// resize was admitted, but its CPU assignment was not changed.
++			// Handle it as a resize, which aligns the assignment if possible;
++			// see resizeTransaction for when it may not be possible.
++			// Without InPlacePodVerticalScalingExclusiveCPUs the assignment is
++			// kept, as any other assignment present in the state.
++			logger.Info("Static policy: container already present in state with a different number of CPUs, resizing", "cpuset", cset, "requestedSize", numCPUs)
++			if err := p.allocateForResize(logger, s, pod, container); err != nil {
++				return err
++			}
++			// The resize may have changed the CPU set of the container.
++			cset, _ = s.GetCPUSet(string(pod.UID), container.Name)
++		} else {
++			logger.Info("Static policy: container already present in state, skipping")
++		}
+ 		p.updateCPUsToReuse(pod, container, cset)
+-		logger.Info("Static policy: container already present in state, skipping")
+ 		return nil
+ 	}
+ 
+@@ -966,6 +984,14 @@ func (p *staticPolicy) allocateForAdd(logger klog.Logger, s state.State, pod *v1
+ 	return nil
+ }
+ 
++// allocateForResize changes the CPU assignment of a container to its allocated
++// resources. The static policy does not support it yet, so it keeps the
++// assignment unchanged.
++func (p *staticPolicy) allocateForResize(logger klog.Logger, _ state.State, _ *v1.Pod, _ *v1.Container) error {
++	logger.V(2).Info("CPU Manager container-level resource allocation skipped, operation not supported by the static CPU manager policy")
++	return nil
++}
++
+ // getAssignedCPUsOfSiblings returns assigned cpus of given container's siblings(all containers other than the given container) in the given pod `podUID`.
+ func getAssignedCPUsOfSiblings(s state.State, podUID string, containerName string) cpuset.CPUSet {
+ 	assignments := s.GetCPUAssignments()
+@@ -1160,6 +1186,8 @@ func (p *staticPolicy) GetTopologyHints(logger klog.Logger, s state.State, pod *
+ 	switch operation {
+ 	case lifecycle.AddOperation:
+ 		return p.getTopologyHintsForAdd(logger, s, pod, container)
++	case lifecycle.UpdateOperation:
++		return p.getTopologyHintsForResize(logger, s, pod, container)
+ 	default:
+ 		logger.V(2).Info("CPU Manager container-level hint generation skipped, operation not supported by the static CPU manager policy")
+ 		return nil
+@@ -1191,6 +1219,11 @@ func (p *staticPolicy) getTopologyHintsForAdd(logger klog.Logger, s state.State,
+ 	// kubelet restart, for example.
+ 	if allocated, exists := s.GetCPUSet(string(pod.UID), container.Name); exists {
+ 		if allocated.Size() != requested {
++			if utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodVerticalScalingExclusiveCPUs) {
++				// Handled as a resize, see allocateForAdd.
++				logger.Info("CPUs already allocated to container with different number than request, generating hints for a resize", "requestedSize", requested, "allocatedSize", allocated.Size())
++				return p.getTopologyHintsForResize(logger, s, pod, container)
++			}
+ 			logger.Info("CPUs already allocated to container with different number than request", "requestedSize", requested, "allocatedSize", allocated.Size())
+ 			// An empty list of hints will be treated as a preference that cannot be satisfied.
+ 			// In definition of hints this is equal to: TopologyHint[NUMANodeAffinity: nil, Preferred: false].
+@@ -1225,11 +1258,27 @@ func (p *staticPolicy) getTopologyHintsForAdd(logger klog.Logger, s state.State,
+ 	}
+ }
+ 
++// getTopologyHintsForResize generates the hints for a resize of a container.
++// The static policy does not support resize yet, so it has no preference.
++func (p *staticPolicy) getTopologyHintsForResize(logger klog.Logger, _ state.State, _ *v1.Pod, _ *v1.Container) map[string][]topologymanager.TopologyHint {
++	logger.V(2).Info("CPU Manager container-level hint generation skipped, operation not supported by the static CPU manager policy")
++	return nil
++}
++
++// getPodTopologyHintsForResize generates the hints for a resize of a pod.
++// The static policy does not support resize yet, so it has no preference.
++func (p *staticPolicy) getPodTopologyHintsForResize(logger klog.Logger, _ state.State, _ *v1.Pod) map[string][]topologymanager.TopologyHint {
++	logger.V(2).Info("CPU Manager pod hint generation skipped, operation not supported by the static CPU manager policy")
++	return nil
++}
++
+ func (p *staticPolicy) GetPodTopologyHints(logger klog.Logger, s state.State, pod *v1.Pod, operation lifecycle.Operation) map[string][]topologymanager.TopologyHint {
+ 	logger = klog.LoggerWithValues(logger, "pod", klog.KObj(pod), "podUID", pod.UID, "operation", operation)
+ 	switch operation {
+ 	case lifecycle.AddOperation:
+ 		return p.getPodTopologyHintsForAdd(logger, s, pod)
++	case lifecycle.UpdateOperation:
++		return p.getPodTopologyHintsForResize(logger, s, pod)
+ 	default:
+ 		logger.V(2).Info("CPU Manager pod hint generation skipped, operation not supported by the static CPU manager policy")
+ 		return nil
+@@ -1333,6 +1382,16 @@ func (p *staticPolicy) getPodTopologyHintsForAdd(logger klog.Logger, s state.Sta
+ 			// kubelet restart, for example.
+ 			if allocated, exists := s.GetCPUSet(string(pod.UID), container.Name); exists {
+ 				if allocated.Size() != requestedByContainer {
++					if utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodVerticalScalingExclusiveCPUs) {
++						// Handled as a resize, see allocateForAdd.
++						// TODO(#140629): return hints that cannot be satisfied if the
++						// resize is not feasible. allocateForAdd returns before it
++						// looks at the state for a container with no exclusive CPU
++						// request, so Allocate does not reject such a pod, as it
++						// does for an update.
++						logger_.Info("CPUs already allocated to container with different number than request, generating hints for a resize", "requestedByContainer", requestedByContainer, "allocatedSize", allocated.Size())
++						return p.getPodTopologyHintsForResize(logger, s, pod)
++					}
+ 					logger_.Info("CPUs already allocated to container with different number than request", "requestedByContainer", requestedByContainer, "allocatedSize", allocated.Size())
+ 					// An empty list of hints will be treated as a preference that cannot be satisfied.
+ 					// In definition of hints this is equal to: TopologyHint[NUMANodeAffinity: nil, Preferred: false].
+diff --git a/pkg/kubelet/cm/cpumanager/policy_static_test.go b/pkg/kubelet/cm/cpumanager/policy_static_test.go
+index 8c03dcfa1407e..e601a65740f01 100644
+--- a/pkg/kubelet/cm/cpumanager/policy_static_test.go
++++ b/pkg/kubelet/cm/cpumanager/policy_static_test.go
+@@ -3708,3 +3708,81 @@ func TestStaticPolicyAdmissionRejectionType(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// TestStaticPolicyAddWithResizedAllocation checks a container admitted again
++// with allocated resources that differ from its CPU assignment, for example
++// after a kubelet restart. With InPlacePodVerticalScalingExclusiveCPUs enabled
++// it is handled as a resize. The static policy does not support resize yet, so
++// the pod is admitted with its CPU assignment unchanged. With the feature gate
++// disabled the resize path is not taken: the hints cannot be satisfied and the
++// CPU assignment is kept.
++func TestStaticPolicyAddWithResizedAllocation(t *testing.T) {
++	testCases := []struct {
++		name        string
++		pod         *v1.Pod
++		gateEnabled bool
++	}{
++		{
++			name:        "scale up",
++			pod:         makePod("pod", "c1", "4", "4"),
++			gateEnabled: true,
++		},
++		{
++			name:        "scale down",
++			pod:         makePod("pod", "c1", "1", "1"),
++			gateEnabled: true,
++		},
++		{
++			name: "scale up, feature gate disabled",
++			pod:  makePod("pod", "c1", "4", "4"),
++		},
++		{
++			name: "scale down, feature gate disabled",
++			pod:  makePod("pod", "c1", "1", "1"),
++		},
++	}
++	for _, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.InPlacePodVerticalScalingExclusiveCPUs, tc.gateEnabled)
++			ktesting.SetDefaultVerbosity(2)
++			tCtx := ktesting.Init(t, initoption.BufferLogs(true))
++			logger := tCtx.Logger()
++			policy, err := NewStaticPolicy(logger, topoSingleSocketHT, 1, cpuset.New(), topologymanager.NewFakeManager(logger), nil)
++			require.NoError(t, err)
++
++			s := state.NewMemoryState(logger)
++			s.SetCPUSet("pod", "c1", cpuset.New(1, 5))
++			s.SetDefaultCPUSet(cpuset.New(0, 2, 3, 4, 6, 7))
++			before := cloneState(logger, s)
++
++			hints := policy.GetTopologyHints(logger, s, tc.pod, &tc.pod.Spec.Containers[0], lifecycle.AddOperation)
++			podHints := policy.GetPodTopologyHints(logger, s, tc.pod, lifecycle.AddOperation)
++			if tc.gateEnabled {
++				require.Nil(t, hints, "the hints of a resize must have no preference")
++				require.Nil(t, podHints, "the pod hints of a resize must have no preference")
++			} else {
++				unsatisfiable := map[string][]topologymanager.TopologyHint{string(v1.ResourceCPU): {}}
++				require.Equal(t, unsatisfiable, hints, "the hints must not be satisfiable")
++				require.Equal(t, unsatisfiable, podHints, "the pod hints must not be satisfiable")
++			}
++			require.NoError(t, policy.Allocate(logger, s, tc.pod, &tc.pod.Spec.Containers[0], lifecycle.AddOperation))
++
++			require.Equal(t, before.GetCPUAssignments(), s.GetCPUAssignments(), "assignments")
++			require.True(t, before.GetDefaultCPUSet().Equals(s.GetDefaultCPUSet()), "expected default %s, got %s", before.GetDefaultCPUSet(), s.GetDefaultCPUSet())
++			underlier, ok := logger.GetSink().(ktesting.Underlier)
++			require.True(t, ok, "expected a ktesting LogSink, got %T", logger.GetSink())
++			logs := underlier.GetBuffer().String()
++			for _, expectedLog := range []string{
++				"CPU Manager container-level hint generation skipped, operation not supported by the static CPU manager policy",
++				"CPU Manager pod hint generation skipped, operation not supported by the static CPU manager policy",
++				"CPU Manager container-level resource allocation skipped, operation not supported by the static CPU manager policy",
++			} {
++				if tc.gateEnabled {
++					require.Contains(t, logs, expectedLog, "the resize path must be taken")
++				} else {
++					require.NotContains(t, logs, expectedLog, "the resize path must not be taken")
++				}
++			}
++		})
++	}
++}
+diff --git a/pkg/kubelet/cm/cpumanager/state/state.go b/pkg/kubelet/cm/cpumanager/state/state.go
+index 74094107e2b58..bc84a8038d5cf 100644
+--- a/pkg/kubelet/cm/cpumanager/state/state.go
++++ b/pkg/kubelet/cm/cpumanager/state/state.go
+@@ -136,6 +136,49 @@ func (as ContainerCPUBaselines) Clone() ContainerCPUBaselines {
+ 	return ret
+ }
+ 
++// PendingResize is a resize of a pod that is admitted, but not applied to the
++// state yet.
++type PendingResize struct {
++	// PodUID is the UID of the resized pod.
++	PodUID string
++	// ContainerCPUSets are the target CPU sets of the changed containers, by container name.
++	ContainerCPUSets map[string]cpuset.CPUSet
++	// PodCPUSet is the target pod-level CPU set, or nil if it does not change.
++	PodCPUSet *cpuset.CPUSet
++}
++
++func podCPUs(assignments ContainerCPUAssignments, podAssignments PodCPUAssignments, podUID string) cpuset.CPUSet {
++	cpus := podAssignments[podUID].CPUSet.Clone()
++	for _, cset := range assignments[podUID] {
++		cpus = cpus.Union(cset)
++	}
++	return cpus
++}
++
++// PendingResizeDelta compares current container and pod level assignments with
++// the pending resize of the pod and calculates which CPUs should be taken from
++// the default CPU set and which should be returned to it. It takes the
++// assignments instead of a Reader, so that the state can use it while holding
++// its lock.
++func PendingResizeDelta(assignments ContainerCPUAssignments, podAssignments PodCPUAssignments, pending PendingResize) (taken, released cpuset.CPUSet) {
++	podUID := pending.PodUID
++	before := podCPUs(assignments, podAssignments, podUID)
++	after := podAssignments[podUID].CPUSet.Clone()
++	if pending.PodCPUSet != nil {
++		after = pending.PodCPUSet.Clone()
++	}
++	for containerName, cset := range assignments[podUID] {
++		if target, ok := pending.ContainerCPUSets[containerName]; ok {
++			cset = target
++		}
++		after = after.Union(cset)
++	}
++	for _, target := range pending.ContainerCPUSets {
++		after = after.Union(target)
++	}
++	return after.Difference(before), before.Difference(after)
++}
++
+ // Reader interface used to read current cpu/pod assignment state
+ type Reader interface {
+ 	GetCPUSet(podUID string, containerName string) (cpuset.CPUSet, bool)
+@@ -166,6 +209,9 @@ type writer interface {
+ 	DeletePod(podUID string)
+ 	// SetCPUBaselines stores all container-level CPU assignments recorded at admission time, prior to any resize
+ 	SetCPUBaselines(ContainerCPUBaselines)
++	// CommitPendingResize applies the pending resize at once: the target CPU sets
++	// and the change of the default CPU set.
++	CommitPendingResize(PendingResize)
+ }
+ 
+ // State interface provides methods for tracking and setting cpu/pod assignment
+diff --git a/pkg/kubelet/cm/cpumanager/state/state_checkpoint.go b/pkg/kubelet/cm/cpumanager/state/state_checkpoint.go
+index dd58938db6ba5..cbd2b18ef2164 100644
+--- a/pkg/kubelet/cm/cpumanager/state/state_checkpoint.go
++++ b/pkg/kubelet/cm/cpumanager/state/state_checkpoint.go
+@@ -467,3 +467,15 @@ func (sc *stateCheckpoint) SetCPUBaselines(a ContainerCPUBaselines) {
+ 		sc.logger.Error(err, "Failed to store state to checkpoint")
+ 	}
+ }
++
++// CommitPendingResize applies the pending resize with a single write of the
++// checkpoint, so that a kubelet restart never sees the resize half applied.
++func (sc *stateCheckpoint) CommitPendingResize(pending PendingResize) {
++	sc.mux.Lock()
++	defer sc.mux.Unlock()
++	sc.cache.CommitPendingResize(pending)
++	err := sc.storeState()
++	if err != nil {
++		sc.logger.Error(err, "Failed to store state to checkpoint", "podUID", pending.PodUID)
++	}
++}
+diff --git a/pkg/kubelet/cm/cpumanager/state/state_checkpoint_test.go b/pkg/kubelet/cm/cpumanager/state/state_checkpoint_test.go
+index 39067e08dad67..3dc92831152d1 100644
+--- a/pkg/kubelet/cm/cpumanager/state/state_checkpoint_test.go
++++ b/pkg/kubelet/cm/cpumanager/state/state_checkpoint_test.go
+@@ -1521,3 +1521,35 @@ func TestDeletePod(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// TestCommitPendingResize checks that the commit is stored in the checkpoint,
++// so that a kubelet restart sees the resize applied.
++func TestCommitPendingResize(t *testing.T) {
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodVerticalScalingExclusiveCPUs, true)
++	logger, _ := ktesting.NewTestContext(t)
++	tmpDir := t.TempDir()
++
++	state1, err := NewCheckpointState(logger, tmpDir, testingCheckpoint, "static", containermap.ContainerMap{})
++	require.NoError(t, err)
++	state1.SetCPUSet("pod1", "container", cpuset.New(4, 5))
++	state1.SetCPUSet("pod2", "container", cpuset.New(7, 8))
++	state1.SetDefaultCPUSet(cpuset.New(1, 2, 3, 6))
++
++	state1.CommitPendingResize(PendingResize{
++		PodUID:           "pod1",
++		ContainerCPUSets: map[string]cpuset.CPUSet{"container": cpuset.New(4, 5, 6)},
++	})
++
++	state2, err := NewCheckpointState(logger, tmpDir, testingCheckpoint, "static", containermap.ContainerMap{})
++	require.NoError(t, err)
++
++	for _, state := range []State{state1, state2} {
++		for pod, expected := range map[string]string{"pod1": "4-6", "pod2": "7-8"} {
++			actual, _ := state.GetCPUSet(pod, "container")
++			require.Equal(t, expected, actual.String())
++		}
++		require.Equal(t, "1-3", state.GetDefaultCPUSet().String())
++		baseline, _ := state.GetBaselineCPUSet("pod1", "container")
++		require.Equal(t, "4-5", baseline.String(), "the commit must keep the baseline")
++	}
++}
+diff --git a/pkg/kubelet/cm/cpumanager/state/state_mem.go b/pkg/kubelet/cm/cpumanager/state/state_mem.go
+index 8db580330fc59..1f782096348fd 100644
+--- a/pkg/kubelet/cm/cpumanager/state/state_mem.go
++++ b/pkg/kubelet/cm/cpumanager/state/state_mem.go
+@@ -112,6 +112,11 @@ func (s *stateMemory) GetCPUBaselines() ContainerCPUBaselines {
+ func (s *stateMemory) SetCPUSet(podUID string, containerName string, cset cpuset.CPUSet) {
+ 	s.Lock()
+ 	defer s.Unlock()
++	s.setCPUSetLocked(podUID, containerName, cset)
++}
++
++// setCPUSetLocked sets the CPU set of a container. The caller must hold the lock.
++func (s *stateMemory) setCPUSetLocked(podUID string, containerName string, cset cpuset.CPUSet) {
+ 	if _, ok := s.assignments[podUID]; !ok {
+ 		s.assignments[podUID] = make(map[string]cpuset.CPUSet)
+ 	}
+@@ -216,3 +221,20 @@ func (s *stateMemory) ClearState() {
+ 	s.podAssignments = make(PodCPUAssignments)
+ 	s.logger.V(2).Info("Cleared state")
+ }
++
++func (s *stateMemory) CommitPendingResize(pending PendingResize) {
++	s.Lock()
++	defer s.Unlock()
++
++	taken, released := PendingResizeDelta(s.assignments, s.podAssignments, pending)
++	for containerName, target := range pending.ContainerCPUSets {
++		s.setCPUSetLocked(pending.PodUID, containerName, target)
++	}
++	if pending.PodCPUSet != nil {
++		podEntry := s.podAssignments[pending.PodUID]
++		podEntry.CPUSet = *pending.PodCPUSet
++		s.podAssignments[pending.PodUID] = podEntry
++	}
++	s.defaultCPUSet = s.defaultCPUSet.Difference(taken).Union(released)
++	s.logger.Info("Committed pending resize", "podUID", pending.PodUID, "defaultCPUSet", s.defaultCPUSet, "taken", taken, "released", released)
++}
+diff --git a/pkg/kubelet/cm/cpumanager/state/state_mem_test.go b/pkg/kubelet/cm/cpumanager/state/state_mem_test.go
+new file mode 100644
+index 0000000000000..eccb52196bb9b
+--- /dev/null
++++ b/pkg/kubelet/cm/cpumanager/state/state_mem_test.go
+@@ -0,0 +1,74 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package state
++
++import (
++	"testing"
++
++	utilfeature "k8s.io/apiserver/pkg/util/feature"
++	featuregatetesting "k8s.io/component-base/featuregate/testing"
++	"k8s.io/ktesting"
++	"k8s.io/kubernetes/pkg/features"
++	"k8s.io/utils/cpuset"
++)
++
++// testPendingResize grows c1 of pod from {1,2} to {1,2,3} and the pod-level
++// assignment from {1,2,3,4} to {1,2,3,4,5}, taking 5 from the default CPU set,
++// and shrinks c2 from {4,6} to {4}, releasing 6.
++// This is an artificial scenario as pod-level exclusive CPUs are not scalable.
++func testPendingResize() PendingResize {
++	return PendingResize{
++		PodUID: "pod",
++		ContainerCPUSets: map[string]cpuset.CPUSet{
++			"c1": cpuset.New(1, 2, 3),
++			"c2": cpuset.New(4),
++		},
++		PodCPUSet: new(cpuset.New(1, 2, 3, 4, 5)),
++	}
++}
++
++// newTestState returns the state testPendingResize applies to.
++func newTestState(s State) State {
++	s.SetCPUSet("pod", "c1", cpuset.New(1, 2))
++	s.SetCPUSet("pod", "c2", cpuset.New(4, 6))
++	s.SetPodCPUSet("pod", cpuset.New(1, 2, 3, 4))
++	s.SetDefaultCPUSet(cpuset.New(5, 7))
++	return s
++}
++
++func TestMemoryStateCommitPendingResize(t *testing.T) {
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodVerticalScalingExclusiveCPUs, true)
++	logger, _ := ktesting.NewTestContext(t)
++
++	s := newTestState(NewMemoryState(logger))
++	s.CommitPendingResize(testPendingResize())
++
++	for containerName, expected := range map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2, 3), "c2": cpuset.New(4)} {
++		if actual, _ := s.GetCPUSet("pod", containerName); !actual.Equals(expected) {
++			t.Errorf("Expected %s to have CPUs %s, got %s", containerName, expected, actual)
++		}
++	}
++	if actual, _ := s.GetPodCPUSet("pod"); !actual.Equals(cpuset.New(1, 2, 3, 4, 5)) {
++		t.Errorf("Expected the pod to have CPUs 1-5, got %s", actual)
++	}
++	if actual := s.GetDefaultCPUSet(); !actual.Equals(cpuset.New(6, 7)) {
++		t.Errorf("Expected default CPU set 6-7, got %s", actual)
++	}
++	if baseline, _ := s.GetBaselineCPUSet("pod", "c1"); !baseline.Equals(cpuset.New(1, 2)) {
++		t.Errorf("Expected the commit to keep the baseline 1-2, got %s", baseline)
++	}
++}
+diff --git a/pkg/kubelet/cm/cpumanager/state/state_test.go b/pkg/kubelet/cm/cpumanager/state/state_test.go
+index d4bd83e289717..1f4f93820aa5e 100644
+--- a/pkg/kubelet/cm/cpumanager/state/state_test.go
++++ b/pkg/kubelet/cm/cpumanager/state/state_test.go
+@@ -110,3 +110,69 @@ func TestCloneWithInPlacePodVerticalScalingExclusiveCPUs(t *testing.T) {
+ 		t.Fail()
+ 	}
+ }
++
++// Test contains artificial data that cannot be produced in real scenarios for easier verification of PendingResizeDelta function.
++func TestPendingResizeDelta(t *testing.T) {
++	// c1 has {1,2}, c2 has {4,6} and the pod-level assignment {1,2,3,4} holds
++	// both, except CPU 6.
++	assignments := ContainerCPUAssignments{
++		"pod": {
++			"c1": cpuset.New(1, 2),
++			"c2": cpuset.New(4, 6),
++		},
++	}
++	podAssignments := PodCPUAssignments{
++		"pod": {CPUSet: cpuset.New(1, 2, 3, 4)},
++	}
++	pod := cpuset.New(1, 2, 3, 4, 5)
++
++	tests := []struct {
++		name           string
++		pending        PendingResize
++		expectTaken    cpuset.CPUSet
++		expectReleased cpuset.CPUSet
++	}{
++		{
++			name: "containers and pod-level assignment",
++			pending: PendingResize{
++				PodUID:           "pod",
++				ContainerCPUSets: map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2, 3), "c2": cpuset.New(4)},
++				PodCPUSet:        &pod,
++			},
++			expectTaken:    cpuset.New(5),
++			expectReleased: cpuset.New(6),
++		},
++		{
++			name:           "a CPU moving between containers of the pod",
++			pending:        PendingResize{PodUID: "pod", ContainerCPUSets: map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2, 6), "c2": cpuset.New(4)}},
++			expectTaken:    cpuset.New(),
++			expectReleased: cpuset.New(),
++		},
++		{
++			name:           "a CPU coming from the pod-level assignment",
++			pending:        PendingResize{PodUID: "pod", ContainerCPUSets: map[string]cpuset.CPUSet{"c1": cpuset.New(1, 2, 3)}},
++			expectTaken:    cpuset.New(),
++			expectReleased: cpuset.New(),
++		},
++		{
++			name:           "the pod-level assignment only",
++			pending:        PendingResize{PodUID: "pod", PodCPUSet: &pod},
++			expectTaken:    cpuset.New(5),
++			expectReleased: cpuset.New(),
++		},
++		{
++			name:           "a pod without assignments",
++			pending:        PendingResize{PodUID: "new", ContainerCPUSets: map[string]cpuset.CPUSet{"c": cpuset.New(7)}},
++			expectTaken:    cpuset.New(7),
++			expectReleased: cpuset.New(),
++		},
++	}
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			taken, released := PendingResizeDelta(assignments, podAssignments, tc.pending)
++			if !taken.Equals(tc.expectTaken) || !released.Equals(tc.expectReleased) {
++				t.Errorf("Expected taken %s and released %s, got %s and %s", tc.expectTaken, tc.expectReleased, taken, released)
++			}
++		})
++	}
++}
+diff --git a/pkg/kubelet/cm/topologymanager/fake_topology_manager.go b/pkg/kubelet/cm/topologymanager/fake_topology_manager.go
+index dbad1321fba52..cf793e7110e3b 100644
+--- a/pkg/kubelet/cm/topologymanager/fake_topology_manager.go
++++ b/pkg/kubelet/cm/topologymanager/fake_topology_manager.go
+@@ -91,6 +91,9 @@ func (m *fakeManager) RemoveContainer(logger klog.Logger, containerID string) er
+ 	return nil
+ }
+ 
++func (m *fakeManager) CompleteAdmit(context.Context, *lifecycle.PodAdmitAttributes, lifecycle.AdmitResult) {
++}
++
+ func (m *fakeManager) Admit(ctx context.Context, _ *lifecycle.PodAdmitAttributes) lifecycle.PodAdmitResult {
+ 	logger := klog.FromContext(ctx)
+ 	logger.Info("Topology Admit Handler")
+diff --git a/pkg/kubelet/cm/topologymanager/scope.go b/pkg/kubelet/cm/topologymanager/scope.go
+index aaef9a00b37b8..e27b99e6e63c4 100644
+--- a/pkg/kubelet/cm/topologymanager/scope.go
++++ b/pkg/kubelet/cm/topologymanager/scope.go
+@@ -55,6 +55,9 @@ type Scope interface {
+ 	RemoveContainer(logger klog.Logger, containerID string) error
+ 	// Store is the interface for storing pod topology hints
+ 	Store
++	// Scope forwards the admission transaction to the hint providers, so it has
++	// the methods of AdmitTransactionalHintProvider.
++	AdmitTransactionalHintProvider
+ }
+ 
+ type scope struct {
+@@ -173,3 +176,17 @@ func (s *scope) allocatePodAlignedResources(logger klog.Logger, pod *v1.Pod, ope
+ 	}
+ 	return nil
+ }
++
++// CompleteAdmit completes the admission of the pod in every hint provider that
++// implements AdmitTransactionalHintProvider, whether Admit was called for the
++// pod, called in dry run, or not called.
++// Hints written by an admission that failed are not restored: they
++// are only read by Allocate and AllocatePod, after the next admission of the
++// pod has rewritten them.
++func (s *scope) CompleteAdmit(ctx context.Context, pod *v1.Pod, operation lifecycle.Operation, result lifecycle.AdmitResult) {
++	for _, provider := range s.hintProviders {
++		if tx, ok := provider.(AdmitTransactionalHintProvider); ok {
++			tx.CompleteAdmit(ctx, pod, operation, result)
++		}
++	}
++}
+diff --git a/pkg/kubelet/cm/topologymanager/topology_manager.go b/pkg/kubelet/cm/topologymanager/topology_manager.go
+index dea7a88936a3b..5cd249c5d5a11 100644
+--- a/pkg/kubelet/cm/topologymanager/topology_manager.go
++++ b/pkg/kubelet/cm/topologymanager/topology_manager.go
+@@ -96,6 +96,9 @@ func (e *PodLevelTopologyAffinityError) RejectionType() lifecycle.RejectionType
+ type Manager interface {
+ 	// PodAdmitHandler is implemented by Manager
+ 	lifecycle.PodAdmitHandler
++	// PodAdmitTransactionalHandler is implemented by Manager, so that hint providers
++	// can take part in the transaction of an admission.
++	lifecycle.PodAdmitTransactionalHandler
+ 	// AddHintProvider adds a hint provider to manager to indicate the hint provider
+ 	// wants to be consulted with when making topology hints
+ 	AddHintProvider(logger klog.Logger, h HintProvider)
+@@ -135,6 +138,25 @@ type HintProvider interface {
+ 	Allocate(ctx context.Context, pod *v1.Pod, container *v1.Container, operation lifecycle.Operation) error
+ }
+ 
++// AdmitTransactionalHintProvider is an optional extension of HintProvider for providers
++// that only prepare an assignment in Allocate and AllocatePod when the
++// operation is lifecycle.UpdateOperation. The Topology Manager forwards to
++// them the calls of lifecycle.PodAdmitTransactionalHandler, which are made
++// only for that operation. For lifecycle.AddOperation, CompleteAdmit is not
++// called, so the assignment made in Allocate and AllocatePod must be
++// effective at once.
++type AdmitTransactionalHintProvider interface {
++	// CompleteAdmit makes the assignment prepared for the pod effective on
++	// lifecycle.AdmitSuccess, and discards it on lifecycle.AdmitFailure. It
++	// cannot fail, like lifecycle.PodAdmitTransactionalHandler.CompleteAdmit:
++	// an inconsistency found here is an implementation bug, which the
++	// provider logs. On lifecycle.AdmitFailure, it must do nothing if nothing
++	// was prepared for the pod, also when the Topology Manager did not get
++	// the hints of the pod or did not call Allocate and AllocatePod for it,
++	// as in a dry run.
++	CompleteAdmit(ctx context.Context, pod *v1.Pod, operation lifecycle.Operation, result lifecycle.AdmitResult)
++}
++
+ // Store interface is to allow Hint Providers to retrieve pod affinity
+ type Store interface {
+ 	GetAffinity(logger klog.Logger, podUID string, containerName string) TopologyHint
+@@ -303,3 +325,12 @@ func (m *manager) Admit(ctx context.Context, attrs *lifecycle.PodAdmitAttributes
+ 	logger.V(4).Info("Pod Admit Result", "Message", podAdmitResult.Message, "pod", klog.KObj(attrs.Pod))
+ 	return podAdmitResult
+ }
++
++func (m *manager) CompleteAdmit(ctx context.Context, attrs *lifecycle.PodAdmitAttributes, result lifecycle.AdmitResult) {
++	logger := klog.FromContext(ctx)
++	logger.V(4).Info("Topology manager admission transaction completion started", "pod", klog.KObj(attrs.Pod), "result", result)
++
++	m.scope.CompleteAdmit(ctx, attrs.Pod, attrs.Operation, result)
++
++	logger.V(4).Info("Topology manager admission transaction completion finished", "pod", klog.KObj(attrs.Pod), "result", result)
++}
+diff --git a/pkg/kubelet/cm/topologymanager/topology_manager_test.go b/pkg/kubelet/cm/topologymanager/topology_manager_test.go
+index 484ce4269fe71..03bdb7610f4d5 100644
+--- a/pkg/kubelet/cm/topologymanager/topology_manager_test.go
++++ b/pkg/kubelet/cm/topologymanager/topology_manager_test.go
+@@ -20,6 +20,7 @@ import (
+ 	"context"
+ 	"fmt"
+ 	"runtime"
++	"slices"
+ 	"strings"
+ 	"testing"
+ 
+@@ -938,3 +939,61 @@ func TestAdmitDryRun(t *testing.T) {
+ 		})
+ 	}
+ }
++
++// mockAdmitTransactionalHintProvider is a HintProvider implementing AdmitTransactionalHintProvider
++// that records its calls, prefixed with its name, in a slice shared by providers.
++type mockAdmitTransactionalHintProvider struct {
++	mockHintProvider
++	name  string
++	calls *[]string
++}
++
++func (m *mockAdmitTransactionalHintProvider) CompleteAdmit(_ context.Context, _ *v1.Pod, operation lifecycle.Operation, result lifecycle.AdmitResult) {
++	*m.calls = append(*m.calls, fmt.Sprintf("%s:Complete(%s, %s)", m.name, operation, result))
++}
++
++func TestCompleteAdmit(t *testing.T) {
++	tcases := []struct {
++		name      string
++		operation lifecycle.Operation
++		result    lifecycle.AdmitResult
++		expected  []string
++	}{
++		{
++			name:      "success",
++			operation: lifecycle.UpdateOperation,
++			result:    lifecycle.AdmitSuccess,
++			expected:  []string{"first:Complete(update, success)", "second:Complete(update, success)"},
++		},
++		{
++			name:      "failure",
++			operation: lifecycle.UpdateOperation,
++			result:    lifecycle.AdmitFailure,
++			expected:  []string{"first:Complete(update, failure)", "second:Complete(update, failure)"},
++		},
++		{
++			name:      "the operation is passed to the providers",
++			operation: lifecycle.AddOperation,
++			result:    lifecycle.AdmitSuccess,
++			expected:  []string{"first:Complete(add, success)", "second:Complete(add, success)"},
++		},
++	}
++
++	for _, tc := range tcases {
++		t.Run(tc.name, func(t *testing.T) {
++			logger, ctx := ktesting.NewTestContext(t)
++			var calls []string
++			m := &manager{scope: NewNoneScope()}
++			m.AddHintProvider(logger, &mockAdmitTransactionalHintProvider{name: "first", calls: &calls})
++			// A provider that does not implement AdmitTransactionalHintProvider is skipped.
++			m.AddHintProvider(logger, &mockHintProvider{})
++			m.AddHintProvider(logger, &mockAdmitTransactionalHintProvider{name: "second", calls: &calls})
++
++			m.CompleteAdmit(ctx, &lifecycle.PodAdmitAttributes{Pod: &v1.Pod{}, Operation: tc.operation}, tc.result)
++
++			if !slices.Equal(calls, tc.expected) {
++				t.Errorf("Expected calls %v, got %v", tc.expected, calls)
++			}
++		})
++	}
++}
+diff --git a/pkg/kubelet/lifecycle/interfaces.go b/pkg/kubelet/lifecycle/interfaces.go
+index d98b88279302a..ea7193276bb88 100644
+--- a/pkg/kubelet/lifecycle/interfaces.go
++++ b/pkg/kubelet/lifecycle/interfaces.go
+@@ -60,6 +60,19 @@ const (
+ 	UpdateOperation Operation = "update"
+ )
+ 
++// AdmitResult is the final outcome of an admission, given to
++// PodAdmitTransactionalHandler.CompleteAdmit.
++type AdmitResult string
++
++const (
++	// AdmitSuccess indicates that every handler admitted the pod and the pod
++	// allocation has been persisted.
++	AdmitSuccess AdmitResult = "success"
++	// AdmitFailure indicates that the pod was rejected, or that the admission
++	// failed before the pod allocation was persisted.
++	AdmitFailure AdmitResult = "failure"
++)
++
+ // PodAdmitResult provides the result of a pod admission decision.
+ type PodAdmitResult struct {
+ 	// if true, the pod should be admitted.
+@@ -103,6 +116,37 @@ type PodAdmitHandler interface {
+ 	Admit(ctx context.Context, attrs *PodAdmitAttributes) PodAdmitResult
+ }
+ 
++// PodAdmitTransactionalHandler is an optional extension of PodAdmitHandler for handlers
++// that prepare a resource assignment in Admit. Such an assignment must not
++// become effective before every handler has admitted the pod and the pod
++// allocation has been persisted, because a rejected update, such as a resize,
++// leaves the pod running and nothing else would clean the assignment up.
++//
++// Only an admission with UpdateOperation is a transaction. For AddOperation,
++// the caller does not invoke CompleteAdmit, so the assignment made in Admit
++// must be effective at once. If the added pod is rejected, it does not run,
++// and the handler releases the assignment as it does for any pod that is no
++// longer active.
++//
++// For UpdateOperation, Admit prepares the assignment without making it effective.
++// Once the outcome of the admission is final, the caller invokes CompleteAdmit
++// exactly once: with AdmitSuccess after the pod allocation has been persisted,
++// and with AdmitFailure on a rejection or any failure before that.
++// The caller invokes CompleteAdmit on every handler that implements this
++// interface, also on a handler whose Admit was not called, or was called with
++// attrs.DryRun set, because an earlier handler rejected the pod. Such an
++// admission always ends with AdmitFailure, so whatever Admit prepared in dry
++// run, which must never be effective, is discarded.
++type PodAdmitTransactionalHandler interface {
++	// CompleteAdmit makes the assignment prepared in Admit effective on
++	// AdmitSuccess, and discards it on AdmitFailure. It cannot fail: Admit
++	// checks everything that could prevent the commit, and the persisted pod
++	// allocation is not rolled back, so an inconsistency found here is an
++	// implementation bug, which the handler logs. On AdmitFailure, it must do
++	// nothing if Admit was not called or did not prepare anything for the pod.
++	CompleteAdmit(ctx context.Context, attrs *PodAdmitAttributes, result AdmitResult)
++}
++
+ // PodAdmitTarget maintains a list of handlers to invoke.
+ type PodAdmitTarget interface {
+ 	// AddPodAdmitHandler adds the specified handler.

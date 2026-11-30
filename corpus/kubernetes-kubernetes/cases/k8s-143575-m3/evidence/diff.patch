@@ -1,0 +1,62 @@
+diff --git a/pkg/features/kube_features.go b/pkg/features/kube_features.go
+index e6938a177c9f9..0e37359e1ffbf 100644
+--- a/pkg/features/kube_features.go
++++ b/pkg/features/kube_features.go
+@@ -1427,6 +1427,7 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 
+ 	DefaultPodSysctls: {
+ 		{Version: version.MustParse("1.37"), Default: false, PreRelease: featuregate.Alpha},
++		{Version: version.MustParse("1.38"), Default: true, PreRelease: featuregate.Beta},
+ 	},
+ 
+ 	DeploymentReplicaSetTerminatingReplicas: {
+diff --git a/pkg/kubelet/apis/config/validation/validation_test.go b/pkg/kubelet/apis/config/validation/validation_test.go
+index dfb9dec504603..13ab2213118c2 100644
+--- a/pkg/kubelet/apis/config/validation/validation_test.go
++++ b/pkg/kubelet/apis/config/validation/validation_test.go
+@@ -808,6 +808,10 @@ func TestValidateKubeletConfiguration(t *testing.T) {
+ 		}, {
+ 			name: "DefaultPodSysctls configured with feature gate disabled",
+ 			configure: func(conf *kubeletconfig.KubeletConfiguration) *kubeletconfig.KubeletConfiguration {
++				if conf.FeatureGates == nil {
++					conf.FeatureGates = make(map[string]bool)
++				}
++				conf.FeatureGates[string(features.DefaultPodSysctls)] = false
+ 				conf.DefaultPodSysctls = map[string]string{"net.ipv4.ip_forward": "1"}
+ 				return conf
+ 			},
+diff --git a/test/compatibility_lifecycle/reference/feature_list.md b/test/compatibility_lifecycle/reference/feature_list.md
+index d79d49e0b53c5..fe54fd85b6b0f 100644
+--- a/test/compatibility_lifecycle/reference/feature_list.md
++++ b/test/compatibility_lifecycle/reference/feature_list.md
+@@ -75,7 +75,7 @@
+ | DeclarativeValidation | :ballot_box_with_check:&nbsp;1.33+ | :closed_lock_with_key:&nbsp;1.36+ |  | 1.33–1.35 | 1.36– |  |  | [code](https://cs.k8s.io/?q=%5CbDeclarativeValidation%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbDeclarativeValidation%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | DeclarativeValidationBeta | :ballot_box_with_check:&nbsp;1.36+ |  |  | 1.36– |  |  | DeclarativeValidation | [code](https://cs.k8s.io/?q=%5CbDeclarativeValidationBeta%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbDeclarativeValidationBeta%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | DeclarativeValidationTakeover |  | :closed_lock_with_key:&nbsp;1.37+ |  | 1.33–1.35 |  | 1.36– | DeclarativeValidation | [code](https://cs.k8s.io/?q=%5CbDeclarativeValidationTakeover%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbDeclarativeValidationTakeover%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+-| DefaultPodSysctls |  |  | 1.37– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbDefaultPodSysctls%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbDefaultPodSysctls%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
++| DefaultPodSysctls | :ballot_box_with_check:&nbsp;1.38+ |  | 1.37 | 1.38– |  |  |  | [code](https://cs.k8s.io/?q=%5CbDefaultPodSysctls%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbDefaultPodSysctls%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | DeploymentReplicaSetTerminatingReplicas | :ballot_box_with_check:&nbsp;1.35+ |  | 1.33–1.34 | 1.35– |  |  |  | [code](https://cs.k8s.io/?q=%5CbDeploymentReplicaSetTerminatingReplicas%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbDeploymentReplicaSetTerminatingReplicas%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | DetectCacheInconsistency | :ballot_box_with_check:&nbsp;1.34+ |  |  | 1.34– |  |  |  | [code](https://cs.k8s.io/?q=%5CbDetectCacheInconsistency%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbDetectCacheInconsistency%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | DisableCPUQuotaWithExclusiveCPUs | :ballot_box_with_check:&nbsp;1.33+ | :closed_lock_with_key:&nbsp;1.37+ |  | 1.33–1.35 |  | 1.36– |  | [code](https://cs.k8s.io/?q=%5CbDisableCPUQuotaWithExclusiveCPUs%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbDisableCPUQuotaWithExclusiveCPUs%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+diff --git a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+index 8522064b9c876..4e90a198901aa 100644
+--- a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
++++ b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+@@ -404,6 +404,10 @@
+     lockToDefault: false
+     preRelease: Alpha
+     version: "1.37"
++  - default: true
++    lockToDefault: false
++    preRelease: Beta
++    version: "1.38"
+ - name: DeploymentReplicaSetTerminatingReplicas
+   versionedSpecs:
+   - default: false
+
+diff --git a/src/ajax.js b/src/ajax.js
+--- a/src/ajax.js
++++ b/src/ajax.js
+@@ -10,3 +10,3 @@
+-	timeout: 0,
++	timeout: 30000,

@@ -1,0 +1,131 @@
+diff --git a/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/allocatortesting/allocator_testing.go b/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/allocatortesting/allocator_testing.go
+index 770ca9a245925..20e5c73e6f897 100644
+--- a/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/allocatortesting/allocator_testing.go
++++ b/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/allocatortesting/allocator_testing.go
+@@ -10201,6 +10201,33 @@ func TestAllocator(t *testing.T, supportedFeatures Features, newAllocator newAll
+ 			node:        node(node1, region1),
+ 			expectError: g.MatchError(g.ContainSubstring("invalid resource pools were encountered")),
+ 		},
++		"partitionable-devices-device-counter-consumption-negative-value": {
++			features: Features{
++				PartitionableDevices: true,
++			},
++			claimsToAllocate: objects(
++				claim(claim0).withRequests(
++					deviceRequest(req0, classA, 1),
++				),
++			),
++			classes: objects(class(classA, driverA)),
++			slices: unwrapResourceSlices(
++				sliceWithDevices(slice1, node1, resourcePool(pool1, 2), driverA,
++					device(device1).withDeviceCounterConsumption(
++						deviceCounterConsumption(counterSet1, map[string]resource.Quantity{
++							"memory": resource.MustParse("-8Gi"),
++						}),
++					),
++				),
++				sliceWithCounterSets(slice2, node1, resourcePool(pool1, 2), driverA,
++					counterSet(counterSet1, map[string]resource.Quantity{
++						"memory": resource.MustParse("8Gi"),
++					}),
++				),
++			),
++			node:        node(node1, region1),
++			expectError: g.MatchError(g.ContainSubstring("invalid resource pools were encountered")),
++		},
+ 		"partitionable-devices-backtrack-releases-counters": {
+ 			features: Features{PartitionableDevices: true},
+ 			claimsToAllocate: objects(
+diff --git a/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/experimental/pools_experimental.go b/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/experimental/pools_experimental.go
+index 76bfedbcc0b35..2f2db69d87859 100644
+--- a/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/experimental/pools_experimental.go
++++ b/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/experimental/pools_experimental.go
+@@ -372,6 +372,11 @@ func getAndValidateCounterSets(slices []*draapi.ResourceSlice) (map[draapi.Uniqu
+ 			if _, found := counterSets[counterSet.Name]; found {
+ 				return nil, fmt.Errorf("duplicate counter set name %s", counterSet.Name)
+ 			}
++			for counterName, counter := range counterSet.Counters {
++				if counter.Value.Sign() < 0 {
++					return nil, fmt.Errorf("counter %s in counter set %s has negative value %s", counterName, counterSet.Name, &counter.Value)
++				}
++			}
+ 			counterSets[counterSet.Name] = &counterSet
+ 		}
+ 	}
+@@ -403,10 +408,13 @@ func validateDeviceCounterConsumption(counterSets map[draapi.UniqueString]*draap
+ 					return fmt.Errorf("counter set %s not found", deviceCounterConsumption.CounterSet)
+ 				}
+ 
+-				for counterName := range deviceCounterConsumption.Counters {
++				for counterName, counter := range deviceCounterConsumption.Counters {
+ 					if _, found := counterSet.Counters[counterName]; !found {
+ 						return fmt.Errorf("counter %s not found in counter set %s", counterName, counterSet.Name)
+ 					}
++					if counter.Value != nil && counter.Value.Sign() < 0 {
++						return fmt.Errorf("consumed counter %s in counter set %s has negative value %s", counterName, deviceCounterConsumption.CounterSet, counter.Value)
++					}
+ 				}
+ 			}
+ 		}
+diff --git a/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/incubating/pools_incubating.go b/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/incubating/pools_incubating.go
+index a70cca54f3eb8..e189600178f1d 100644
+--- a/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/incubating/pools_incubating.go
++++ b/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/incubating/pools_incubating.go
+@@ -372,6 +372,11 @@ func getAndValidateCounterSets(slices []*draapi.ResourceSlice) (map[draapi.Uniqu
+ 			if _, found := counterSets[counterSet.Name]; found {
+ 				return nil, fmt.Errorf("duplicate counter set name %s", counterSet.Name)
+ 			}
++			for counterName, counter := range counterSet.Counters {
++				if counter.Value.Sign() < 0 {
++					return nil, fmt.Errorf("counter %s in counter set %s has negative value %s", counterName, counterSet.Name, &counter.Value)
++				}
++			}
+ 			counterSets[counterSet.Name] = &counterSet
+ 		}
+ 	}
+@@ -403,10 +408,13 @@ func validateDeviceCounterConsumption(counterSets map[draapi.UniqueString]*draap
+ 					return fmt.Errorf("counter set %s not found", deviceCounterConsumption.CounterSet)
+ 				}
+ 
+-				for counterName := range deviceCounterConsumption.Counters {
++				for counterName, counter := range deviceCounterConsumption.Counters {
+ 					if _, found := counterSet.Counters[counterName]; !found {
+ 						return fmt.Errorf("counter %s not found in counter set %s", counterName, counterSet.Name)
+ 					}
++					if counter.Value != nil && counter.Value.Sign() < 0 {
++						return fmt.Errorf("consumed counter %s in counter set %s has negative value %s", counterName, deviceCounterConsumption.CounterSet, counter.Value)
++					}
+ 				}
+ 			}
+ 		}
+diff --git a/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/stable/pools_stable.go b/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/stable/pools_stable.go
+index daa33f27da8aa..8e9af6531c743 100644
+--- a/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/stable/pools_stable.go
++++ b/staging/src/k8s.io/dynamic-resource-allocation/structured/internal/stable/pools_stable.go
+@@ -370,6 +370,11 @@ func getAndValidateCounterSets(slices []*draapi.ResourceSlice) (map[draapi.Uniqu
+ 			if _, found := counterSets[counterSet.Name]; found {
+ 				return nil, fmt.Errorf("duplicate counter set name %s", counterSet.Name)
+ 			}
++			for counterName, counter := range counterSet.Counters {
++				if counter.Value.Sign() < 0 {
++					return nil, fmt.Errorf("counter %s in counter set %s has negative value %s", counterName, counterSet.Name, &counter.Value)
++				}
++			}
+ 			counterSets[counterSet.Name] = &counterSet
+ 		}
+ 	}
+@@ -401,10 +406,13 @@ func validateDeviceCounterConsumption(counterSets map[draapi.UniqueString]*draap
+ 					return fmt.Errorf("counter set %s not found", deviceCounterConsumption.CounterSet)
+ 				}
+ 
+-				for counterName := range deviceCounterConsumption.Counters {
++				for counterName, counter := range deviceCounterConsumption.Counters {
+ 					if _, found := counterSet.Counters[counterName]; !found {
+ 						return fmt.Errorf("counter %s not found in counter set %s", counterName, counterSet.Name)
+ 					}
++					if counter.Value != nil && counter.Value.Sign() < 0 {
++						return fmt.Errorf("consumed counter %s in counter set %s has negative value %s", counterName, deviceCounterConsumption.CounterSet, counter.Value)
++					}
+ 				}
+ 			}
+ 		}

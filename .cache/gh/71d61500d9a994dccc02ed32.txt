@@ -1,0 +1,241 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/util/webhook/authentication.go b/staging/src/k8s.io/apiserver/pkg/util/webhook/authentication.go
+index 0816b45a102c1..398e41d39b9c9 100644
+--- a/staging/src/k8s.io/apiserver/pkg/util/webhook/authentication.go
++++ b/staging/src/k8s.io/apiserver/pkg/util/webhook/authentication.go
+@@ -179,6 +179,8 @@ func (c *defaultAuthenticationInfoResolver) clientConfig(target string) (*rest.C
+ 		}
+ 	}
+ 
++	ipv6 := strings.Contains(target, "]")
++
+ 	// If target included the default https port (443), search again without the port
+ 	if target, port, err := net.SplitHostPort(target); err == nil && port == "443" {
+ 		// exact match without port
+@@ -190,6 +192,9 @@ func (c *defaultAuthenticationInfoResolver) clientConfig(target string) (*rest.C
+ 		serverSteps := strings.Split(target, ".")
+ 		for i := 1; i < len(serverSteps); i++ {
+ 			nickName := "*." + strings.Join(serverSteps[i:], ".")
++			if ipv6 {
++				nickName += "]"
++			}
+ 			if authConfig, ok := c.kubeconfig.AuthInfos[nickName]; ok {
+ 				return restConfigFromKubeconfig(authConfig)
+ 			}
+diff --git a/staging/src/k8s.io/apiserver/pkg/util/webhook/authentication_test.go b/staging/src/k8s.io/apiserver/pkg/util/webhook/authentication_test.go
+index 7ab9218ee9d55..9aee4925dd24b 100644
+--- a/staging/src/k8s.io/apiserver/pkg/util/webhook/authentication_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/util/webhook/authentication_test.go
+@@ -20,6 +20,7 @@ import (
+ 	"testing"
+ 
+ 	"github.com/google/go-cmp/cmp"
++
+ 	"k8s.io/apimachinery/pkg/api/equality"
+ 	"k8s.io/client-go/rest"
+ 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+@@ -217,6 +218,92 @@ func TestAuthenticationDetection(t *testing.T) {
+ 			},
+ 			expected: rest.Config{BearerToken: "fallback"},
+ 		},
++		{
++			name:       "wildcard match ipv4 with non-default port",
++			serverName: "1.2.3.4:8443",
++			kubeconfig: clientcmdapi.Config{
++				AuthInfos: map[string]*clientcmdapi.AuthInfo{
++					"1.2.3.4":      {Token: "exact-without-port"},
++					"*.2.3.4:8443": {Token: "first-with-port"},
++					"*.2.3.4":      {Token: "first-without-port"},
++					"*.3.4":        {Token: "second-without-port"},
++					"*.4":          {Token: "third-without-port"},
++					"*":            {Token: "fallback"},
++				},
++			},
++			expected: rest.Config{BearerToken: "first-with-port"},
++		},
++		{
++			name:       "wildcard match ipv4 with default port",
++			serverName: "1.2.3.4:443",
++			kubeconfig: clientcmdapi.Config{
++				AuthInfos: map[string]*clientcmdapi.AuthInfo{
++					"*.2.3.4": {Token: "first-without-port"},
++					"*.3.4":   {Token: "second-without-port"},
++					"*.4":     {Token: "third-without-port"},
++					"*":       {Token: "fallback"},
++				},
++			},
++			expected: rest.Config{BearerToken: "first-without-port"},
++		},
++		{
++			name:       "no wildcard match ipv6 with non-default port",
++			serverName: "[::ffff:1.2.3.4]:8443",
++			kubeconfig: clientcmdapi.Config{
++				AuthInfos: map[string]*clientcmdapi.AuthInfo{
++					"::ffff:1.2.3.4": {Token: "exact-without-port"},
++					"*.2.3.4:8443":   {Token: "first-with-port"},
++					"*.2.3.4":        {Token: "first-without-port"},
++					"*.3.4":          {Token: "second-without-port"},
++					"*.4":            {Token: "third-without-port"},
++					"*":              {Token: "fallback"},
++				},
++			},
++			expected: rest.Config{BearerToken: "fallback"},
++		},
++		{
++			name:       "no wildcard match ipv6 with default port",
++			serverName: "[::ffff:1.2.3.4]:443",
++			kubeconfig: clientcmdapi.Config{
++				AuthInfos: map[string]*clientcmdapi.AuthInfo{
++					"*.2.3.4": {Token: "first-without-port"},
++					"*.3.4":   {Token: "second-without-port"},
++					"*.4":     {Token: "third-without-port"},
++					"*":       {Token: "fallback"},
++				},
++			},
++			expected: rest.Config{BearerToken: "fallback"},
++		},
++		{
++			name:       "explicit wildcard match ipv6 with non-default port",
++			serverName: "[::ffff:1.2.3.4]:8443",
++			kubeconfig: clientcmdapi.Config{
++				AuthInfos: map[string]*clientcmdapi.AuthInfo{
++					"::ffff:1.2.3.4": {Token: "exact-without-port"},
++					"*.2.3.4]:8443":  {Token: "first-with-port-with-bracket"},
++					"*.2.3.4:8443":   {Token: "first-with-port"},
++					"*.2.3.4":        {Token: "first-without-port"},
++					"*.3.4":          {Token: "second-without-port"},
++					"*.4":            {Token: "third-without-port"},
++					"*":              {Token: "fallback"},
++				},
++			},
++			expected: rest.Config{BearerToken: "first-with-port-with-bracket"},
++		},
++		{
++			name:       "explicit wildcard match ipv6 with default port",
++			serverName: "[::ffff:1.2.3.4]:443",
++			kubeconfig: clientcmdapi.Config{
++				AuthInfos: map[string]*clientcmdapi.AuthInfo{
++					"*.2.3.4":  {Token: "first-without-port"},
++					"*.2.3.4]": {Token: "first-without-port-with-bracket"},
++					"*.3.4":    {Token: "second-without-port"},
++					"*.4":      {Token: "third-without-port"},
++					"*":        {Token: "fallback"},
++				},
++			},
++			expected: rest.Config{BearerToken: "first-without-port-with-bracket"},
++		},
+ 	}
+ 
+ 	for _, tc := range tests {
+diff --git a/staging/src/k8s.io/apiserver/pkg/util/webhook/client.go b/staging/src/k8s.io/apiserver/pkg/util/webhook/client.go
+index 63ea4e2666e81..4c00124056fc3 100644
+--- a/staging/src/k8s.io/apiserver/pkg/util/webhook/client.go
++++ b/staging/src/k8s.io/apiserver/pkg/util/webhook/client.go
+@@ -234,8 +234,8 @@ func (cm *ClientManager) hookClientConfig(cc ClientConfig) (*rest.Config, error)
+ 	}
+ 
+ 	cfg := rest.CopyConfig(restConfig)
+-	cfg.Host = u.Scheme + "://" + u.Host
+-	cfg.APIPath = u.Path
++	cfg.Host = (&url.URL{Scheme: u.Scheme, Host: u.Host}).String()
++	cfg.APIPath = u.EscapedPath()
+ 	if !isLocalHost(u) {
+ 		cfg.NextProtos = []string{"http/1.1"}
+ 	}
+diff --git a/staging/src/k8s.io/apiserver/pkg/util/webhook/client_test.go b/staging/src/k8s.io/apiserver/pkg/util/webhook/client_test.go
+index dd00f238dc549..ed4b579d20ca6 100644
+--- a/staging/src/k8s.io/apiserver/pkg/util/webhook/client_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/util/webhook/client_test.go
+@@ -20,6 +20,7 @@ import (
+ 	"testing"
+ 
+ 	"golang.org/x/net/http2"
++
+ 	"k8s.io/apimachinery/pkg/runtime/schema"
+ )
+ 
+@@ -36,26 +37,72 @@ func TestWebhookClientConfig(t *testing.T) {
+ 		name             string
+ 		url              string
+ 		expectAllowHTTP2 bool
++		expectHost       string
++		expectPath       string
+ 	}{
+ 		{
+ 			name:             "force http1",
+ 			url:              "https://webhook.example.com",
+ 			expectAllowHTTP2: false,
++			expectHost:       "https://webhook.example.com",
++			expectPath:       "",
+ 		},
+ 		{
+ 			name:             "allow http2 for localhost",
+ 			url:              "https://localhost",
+ 			expectAllowHTTP2: true,
++			expectHost:       "https://localhost",
++			expectPath:       "",
+ 		},
+ 		{
+ 			name:             "allow http2 for 127.0.0.1",
+ 			url:              "https://127.0.0.1",
+ 			expectAllowHTTP2: true,
++			expectHost:       "https://127.0.0.1",
++			expectPath:       "",
+ 		},
+ 		{
+ 			name:             "allow http2 for [::1]:0",
+ 			url:              "https://[::1]",
+ 			expectAllowHTTP2: true,
++			expectHost:       "https://[::1]",
++			expectPath:       "",
++		},
++		{
++			name:       "trailing slash omitted from host",
++			url:        "https://example.com/foo",
++			expectHost: "https://example.com",
++			expectPath: "/foo",
++		},
++		{
++			name:       "encoded host re-encoded",
++			url:        "https://[::ffff:1.1.1.1%25.zone]",
++			expectHost: "https://[::ffff:1.1.1.1%25.zone]",
++			expectPath: "",
++		},
++		{
++			name:       "encoded host re-encoded with port",
++			url:        "https://[::ffff:1.1.1.1%25.zone]:443",
++			expectHost: "https://[::ffff:1.1.1.1%25.zone]:443",
++			expectPath: "",
++		},
++		{
++			name:       "encoded host re-encoded with port and path",
++			url:        "https://[::ffff:1.1.1.1%25.zone]:443/foo",
++			expectHost: "https://[::ffff:1.1.1.1%25.zone]:443",
++			expectPath: "/foo",
++		},
++		{
++			name:       "unescaped path re-escaped",
++			url:        "https://example.com/path with spaces",
++			expectHost: "https://example.com",
++			expectPath: "/path%20with%20spaces",
++		},
++		{
++			name:       "escaped path re-escaped",
++			url:        "https://example.com/path%20with%20spaces",
++			expectHost: "https://example.com",
++			expectPath: "/path%20with%20spaces",
+ 		},
+ 	}
+ 	for _, tc := range tests {
+@@ -71,6 +118,12 @@ func TestWebhookClientConfig(t *testing.T) {
+ 			if tc.expectAllowHTTP2 && !allowHTTP2(cfg.NextProtos) {
+ 				t.Errorf("expected allow http/2, got: %v", cfg.NextProtos)
+ 			}
++			if tc.expectHost != cfg.Host {
++				t.Errorf("expected host %s, got: %s", tc.expectHost, cfg.Host)
++			}
++			if tc.expectPath != cfg.APIPath {
++				t.Errorf("expected apiPath %s, got: %s", tc.expectPath, cfg.APIPath)
++			}
+ 		})
+ 	}
+ }

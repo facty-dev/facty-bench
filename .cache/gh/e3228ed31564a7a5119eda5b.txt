@@ -1,0 +1,115 @@
+diff --git a/staging/src/k8s.io/streaming/pkg/httpstream/spdy/roundtripper.go b/staging/src/k8s.io/streaming/pkg/httpstream/spdy/roundtripper.go
+index 41cd65f64f5b3..cfb5243f19d15 100644
+--- a/staging/src/k8s.io/streaming/pkg/httpstream/spdy/roundtripper.go
++++ b/staging/src/k8s.io/streaming/pkg/httpstream/spdy/roundtripper.go
+@@ -414,6 +414,11 @@ func (s *SpdyRoundTripper) NewConnection(resp *http.Response) (httpstream.Connec
+ 	upgradeHeader := strings.ToLower(resp.Header.Get(httpstream.HeaderUpgrade))
+ 	if (resp.StatusCode != http.StatusSwitchingProtocols) || !strings.Contains(connectionHeader, strings.ToLower(httpstream.HeaderUpgrade)) || !strings.Contains(upgradeHeader, strings.ToLower(HeaderSpdy31)) {
+ 		defer resp.Body.Close()
++		// Closing resp.Body does not close the raw connection dialed by RoundTrip, and
++		// no caller takes ownership of it on failure, so it would leak in CLOSE_WAIT.
++		if s.conn != nil {
++			defer s.conn.Close()
++		}
+ 		responseErrorBytes, err := io.ReadAll(resp.Body)
+ 		if err != nil {
+ 			return nil, fmt.Errorf("unable to upgrade connection: unable to read error from server response")
+diff --git a/staging/src/k8s.io/streaming/pkg/httpstream/spdy/roundtripper_test.go b/staging/src/k8s.io/streaming/pkg/httpstream/spdy/roundtripper_test.go
+index e3b9935e0fc7b..36ac4c95d0b2f 100644
+--- a/staging/src/k8s.io/streaming/pkg/httpstream/spdy/roundtripper_test.go
++++ b/staging/src/k8s.io/streaming/pkg/httpstream/spdy/roundtripper_test.go
+@@ -20,6 +20,7 @@ import (
+ 	"context"
+ 	"crypto/tls"
+ 	"crypto/x509"
++	"errors"
+ 	"io"
+ 	"net"
+ 	"net/http"
+@@ -31,6 +32,7 @@ import (
+ 	"strings"
+ 	"sync"
+ 	"testing"
++	"time"
+ 
+ 	"github.com/armon/go-socks5"
+ 
+@@ -940,6 +942,78 @@ func TestRoundTripSocks5AndNewConnection(t *testing.T) {
+ 	}
+ }
+ 
++// TestNewConnectionClosesConnOnFailedUpgrade guards against leaking the dialed
++// connection when the upgrade is rejected, e.g. exec into a container that is
++// not running (https://github.com/kubernetes/kubernetes/issues/135245).
++func TestNewConnectionClosesConnOnFailedUpgrade(t *testing.T) {
++	testCases := map[string]struct {
++		statusCode       int
++		connectionHeader string
++		upgradeHeader    string
++	}{
++		"forbidden status": {
++			statusCode:       http.StatusForbidden,
++			connectionHeader: "Upgrade",
++			upgradeHeader:    "SPDY/3.1",
++		},
++		"missing connection header": {
++			statusCode:       http.StatusSwitchingProtocols,
++			connectionHeader: "",
++			upgradeHeader:    "SPDY/3.1",
++		},
++		"missing upgrade header": {
++			statusCode:       http.StatusSwitchingProtocols,
++			connectionHeader: "Upgrade",
++			upgradeHeader:    "",
++		},
++	}
++
++	for name, tc := range testCases {
++		t.Run(name, func(t *testing.T) {
++			server := httptest.NewServer(serverHandler(t, serverHandlerConfig{
++				shouldError:      true,
++				statusCode:       tc.statusCode,
++				connectionHeader: tc.connectionHeader,
++				upgradeHeader:    tc.upgradeHeader,
++			}))
++			defer server.Close()
++
++			spdyTransport, err := NewRoundTripper(nil)
++			if err != nil {
++				t.Fatalf("error creating SpdyRoundTripper: %v", err)
++			}
++
++			req, err := http.NewRequest(http.MethodGet, server.URL, nil)
++			if err != nil {
++				t.Fatalf("error creating request: %v", err)
++			}
++
++			client := &http.Client{Transport: spdyTransport}
++			resp, err := client.Do(req)
++			if err != nil {
++				t.Fatalf("error executing request: %v", err)
++			}
++
++			// NewConnection should fail because the upgrade was not successful.
++			_, err = spdyTransport.NewConnection(resp)
++			if err == nil {
++				t.Fatalf("expected NewConnection to fail, but it succeeded")
++			}
++
++			if spdyTransport.conn == nil {
++				t.Fatalf("conn should have been set by RoundTrip")
++			}
++			// Only a local Close yields net.ErrClosed; the deadline keeps a leaked conn
++			// from blocking the read, since the server keeps its end open.
++			_ = spdyTransport.conn.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
++			_, readErr := spdyTransport.conn.Read(make([]byte, 1))
++			if !errors.Is(readErr, net.ErrClosed) {
++				t.Errorf("expected underlying conn to be closed after failed upgrade, got read error: %v", readErr)
++			}
++		})
++	}
++}
++
+ func TestRoundTripPassesContextToDialer(t *testing.T) {
+ 	urls := []string{"http://127.0.0.1:1233/", "https://127.0.0.1:1233/"}
+ 	for _, u := range urls {

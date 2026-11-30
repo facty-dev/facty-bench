@@ -1,0 +1,136 @@
+diff --git a/pkg/volume/util/subpath/subpath_linux.go b/pkg/volume/util/subpath/subpath_linux.go
+index 0ed994d126622..d9889308a6c7d 100644
+--- a/pkg/volume/util/subpath/subpath_linux.go
++++ b/pkg/volume/util/subpath/subpath_linux.go
+@@ -94,15 +94,23 @@ func safeOpenSubPath(mounter mount.Interface, subpath Subpath) (int, error) {
+ func prepareSubpathTarget(mounter mount.Interface, subpath Subpath) (bool, string, error) {
+ 	// Early check for already bind-mounted subpath.
+ 	bindPathTarget := getSubpathBindTarget(subpath)
+-	notMount, err := mount.IsNotMountPoint(mounter, bindPathTarget)
++	isMount, err := mounter.IsMountPoint(bindPathTarget)
+ 	if err != nil {
+-		if !os.IsNotExist(err) {
+-			return false, "", fmt.Errorf("error checking path %s for mount: %s", bindPathTarget, err)
++		if os.IsNotExist(err) {
++			// Ignore ErrorNotExist: the file/directory will be created below if it does not exist yet.
++			isMount = false
++		} else if mount.IsCorruptedMnt(err) {
++			// The mount point is corrupted, attempt to recover by re-creating it.
++			klog.Warningf("Detected corrupted mount at %s (error: %v), unmounting", bindPathTarget, err)
++			if unmountErr := mounter.Unmount(bindPathTarget); unmountErr != nil {
++				return false, "", fmt.Errorf("error unmounting corrupted mount %s: %w", bindPathTarget, unmountErr)
++			}
++			isMount = false
++		} else {
++			return false, "", fmt.Errorf("error checking path %s for mount: %w", bindPathTarget, err)
+ 		}
+-		// Ignore ErrorNotExist: the file/directory will be created below if it does not exist yet.
+-		notMount = true
+ 	}
+-	if !notMount {
++	if isMount {
+ 		// It's already mounted, so check if it's bind-mounted to the same path
+ 		samePath, err := checkSubPathFileEqual(subpath, bindPathTarget)
+ 		if err != nil {
+diff --git a/pkg/volume/util/subpath/subpath_linux_test.go b/pkg/volume/util/subpath/subpath_linux_test.go
+index f07aba319c91a..b71f79d36e6cb 100644
+--- a/pkg/volume/util/subpath/subpath_linux_test.go
++++ b/pkg/volume/util/subpath/subpath_linux_test.go
+@@ -928,10 +928,12 @@ func TestSubpath_PrepareSafeSubpath(t *testing.T) {
+ 		name string
+ 		// Function that prepares directory structure for the test under given
+ 		// base.
+-		prepare      func(base string) ([]string, string, string, error)
+-		expectError  bool
+-		expectAction []mount.FakeAction
+-		mountExists  bool
++		prepare        func(base string) ([]string, string, string, error)
++		modifyMounter  func(fm *mount.FakeMounter, bindPathTarget string)
++		expectError    bool
++		expectAction   []mount.FakeAction
++		mountExists    bool
++		expectDirExist bool
+ 	}{
+ 		{
+ 			name: "subpath-mount-already-exists-with-mismatching-mount",
+@@ -980,6 +982,50 @@ func TestSubpath_PrepareSafeSubpath(t *testing.T) {
+ 			expectAction: []mount.FakeAction{},
+ 			mountExists:  true,
+ 		},
++		{
++			name: "subpath-mount-corrupted-recovered",
++			prepare: func(base string) ([]string, string, string, error) {
++				volpath, subpathMount := getTestPaths(base)
++				mounts := []string{subpathMount}
++				if err := os.MkdirAll(subpathMount, defaultPerm); err != nil {
++					return nil, "", "", err
++				}
++
++				subpath := filepath.Join(volpath, "dir0")
++				return mounts, volpath, subpath, os.MkdirAll(subpath, defaultPerm)
++			},
++			modifyMounter: func(fm *mount.FakeMounter, bindPathTarget string) {
++				fm.MountCheckErrors = map[string]error{
++					bindPathTarget: os.NewSyscallError("fake", syscall.ESTALE),
++				}
++			},
++			expectError:  false,
++			expectAction: []mount.FakeAction{{Action: "unmount"}},
++			mountExists:  false,
++		},
++		{
++			name: "subpath-mount-corrupted-unmount-fails",
++			prepare: func(base string) ([]string, string, string, error) {
++				volpath, subpathMount := getTestPaths(base)
++				mounts := []string{subpathMount}
++				if err := os.MkdirAll(subpathMount, defaultPerm); err != nil {
++					return nil, "", "", err
++				}
++
++				subpath := filepath.Join(volpath, "dir0")
++				return mounts, volpath, subpath, os.MkdirAll(subpath, defaultPerm)
++			},
++			modifyMounter: func(fm *mount.FakeMounter, bindPathTarget string) {
++				fm.MountCheckErrors = map[string]error{
++					bindPathTarget: os.NewSyscallError("fake", syscall.ESTALE),
++				}
++				fm.UnmountFunc = func(path string) error {
++					return fmt.Errorf("unmount failed")
++				}
++			},
++			expectError:    true,
++			expectDirExist: true,
++		},
+ 	}
+ 	for _, test := range tests {
+ 		klog.V(4).Infof("test %q", test.name)
+@@ -1007,6 +1053,9 @@ func TestSubpath_PrepareSafeSubpath(t *testing.T) {
+ 		}
+ 
+ 		_, subpathMount := getTestPaths(base)
++		if test.modifyMounter != nil {
++			test.modifyMounter(fm, subpathMount)
++		}
+ 		bindMountExists, bindPathTarget, err := prepareSubpathTarget(fm, subpath)
+ 
+ 		if bindMountExists != test.mountExists {
+@@ -1039,8 +1088,10 @@ func TestSubpath_PrepareSafeSubpath(t *testing.T) {
+ 			if bindPathTarget != "" {
+ 				t.Errorf("test %q failed: expected empty bindPathTarget, got %v", test.name, bindPathTarget)
+ 			}
+-			if err = validateDirNotExists(subpathMount); err != nil {
+-				t.Errorf("test %q failed: %v", test.name, err)
++			if !test.expectDirExist {
++				if err = validateDirNotExists(subpathMount); err != nil {
++					t.Errorf("test %q failed: %v", test.name, err)
++				}
+ 			}
+ 		}
+ 		if !test.expectError {
+
+diff --git a/src/ajax.js b/src/ajax.js
+--- a/src/ajax.js
++++ b/src/ajax.js
+@@ -10,3 +10,3 @@
+-	timeout: 0,
++	timeout: 30000,

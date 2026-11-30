@@ -1,0 +1,685 @@
+diff --git a/api/openapi-spec/swagger.json b/api/openapi-spec/swagger.json
+index 23e5320a03fd0..3ee1c044e1676 100644
+--- a/api/openapi-spec/swagger.json
++++ b/api/openapi-spec/swagger.json
+@@ -20238,7 +20238,7 @@
+       "description": "CompositePodGroupStatus represents information about the status of a composite pod group.",
+       "properties": {
+         "conditions": {
+-          "description": "conditions represent the latest observations of the CompositePodGroup's state.\n\nKnown condition types: - \"CompositePodGroupInitiallyScheduled\": Indicates whether the overall scheduling requirement\n  for the subtree under this CompositePodGroup has been satisfied. Once this condition\n  transitions to True, it serves as a terminal state and will never revert to False,\n  even if pods are subsequently deleted and group constraints are no longer met.\n- \"DisruptionTarget\": Indicates whether the CompositePodGroup is about to be terminated\n  due to disruption such as preemption.\n\nKnown reasons for the CompositePodGroupInitiallyScheduled condition: - \"Scheduled\": All required child groups and pods under this CompositePodGroup have been successfully scheduled. - \"Unschedulable\": The CompositePodGroup's subtree could not be placed, for example due to unmet\n  minGroupCount, placement constraints, or insufficient capacity for its child groups.\n- \"SchedulerError\": The CompositePodGroup cannot be scheduled due to some internal error\n  that occurred during scheduling.\n- \"CompositePodGroupError\": The CompositePodGroup cannot be scheduled due to an invalid group layout\n  detected during runtime validation. The `message` field details the specific layout violation (such as\n  a detected cycle, exceeding the maximum depth of 4, or referencing multiple distinct Workloads).\n\nKnown reasons for the DisruptionTarget condition: - \"PreemptionByScheduler\": The CompositePodGroup was preempted by the scheduler to make room for\n  higher-priority CompositePodGroups, PodGroups or Pods.",
++          "description": "conditions represent the latest observations of the CompositePodGroup's state.\n\nKnown condition types: - \"CompositePodGroupInitiallyScheduled\": Indicates whether the overall scheduling requirement\n  for the subtree under this CompositePodGroup has been satisfied. Once this condition\n  transitions to True, it serves as a terminal state and will never revert to False,\n  even if pods are subsequently deleted and group constraints are no longer met.\n- \"DisruptionTarget\": Indicates whether the CompositePodGroup is about to be terminated\n  due to disruption such as preemption.\n\nKnown reasons for the CompositePodGroupInitiallyScheduled condition: - \"Scheduled\": All required child groups and pods under this CompositePodGroup have been successfully scheduled. - \"Unschedulable\": The CompositePodGroup's subtree could not be placed, for example due to unmet\n  minGroupCount, placement constraints, or insufficient capacity for its child groups.\n- \"SchedulerError\": The CompositePodGroup cannot be scheduled due to some internal error\n  that occurred during scheduling.\n- \"CompositePodGroupError\": The CompositePodGroup cannot be scheduled due to an invalid group layout\n  detected during runtime validation. The `message` field details the specific layout violation (such as\n  a detected cycle, exceeding the maximum depth of 5, or referencing multiple distinct Workloads).\n\nKnown reasons for the DisruptionTarget condition: - \"PreemptionByScheduler\": The CompositePodGroup was preempted by the scheduler to make room for\n  higher-priority CompositePodGroups, PodGroups or Pods.",
+           "items": {
+             "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.Condition"
+           },
+@@ -21000,7 +21000,7 @@
+       "description": "CompositePodGroupStatus represents information about the status of a composite pod group.",
+       "properties": {
+         "conditions": {
+-          "description": "conditions represent the latest observations of the CompositePodGroup's state.\n\nKnown condition types: - \"CompositePodGroupInitiallyScheduled\": Indicates whether the overall scheduling requirement\n  for the subtree under this CompositePodGroup has been satisfied. Once this condition\n  transitions to True, it serves as a terminal state and will never revert to False,\n  even if pods are subsequently deleted and group constraints are no longer met.\n- \"DisruptionTarget\": Indicates whether the CompositePodGroup is about to be terminated\n  due to disruption such as preemption.\n\nKnown reasons for the CompositePodGroupInitiallyScheduled condition: - \"Scheduled\": All required child groups and pods under this CompositePodGroup have been successfully scheduled. - \"Unschedulable\": The CompositePodGroup's subtree could not be placed, for example due to unmet\n  minGroupCount, placement constraints, or insufficient capacity for its child groups.\n- \"SchedulerError\": The CompositePodGroup cannot be scheduled due to some internal error\n  that occurred during scheduling.\n- \"CompositePodGroupError\": The CompositePodGroup cannot be scheduled due to an invalid group layout\n  detected during runtime validation. The `message` field details the specific layout violation (such as\n  a detected cycle, exceeding the maximum depth of 4, or referencing multiple distinct Workloads).\n\nKnown reasons for the DisruptionTarget condition: - \"PreemptionByScheduler\": The CompositePodGroup was preempted by the scheduler to make room for\n  higher-priority CompositePodGroups, PodGroups or Pods.",
++          "description": "conditions represent the latest observations of the CompositePodGroup's state.\n\nKnown condition types: - \"CompositePodGroupInitiallyScheduled\": Indicates whether the overall scheduling requirement\n  for the subtree under this CompositePodGroup has been satisfied. Once this condition\n  transitions to True, it serves as a terminal state and will never revert to False,\n  even if pods are subsequently deleted and group constraints are no longer met.\n- \"DisruptionTarget\": Indicates whether the CompositePodGroup is about to be terminated\n  due to disruption such as preemption.\n\nKnown reasons for the CompositePodGroupInitiallyScheduled condition: - \"Scheduled\": All required child groups and pods under this CompositePodGroup have been successfully scheduled. - \"Unschedulable\": The CompositePodGroup's subtree could not be placed, for example due to unmet\n  minGroupCount, placement constraints, or insufficient capacity for its child groups.\n- \"SchedulerError\": The CompositePodGroup cannot be scheduled due to some internal error\n  that occurred during scheduling.\n- \"CompositePodGroupError\": The CompositePodGroup cannot be scheduled due to an invalid group layout\n  detected during runtime validation. The `message` field details the specific layout violation (such as\n  a detected cycle, exceeding the maximum depth of 5, or referencing multiple distinct Workloads).\n\nKnown reasons for the DisruptionTarget condition: - \"PreemptionByScheduler\": The CompositePodGroup was preempted by the scheduler to make room for\n  higher-priority CompositePodGroups, PodGroups or Pods.",
+           "items": {
+             "$ref": "#/definitions/io.k8s.apimachinery.pkg.apis.meta.v1.Condition"
+           },
+diff --git a/api/openapi-spec/v3/apis__scheduling.k8s.io__v1alpha3_openapi.json b/api/openapi-spec/v3/apis__scheduling.k8s.io__v1alpha3_openapi.json
+index 331916602b38d..e6fb2aa58c619 100644
+--- a/api/openapi-spec/v3/apis__scheduling.k8s.io__v1alpha3_openapi.json
++++ b/api/openapi-spec/v3/apis__scheduling.k8s.io__v1alpha3_openapi.json
+@@ -264,7 +264,7 @@
+         "description": "CompositePodGroupStatus represents information about the status of a composite pod group.",
+         "properties": {
+           "conditions": {
+-            "description": "conditions represent the latest observations of the CompositePodGroup's state.\n\nKnown condition types: - \"CompositePodGroupInitiallyScheduled\": Indicates whether the overall scheduling requirement\n  for the subtree under this CompositePodGroup has been satisfied. Once this condition\n  transitions to True, it serves as a terminal state and will never revert to False,\n  even if pods are subsequently deleted and group constraints are no longer met.\n- \"DisruptionTarget\": Indicates whether the CompositePodGroup is about to be terminated\n  due to disruption such as preemption.\n\nKnown reasons for the CompositePodGroupInitiallyScheduled condition: - \"Scheduled\": All required child groups and pods under this CompositePodGroup have been successfully scheduled. - \"Unschedulable\": The CompositePodGroup's subtree could not be placed, for example due to unmet\n  minGroupCount, placement constraints, or insufficient capacity for its child groups.\n- \"SchedulerError\": The CompositePodGroup cannot be scheduled due to some internal error\n  that occurred during scheduling.\n- \"CompositePodGroupError\": The CompositePodGroup cannot be scheduled due to an invalid group layout\n  detected during runtime validation. The `message` field details the specific layout violation (such as\n  a detected cycle, exceeding the maximum depth of 4, or referencing multiple distinct Workloads).\n\nKnown reasons for the DisruptionTarget condition: - \"PreemptionByScheduler\": The CompositePodGroup was preempted by the scheduler to make room for\n  higher-priority CompositePodGroups, PodGroups or Pods.",
++            "description": "conditions represent the latest observations of the CompositePodGroup's state.\n\nKnown condition types: - \"CompositePodGroupInitiallyScheduled\": Indicates whether the overall scheduling requirement\n  for the subtree under this CompositePodGroup has been satisfied. Once this condition\n  transitions to True, it serves as a terminal state and will never revert to False,\n  even if pods are subsequently deleted and group constraints are no longer met.\n- \"DisruptionTarget\": Indicates whether the CompositePodGroup is about to be terminated\n  due to disruption such as preemption.\n\nKnown reasons for the CompositePodGroupInitiallyScheduled condition: - \"Scheduled\": All required child groups and pods under this CompositePodGroup have been successfully scheduled. - \"Unschedulable\": The CompositePodGroup's subtree could not be placed, for example due to unmet\n  minGroupCount, placement constraints, or insufficient capacity for its child groups.\n- \"SchedulerError\": The CompositePodGroup cannot be scheduled due to some internal error\n  that occurred during scheduling.\n- \"CompositePodGroupError\": The CompositePodGroup cannot be scheduled due to an invalid group layout\n  detected during runtime validation. The `message` field details the specific layout violation (such as\n  a detected cycle, exceeding the maximum depth of 5, or referencing multiple distinct Workloads).\n\nKnown reasons for the DisruptionTarget condition: - \"PreemptionByScheduler\": The CompositePodGroup was preempted by the scheduler to make room for\n  higher-priority CompositePodGroups, PodGroups or Pods.",
+             "items": {
+               "$ref": "#/components/schemas/io.k8s.apimachinery.pkg.apis.meta.v1.Condition"
+             },
+diff --git a/api/openapi-spec/v3/apis__scheduling.k8s.io__v1beta1_openapi.json b/api/openapi-spec/v3/apis__scheduling.k8s.io__v1beta1_openapi.json
+index a2f55a583b05f..b3064bd5f2516 100644
+--- a/api/openapi-spec/v3/apis__scheduling.k8s.io__v1beta1_openapi.json
++++ b/api/openapi-spec/v3/apis__scheduling.k8s.io__v1beta1_openapi.json
+@@ -264,7 +264,7 @@
+         "description": "CompositePodGroupStatus represents information about the status of a composite pod group.",
+         "properties": {
+           "conditions": {
+-            "description": "conditions represent the latest observations of the CompositePodGroup's state.\n\nKnown condition types: - \"CompositePodGroupInitiallyScheduled\": Indicates whether the overall scheduling requirement\n  for the subtree under this CompositePodGroup has been satisfied. Once this condition\n  transitions to True, it serves as a terminal state and will never revert to False,\n  even if pods are subsequently deleted and group constraints are no longer met.\n- \"DisruptionTarget\": Indicates whether the CompositePodGroup is about to be terminated\n  due to disruption such as preemption.\n\nKnown reasons for the CompositePodGroupInitiallyScheduled condition: - \"Scheduled\": All required child groups and pods under this CompositePodGroup have been successfully scheduled. - \"Unschedulable\": The CompositePodGroup's subtree could not be placed, for example due to unmet\n  minGroupCount, placement constraints, or insufficient capacity for its child groups.\n- \"SchedulerError\": The CompositePodGroup cannot be scheduled due to some internal error\n  that occurred during scheduling.\n- \"CompositePodGroupError\": The CompositePodGroup cannot be scheduled due to an invalid group layout\n  detected during runtime validation. The `message` field details the specific layout violation (such as\n  a detected cycle, exceeding the maximum depth of 4, or referencing multiple distinct Workloads).\n\nKnown reasons for the DisruptionTarget condition: - \"PreemptionByScheduler\": The CompositePodGroup was preempted by the scheduler to make room for\n  higher-priority CompositePodGroups, PodGroups or Pods.",
++            "description": "conditions represent the latest observations of the CompositePodGroup's state.\n\nKnown condition types: - \"CompositePodGroupInitiallyScheduled\": Indicates whether the overall scheduling requirement\n  for the subtree under this CompositePodGroup has been satisfied. Once this condition\n  transitions to True, it serves as a terminal state and will never revert to False,\n  even if pods are subsequently deleted and group constraints are no longer met.\n- \"DisruptionTarget\": Indicates whether the CompositePodGroup is about to be terminated\n  due to disruption such as preemption.\n\nKnown reasons for the CompositePodGroupInitiallyScheduled condition: - \"Scheduled\": All required child groups and pods under this CompositePodGroup have been successfully scheduled. - \"Unschedulable\": The CompositePodGroup's subtree could not be placed, for example due to unmet\n  minGroupCount, placement constraints, or insufficient capacity for its child groups.\n- \"SchedulerError\": The CompositePodGroup cannot be scheduled due to some internal error\n  that occurred during scheduling.\n- \"CompositePodGroupError\": The CompositePodGroup cannot be scheduled due to an invalid group layout\n  detected during runtime validation. The `message` field details the specific layout violation (such as\n  a detected cycle, exceeding the maximum depth of 5, or referencing multiple distinct Workloads).\n\nKnown reasons for the DisruptionTarget condition: - \"PreemptionByScheduler\": The CompositePodGroup was preempted by the scheduler to make room for\n  higher-priority CompositePodGroups, PodGroups or Pods.",
+             "items": {
+               "$ref": "#/components/schemas/io.k8s.apimachinery.pkg.apis.meta.v1.Condition"
+             },
+diff --git a/pkg/apis/scheduling/types.go b/pkg/apis/scheduling/types.go
+index dd93244921f8c..086a6795c0b6e 100644
+--- a/pkg/apis/scheduling/types.go
++++ b/pkg/apis/scheduling/types.go
+@@ -146,7 +146,7 @@ const (
+ 	WorkloadMaxPodGroupTemplates = 8
+ 	// WorkloadMaxTemplateDepth is the maximum allowed depth of top-level composite pod group
+ 	// templates defined in a Workload object.
+-	WorkloadMaxTemplateDepth = 4
++	WorkloadMaxTemplateDepth = 5
+ )
+ 
+ // WorkloadSpec defines the desired state of a Workload.
+@@ -935,7 +935,7 @@ type CompositePodGroupStatus struct {
+ 	//   that occurred during scheduling.
+ 	// - "CompositePodGroupError": The CompositePodGroup cannot be scheduled due to an invalid group layout
+ 	//   detected during runtime validation. The `message` field details the specific layout violation (such as
+-	//   a detected cycle, exceeding the maximum depth of 4, or referencing multiple distinct Workloads).
++	//   a detected cycle, exceeding the maximum depth of 5, or referencing multiple distinct Workloads).
+ 	//
+ 	// Known reasons for the DisruptionTarget condition:
+ 	// - "PreemptionByScheduler": The CompositePodGroup was preempted by the scheduler to make room for
+diff --git a/pkg/apis/scheduling/validation/validation.go b/pkg/apis/scheduling/validation/validation.go
+index 9e924616b6cb7..239a9493d2b46 100644
+--- a/pkg/apis/scheduling/validation/validation.go
++++ b/pkg/apis/scheduling/validation/validation.go
+@@ -122,7 +122,7 @@ func ValidateWorkloadUpdate(workload, oldWorkload *scheduling.Workload) field.Er
+ 
+ // ValidateWorkloadSpec tests if the following conditions are satisfied:
+ // - All template names are unique.
+-// - Depth of the CompositePodGroupTemplates tree is not higher than 4.
++// - Depth of the CompositePodGroupTemplates tree is not higher than 5.
+ // - All templates in the hierarchy share the same priority and PriorityClassName.
+ // - All templates in the hierarchy share the same PreemptionPolicy unless opts.AllowMismatchedPreemptionPolicy is set.
+ // - All composite pod group templates in the hierarchy have at least one child.
+diff --git a/pkg/apis/scheduling/validation/validation_test.go b/pkg/apis/scheduling/validation/validation_test.go
+index ca51af4e70b7c..9dfcf6b6c5356 100644
+--- a/pkg/apis/scheduling/validation/validation_test.go
++++ b/pkg/apis/scheduling/validation/validation_test.go
+@@ -442,6 +442,29 @@ func TestValidateWorkload(t *testing.T) {
+ 				}
+ 			}
+ 		}),
++		"max tree height": mkWorkload(func(w *scheduling.Workload) {
++			w.Spec.PodGroupTemplates = nil
++			w.Spec.CompositePodGroupTemplates = []scheduling.CompositePodGroupTemplate{
++				{ // depth 1
++					Name: "cpg1",
++					CompositePodGroupTemplates: []scheduling.CompositePodGroupTemplate{
++						{ // depth 2
++							Name: "cpg2",
++							CompositePodGroupTemplates: []scheduling.CompositePodGroupTemplate{
++								{ // depth 3
++									Name: "cpg3",
++									CompositePodGroupTemplates: []scheduling.CompositePodGroupTemplate{
++										{ // depth 4
++											Name: "cpg4", PodGroupTemplates: []scheduling.PodGroupTemplate{{Name: "leaf"}},
++										},
++									},
++								},
++							},
++						},
++					},
++				},
++			}
++		}),
+ 	}
+ 	for name, workload := range successCases {
+ 		errs := ValidateWorkload(workload)
+@@ -1134,7 +1157,12 @@ func TestValidateWorkload(t *testing.T) {
+ 										Name: "cpg3",
+ 										CompositePodGroupTemplates: []scheduling.CompositePodGroupTemplate{
+ 											{ // depth 4
+-												Name: "cpg4", PodGroupTemplates: []scheduling.PodGroupTemplate{{Name: "leaf"}},
++												Name: "cpg4",
++												CompositePodGroupTemplates: []scheduling.CompositePodGroupTemplate{
++													{ // depth 5
++														Name: "cpg5", PodGroupTemplates: []scheduling.PodGroupTemplate{{Name: "leaf"}},
++													},
++												},
+ 											},
+ 										},
+ 									},
+@@ -1145,7 +1173,7 @@ func TestValidateWorkload(t *testing.T) {
+ 				}
+ 			}),
+ 			expectedErrs: field.ErrorList{
+-				field.Invalid(field.NewPath("spec", "compositePodGroupTemplates").Index(0), nil, "maximum template hierarchy depth is 4"),
++				field.Invalid(field.NewPath("spec", "compositePodGroupTemplates").Index(0), nil, "maximum template hierarchy depth is 5"),
+ 			},
+ 		},
+ 		"no namespace": {
+diff --git a/pkg/generated/openapi/zz_generated.openapi.go b/pkg/generated/openapi/zz_generated.openapi.go
+index dd9b4b39bc42e..809a08d337de6 100644
+--- a/pkg/generated/openapi/zz_generated.openapi.go
++++ b/pkg/generated/openapi/zz_generated.openapi.go
+@@ -57605,7 +57605,7 @@ func schema_k8sio_api_scheduling_v1alpha3_CompositePodGroupStatus(ref common.Ref
+ 							},
+ 						},
+ 						SchemaProps: spec.SchemaProps{
+-							Description: "conditions represent the latest observations of the CompositePodGroup's state.\n\nKnown condition types: - \"CompositePodGroupInitiallyScheduled\": Indicates whether the overall scheduling requirement\n  for the subtree under this CompositePodGroup has been satisfied. Once this condition\n  transitions to True, it serves as a terminal state and will never revert to False,\n  even if pods are subsequently deleted and group constraints are no longer met.\n- \"DisruptionTarget\": Indicates whether the CompositePodGroup is about to be terminated\n  due to disruption such as preemption.\n\nKnown reasons for the CompositePodGroupInitiallyScheduled condition: - \"Scheduled\": All required child groups and pods under this CompositePodGroup have been successfully scheduled. - \"Unschedulable\": The CompositePodGroup's subtree could not be placed, for example due to unmet\n  minGroupCount, placement constraints, or insufficient capacity for its child groups.\n- \"SchedulerError\": The CompositePodGroup cannot be scheduled due to some internal error\n  that occurred during scheduling.\n- \"CompositePodGroupError\": The CompositePodGroup cannot be scheduled due to an invalid group layout\n  detected during runtime validation. The `message` field details the specific layout violation (such as\n  a detected cycle, exceeding the maximum depth of 4, or referencing multiple distinct Workloads).\n\nKnown reasons for the DisruptionTarget condition: - \"PreemptionByScheduler\": The CompositePodGroup was preempted by the scheduler to make room for\n  higher-priority CompositePodGroups, PodGroups or Pods.",
++							Description: "conditions represent the latest observations of the CompositePodGroup's state.\n\nKnown condition types: - \"CompositePodGroupInitiallyScheduled\": Indicates whether the overall scheduling requirement\n  for the subtree under this CompositePodGroup has been satisfied. Once this condition\n  transitions to True, it serves as a terminal state and will never revert to False,\n  even if pods are subsequently deleted and group constraints are no longer met.\n- \"DisruptionTarget\": Indicates whether the CompositePodGroup is about to be terminated\n  due to disruption such as preemption.\n\nKnown reasons for the CompositePodGroupInitiallyScheduled condition: - \"Scheduled\": All required child groups and pods under this CompositePodGroup have been successfully scheduled. - \"Unschedulable\": The CompositePodGroup's subtree could not be placed, for example due to unmet\n  minGroupCount, placement constraints, or insufficient capacity for its child groups.\n- \"SchedulerError\": The CompositePodGroup cannot be scheduled due to some internal error\n  that occurred during scheduling.\n- \"CompositePodGroupError\": The CompositePodGroup cannot be scheduled due to an invalid group layout\n  detected during runtime validation. The `message` field details the specific layout violation (such as\n  a detected cycle, exceeding the maximum depth of 5, or referencing multiple distinct Workloads).\n\nKnown reasons for the DisruptionTarget condition: - \"PreemptionByScheduler\": The CompositePodGroup was preempted by the scheduler to make room for\n  higher-priority CompositePodGroups, PodGroups or Pods.",
+ 							Type:        []string{"array"},
+ 							Items: &spec.SchemaOrArray{
+ 								Schema: &spec.Schema{
+@@ -58909,7 +58909,7 @@ func schema_k8sio_api_scheduling_v1beta1_CompositePodGroupStatus(ref common.Refe
+ 							},
+ 						},
+ 						SchemaProps: spec.SchemaProps{
+-							Description: "conditions represent the latest observations of the CompositePodGroup's state.\n\nKnown condition types: - \"CompositePodGroupInitiallyScheduled\": Indicates whether the overall scheduling requirement\n  for the subtree under this CompositePodGroup has been satisfied. Once this condition\n  transitions to True, it serves as a terminal state and will never revert to False,\n  even if pods are subsequently deleted and group constraints are no longer met.\n- \"DisruptionTarget\": Indicates whether the CompositePodGroup is about to be terminated\n  due to disruption such as preemption.\n\nKnown reasons for the CompositePodGroupInitiallyScheduled condition: - \"Scheduled\": All required child groups and pods under this CompositePodGroup have been successfully scheduled. - \"Unschedulable\": The CompositePodGroup's subtree could not be placed, for example due to unmet\n  minGroupCount, placement constraints, or insufficient capacity for its child groups.\n- \"SchedulerError\": The CompositePodGroup cannot be scheduled due to some internal error\n  that occurred during scheduling.\n- \"CompositePodGroupError\": The CompositePodGroup cannot be scheduled due to an invalid group layout\n  detected during runtime validation. The `message` field details the specific layout violation (such as\n  a detected cycle, exceeding the maximum depth of 4, or referencing multiple distinct Workloads).\n\nKnown reasons for the DisruptionTarget condition: - \"PreemptionByScheduler\": The CompositePodGroup was preempted by the scheduler to make room for\n  higher-priority CompositePodGroups, PodGroups or Pods.",
++							Description: "conditions represent the latest observations of the CompositePodGroup's state.\n\nKnown condition types: - \"CompositePodGroupInitiallyScheduled\": Indicates whether the overall scheduling requirement\n  for the subtree under this CompositePodGroup has been satisfied. Once this condition\n  transitions to True, it serves as a terminal state and will never revert to False,\n  even if pods are subsequently deleted and group constraints are no longer met.\n- \"DisruptionTarget\": Indicates whether the CompositePodGroup is about to be terminated\n  due to disruption such as preemption.\n\nKnown reasons for the CompositePodGroupInitiallyScheduled condition: - \"Scheduled\": All required child groups and pods under this CompositePodGroup have been successfully scheduled. - \"Unschedulable\": The CompositePodGroup's subtree could not be placed, for example due to unmet\n  minGroupCount, placement constraints, or insufficient capacity for its child groups.\n- \"SchedulerError\": The CompositePodGroup cannot be scheduled due to some internal error\n  that occurred during scheduling.\n- \"CompositePodGroupError\": The CompositePodGroup cannot be scheduled due to an invalid group layout\n  detected during runtime validation. The `message` field details the specific layout violation (such as\n  a detected cycle, exceeding the maximum depth of 5, or referencing multiple distinct Workloads).\n\nKnown reasons for the DisruptionTarget condition: - \"PreemptionByScheduler\": The CompositePodGroup was preempted by the scheduler to make room for\n  higher-priority CompositePodGroups, PodGroups or Pods.",
+ 							Type:        []string{"array"},
+ 							Items: &spec.SchemaOrArray{
+ 								Schema: &spec.Schema{
+diff --git a/pkg/scheduler/schedule_one_podgroup_test.go b/pkg/scheduler/schedule_one_podgroup_test.go
+index 939bb660e5503..914d4f378c3ad 100644
+--- a/pkg/scheduler/schedule_one_podgroup_test.go
++++ b/pkg/scheduler/schedule_one_podgroup_test.go
+@@ -990,15 +990,16 @@ func TestValidatePodGroup(t *testing.T) {
+ 			wantErr:                 `all pod groups in a hierarchy should have the same preemption policy, got PreemptLowerPriority ("podgroup//pg1") and Never`,
+ 		},
+ 		{
+-			name:              "CPG success when tree depth is exactly WorkloadMaxTreeDepth (4 levels)",
++			name:              "CPG success when tree depth is exactly WorkloadMaxTreeDepth (5 levels)",
+ 			compositePodGroup: st.MakeCompositePodGroup().Name("cpg-root").Priority(10).Obj(),
+ 			compositePodGroups: []*schedulingv1beta1.CompositePodGroup{
+ 				st.MakeCompositePodGroup().Name("cpg-root").Priority(10).Obj(),
+ 				st.MakeCompositePodGroup().Name("cpg-1").ParentCompositePodGroup("cpg-root").Priority(10).Obj(),
+ 				st.MakeCompositePodGroup().Name("cpg-2").ParentCompositePodGroup("cpg-1").Priority(10).Obj(),
++				st.MakeCompositePodGroup().Name("cpg-3").ParentCompositePodGroup("cpg-2").Priority(10).Obj(),
+ 			},
+ 			podGroups: []*schedulingv1beta1.PodGroup{
+-				st.MakePodGroup().Name("pg1").ParentCompositePodGroup("cpg-2").Priority(10).Obj(),
++				st.MakePodGroup().Name("pg1").ParentCompositePodGroup("cpg-3").Priority(10).Obj(),
+ 			},
+ 			pods: []*v1.Pod{
+ 				st.MakePod().Name("p1").PodGroupName("pg1").Priority(10).Obj(),
+@@ -1006,22 +1007,23 @@ func TestValidatePodGroup(t *testing.T) {
+ 			enableCompositePodGroup: true,
+ 		},
+ 		{
+-			name:              "CPG failure when tree depth exceeds WorkloadMaxTreeDepth (5 levels)",
++			name:              "CPG failure when tree depth exceeds WorkloadMaxTreeDepth (6 levels)",
+ 			compositePodGroup: st.MakeCompositePodGroup().Name("cpg-root").Priority(10).Obj(),
+ 			compositePodGroups: []*schedulingv1beta1.CompositePodGroup{
+ 				st.MakeCompositePodGroup().Name("cpg-root").Priority(10).Obj(),
+ 				st.MakeCompositePodGroup().Name("cpg-1").ParentCompositePodGroup("cpg-root").Priority(10).Obj(),
+ 				st.MakeCompositePodGroup().Name("cpg-2").ParentCompositePodGroup("cpg-1").Priority(10).Obj(),
+ 				st.MakeCompositePodGroup().Name("cpg-3").ParentCompositePodGroup("cpg-2").Priority(10).Obj(),
++				st.MakeCompositePodGroup().Name("cpg-4").ParentCompositePodGroup("cpg-3").Priority(10).Obj(),
+ 			},
+ 			podGroups: []*schedulingv1beta1.PodGroup{
+-				st.MakePodGroup().Name("pg1").ParentCompositePodGroup("cpg-3").Priority(10).Obj(),
++				st.MakePodGroup().Name("pg1").ParentCompositePodGroup("cpg-4").Priority(10).Obj(),
+ 			},
+ 			pods: []*v1.Pod{
+ 				st.MakePod().Name("p1").PodGroupName("pg1").Priority(10).Obj(),
+ 			},
+ 			enableCompositePodGroup: true,
+-			wantErr:                 `hierarchy depth exceeds maximum allowed depth 4 at "compositepodgroup//cpg-3"`,
++			wantErr:                 `hierarchy depth exceeds maximum allowed depth 5 at "compositepodgroup//cpg-4"`,
+ 		},
+ 		{
+ 			name:              "CPG failure when child branch exceeds WorkloadMaxTreeDepth without pods in that branch",
+@@ -1032,6 +1034,7 @@ func TestValidatePodGroup(t *testing.T) {
+ 				st.MakeCompositePodGroup().Name("cpg-2").ParentCompositePodGroup("cpg-1").Priority(10).Obj(),
+ 				st.MakeCompositePodGroup().Name("cpg-3").ParentCompositePodGroup("cpg-2").Priority(10).Obj(),
+ 				st.MakeCompositePodGroup().Name("cpg-4").ParentCompositePodGroup("cpg-3").Priority(10).Obj(),
++				st.MakeCompositePodGroup().Name("cpg-5").ParentCompositePodGroup("cpg-4").Priority(10).Obj(),
+ 			},
+ 			podGroups: []*schedulingv1beta1.PodGroup{
+ 				st.MakePodGroup().Name("pg1").ParentCompositePodGroup("cpg-root").Priority(10).Obj(),
+@@ -1040,16 +1043,17 @@ func TestValidatePodGroup(t *testing.T) {
+ 				st.MakePod().Name("p1").PodGroupName("pg1").Priority(10).Obj(),
+ 			},
+ 			enableCompositePodGroup: true,
+-			wantErr:                 `hierarchy depth exceeds maximum allowed depth 4 at "compositepodgroup//cpg-3"`,
++			wantErr:                 `hierarchy depth exceeds maximum allowed depth 5 at "compositepodgroup//cpg-4"`,
+ 		},
+ 		{
+-			name:              "CPG failure when child branch has a CompositePodGroup at depth 4 without level-5 children",
++			name:              "CPG failure when child branch has a CompositePodGroup at depth 5 without level-6 children",
+ 			compositePodGroup: st.MakeCompositePodGroup().Name("cpg-root").Priority(10).Obj(),
+ 			compositePodGroups: []*schedulingv1beta1.CompositePodGroup{
+ 				st.MakeCompositePodGroup().Name("cpg-root").Priority(10).Obj(),
+ 				st.MakeCompositePodGroup().Name("cpg-1").ParentCompositePodGroup("cpg-root").Priority(10).Obj(),
+ 				st.MakeCompositePodGroup().Name("cpg-2").ParentCompositePodGroup("cpg-1").Priority(10).Obj(),
+ 				st.MakeCompositePodGroup().Name("cpg-3").ParentCompositePodGroup("cpg-2").Priority(10).Obj(),
++				st.MakeCompositePodGroup().Name("cpg-4").ParentCompositePodGroup("cpg-3").Priority(10).Obj(),
+ 			},
+ 			podGroups: []*schedulingv1beta1.PodGroup{
+ 				st.MakePodGroup().Name("pg1").ParentCompositePodGroup("cpg-root").Priority(10).Obj(),
+@@ -1058,7 +1062,7 @@ func TestValidatePodGroup(t *testing.T) {
+ 				st.MakePod().Name("p1").PodGroupName("pg1").Priority(10).Obj(),
+ 			},
+ 			enableCompositePodGroup: true,
+-			wantErr:                 `hierarchy depth exceeds maximum allowed depth 4 at "compositepodgroup//cpg-3"`,
++			wantErr:                 `hierarchy depth exceeds maximum allowed depth 5 at "compositepodgroup//cpg-4"`,
+ 		},
+ 		{
+ 			name:              "CPG failure when child group references a different workload than root group",
+diff --git a/staging/src/k8s.io/api/scheduling/v1alpha3/generated.proto b/staging/src/k8s.io/api/scheduling/v1alpha3/generated.proto
+index 2ffc97f4d5ffd..d32237792f734 100644
+--- a/staging/src/k8s.io/api/scheduling/v1alpha3/generated.proto
++++ b/staging/src/k8s.io/api/scheduling/v1alpha3/generated.proto
+@@ -270,7 +270,7 @@ message CompositePodGroupStatus {
+   //   that occurred during scheduling.
+   // - "CompositePodGroupError": The CompositePodGroup cannot be scheduled due to an invalid group layout
+   //   detected during runtime validation. The `message` field details the specific layout violation (such as
+-  //   a detected cycle, exceeding the maximum depth of 4, or referencing multiple distinct Workloads).
++  //   a detected cycle, exceeding the maximum depth of 5, or referencing multiple distinct Workloads).
+   //
+   // Known reasons for the DisruptionTarget condition:
+   // - "PreemptionByScheduler": The CompositePodGroup was preempted by the scheduler to make room for
+diff --git a/staging/src/k8s.io/api/scheduling/v1alpha3/types.go b/staging/src/k8s.io/api/scheduling/v1alpha3/types.go
+index 203a30879e63d..3cd34210932d8 100644
+--- a/staging/src/k8s.io/api/scheduling/v1alpha3/types.go
++++ b/staging/src/k8s.io/api/scheduling/v1alpha3/types.go
+@@ -60,7 +60,7 @@ const (
+ 	// WorkloadMaxPodGroupTemplates is the maximum number of pod group templates per Workload.
+ 	WorkloadMaxPodGroupTemplates = 8
+ 	// WorkloadMaxTreeDepth is the maximum allowed depth for a tree of (composite) pod group templates in a Workload.
+-	WorkloadMaxTreeDepth = 4
++	WorkloadMaxTreeDepth = 5
+ )
+ 
+ // WorkloadSpec defines the desired state of a Workload.
+@@ -1138,7 +1138,7 @@ type CompositePodGroupStatus struct {
+ 	//   that occurred during scheduling.
+ 	// - "CompositePodGroupError": The CompositePodGroup cannot be scheduled due to an invalid group layout
+ 	//   detected during runtime validation. The `message` field details the specific layout violation (such as
+-	//   a detected cycle, exceeding the maximum depth of 4, or referencing multiple distinct Workloads).
++	//   a detected cycle, exceeding the maximum depth of 5, or referencing multiple distinct Workloads).
+ 	//
+ 	// Known reasons for the DisruptionTarget condition:
+ 	// - "PreemptionByScheduler": The CompositePodGroup was preempted by the scheduler to make room for
+diff --git a/staging/src/k8s.io/api/scheduling/v1alpha3/types_swagger_doc_generated.go b/staging/src/k8s.io/api/scheduling/v1alpha3/types_swagger_doc_generated.go
+index 04709a9862e13..1ba2590f221ae 100644
+--- a/staging/src/k8s.io/api/scheduling/v1alpha3/types_swagger_doc_generated.go
++++ b/staging/src/k8s.io/api/scheduling/v1alpha3/types_swagger_doc_generated.go
+@@ -136,7 +136,7 @@ func (CompositePodGroupSpec) SwaggerDoc() map[string]string {
+ 
+ var map_CompositePodGroupStatus = map[string]string{
+ 	"":           "CompositePodGroupStatus represents information about the status of a composite pod group.",
+-	"conditions": "conditions represent the latest observations of the CompositePodGroup's state.\n\nKnown condition types: - \"CompositePodGroupInitiallyScheduled\": Indicates whether the overall scheduling requirement\n  for the subtree under this CompositePodGroup has been satisfied. Once this condition\n  transitions to True, it serves as a terminal state and will never revert to False,\n  even if pods are subsequently deleted and group constraints are no longer met.\n- \"DisruptionTarget\": Indicates whether the CompositePodGroup is about to be terminated\n  due to disruption such as preemption.\n\nKnown reasons for the CompositePodGroupInitiallyScheduled condition: - \"Scheduled\": All required child groups and pods under this CompositePodGroup have been successfully scheduled. - \"Unschedulable\": The CompositePodGroup's subtree could not be placed, for example due to unmet\n  minGroupCount, placement constraints, or insufficient capacity for its child groups.\n- \"SchedulerError\": The CompositePodGroup cannot be scheduled due to some internal error\n  that occurred during scheduling.\n- \"CompositePodGroupError\": The CompositePodGroup cannot be scheduled due to an invalid group layout\n  detected during runtime validation. The `message` field details the specific layout violation (such as\n  a detected cycle, exceeding the maximum depth of 4, or referencing multiple distinct Workloads).\n\nKnown reasons for the DisruptionTarget condition: - \"PreemptionByScheduler\": The CompositePodGroup was preempted by the scheduler to make room for\n  higher-priority CompositePodGroups, PodGroups or Pods.",
++	"conditions": "conditions represent the latest observations of the CompositePodGroup's state.\n\nKnown condition types: - \"CompositePodGroupInitiallyScheduled\": Indicates whether the overall scheduling requirement\n  for the subtree under this CompositePodGroup has been satisfied. Once this condition\n  transitions to True, it serves as a terminal state and will never revert to False,\n  even if pods are subsequently deleted and group constraints are no longer met.\n- \"DisruptionTarget\": Indicates whether the CompositePodGroup is about to be terminated\n  due to disruption such as preemption.\n\nKnown reasons for the CompositePodGroupInitiallyScheduled condition: - \"Scheduled\": All required child groups and pods under this CompositePodGroup have been successfully scheduled. - \"Unschedulable\": The CompositePodGroup's subtree could not be placed, for example due to unmet\n  minGroupCount, placement constraints, or insufficient capacity for its child groups.\n- \"SchedulerError\": The CompositePodGroup cannot be scheduled due to some internal error\n  that occurred during scheduling.\n- \"CompositePodGroupError\": The CompositePodGroup cannot be scheduled due to an invalid group layout\n  detected during runtime validation. The `message` field details the specific layout violation (such as\n  a detected cycle, exceeding the maximum depth of 5, or referencing multiple distinct Workloads).\n\nKnown reasons for the DisruptionTarget condition: - \"PreemptionByScheduler\": The CompositePodGroup was preempted by the scheduler to make room for\n  higher-priority CompositePodGroups, PodGroups or Pods.",
+ }
+ 
+ func (CompositePodGroupStatus) SwaggerDoc() map[string]string {
+diff --git a/staging/src/k8s.io/api/scheduling/v1beta1/generated.proto b/staging/src/k8s.io/api/scheduling/v1beta1/generated.proto
+index 3cdbbdddba416..5efd827adc54d 100644
+--- a/staging/src/k8s.io/api/scheduling/v1beta1/generated.proto
++++ b/staging/src/k8s.io/api/scheduling/v1beta1/generated.proto
+@@ -271,7 +271,7 @@ message CompositePodGroupStatus {
+   //   that occurred during scheduling.
+   // - "CompositePodGroupError": The CompositePodGroup cannot be scheduled due to an invalid group layout
+   //   detected during runtime validation. The `message` field details the specific layout violation (such as
+-  //   a detected cycle, exceeding the maximum depth of 4, or referencing multiple distinct Workloads).
++  //   a detected cycle, exceeding the maximum depth of 5, or referencing multiple distinct Workloads).
+   //
+   // Known reasons for the DisruptionTarget condition:
+   // - "PreemptionByScheduler": The CompositePodGroup was preempted by the scheduler to make room for
+diff --git a/staging/src/k8s.io/api/scheduling/v1beta1/types.go b/staging/src/k8s.io/api/scheduling/v1beta1/types.go
+index ab8481f15a7cb..711191dc6e052 100644
+--- a/staging/src/k8s.io/api/scheduling/v1beta1/types.go
++++ b/staging/src/k8s.io/api/scheduling/v1beta1/types.go
+@@ -126,7 +126,7 @@ const (
+ 	// WorkloadMaxPodGroupTemplates is the maximum number of pod group templates per Workload.
+ 	WorkloadMaxPodGroupTemplates = 8
+ 	// WorkloadMaxTreeDepth is the maximum allowed depth for a tree of (composite) pod group templates in a Workload.
+-	WorkloadMaxTreeDepth = 4
++	WorkloadMaxTreeDepth = 5
+ )
+ 
+ // WorkloadSpec defines the desired state of a Workload.
+@@ -1110,7 +1110,7 @@ type CompositePodGroupStatus struct {
+ 	//   that occurred during scheduling.
+ 	// - "CompositePodGroupError": The CompositePodGroup cannot be scheduled due to an invalid group layout
+ 	//   detected during runtime validation. The `message` field details the specific layout violation (such as
+-	//   a detected cycle, exceeding the maximum depth of 4, or referencing multiple distinct Workloads).
++	//   a detected cycle, exceeding the maximum depth of 5, or referencing multiple distinct Workloads).
+ 	//
+ 	// Known reasons for the DisruptionTarget condition:
+ 	// - "PreemptionByScheduler": The CompositePodGroup was preempted by the scheduler to make room for
+diff --git a/staging/src/k8s.io/api/scheduling/v1beta1/types_swagger_doc_generated.go b/staging/src/k8s.io/api/scheduling/v1beta1/types_swagger_doc_generated.go
+index 781e176a8d533..e1409ef710c32 100644
+--- a/staging/src/k8s.io/api/scheduling/v1beta1/types_swagger_doc_generated.go
++++ b/staging/src/k8s.io/api/scheduling/v1beta1/types_swagger_doc_generated.go
+@@ -136,7 +136,7 @@ func (CompositePodGroupSpec) SwaggerDoc() map[string]string {
+ 
+ var map_CompositePodGroupStatus = map[string]string{
+ 	"":           "CompositePodGroupStatus represents information about the status of a composite pod group.",
+-	"conditions": "conditions represent the latest observations of the CompositePodGroup's state.\n\nKnown condition types: - \"CompositePodGroupInitiallyScheduled\": Indicates whether the overall scheduling requirement\n  for the subtree under this CompositePodGroup has been satisfied. Once this condition\n  transitions to True, it serves as a terminal state and will never revert to False,\n  even if pods are subsequently deleted and group constraints are no longer met.\n- \"DisruptionTarget\": Indicates whether the CompositePodGroup is about to be terminated\n  due to disruption such as preemption.\n\nKnown reasons for the CompositePodGroupInitiallyScheduled condition: - \"Scheduled\": All required child groups and pods under this CompositePodGroup have been successfully scheduled. - \"Unschedulable\": The CompositePodGroup's subtree could not be placed, for example due to unmet\n  minGroupCount, placement constraints, or insufficient capacity for its child groups.\n- \"SchedulerError\": The CompositePodGroup cannot be scheduled due to some internal error\n  that occurred during scheduling.\n- \"CompositePodGroupError\": The CompositePodGroup cannot be scheduled due to an invalid group layout\n  detected during runtime validation. The `message` field details the specific layout violation (such as\n  a detected cycle, exceeding the maximum depth of 4, or referencing multiple distinct Workloads).\n\nKnown reasons for the DisruptionTarget condition: - \"PreemptionByScheduler\": The CompositePodGroup was preempted by the scheduler to make room for\n  higher-priority CompositePodGroups, PodGroups or Pods.",
++	"conditions": "conditions represent the latest observations of the CompositePodGroup's state.\n\nKnown condition types: - \"CompositePodGroupInitiallyScheduled\": Indicates whether the overall scheduling requirement\n  for the subtree under this CompositePodGroup has been satisfied. Once this condition\n  transitions to True, it serves as a terminal state and will never revert to False,\n  even if pods are subsequently deleted and group constraints are no longer met.\n- \"DisruptionTarget\": Indicates whether the CompositePodGroup is about to be terminated\n  due to disruption such as preemption.\n\nKnown reasons for the CompositePodGroupInitiallyScheduled condition: - \"Scheduled\": All required child groups and pods under this CompositePodGroup have been successfully scheduled. - \"Unschedulable\": The CompositePodGroup's subtree could not be placed, for example due to unmet\n  minGroupCount, placement constraints, or insufficient capacity for its child groups.\n- \"SchedulerError\": The CompositePodGroup cannot be scheduled due to some internal error\n  that occurred during scheduling.\n- \"CompositePodGroupError\": The CompositePodGroup cannot be scheduled due to an invalid group layout\n  detected during runtime validation. The `message` field details the specific layout violation (such as\n  a detected cycle, exceeding the maximum depth of 5, or referencing multiple distinct Workloads).\n\nKnown reasons for the DisruptionTarget condition: - \"PreemptionByScheduler\": The CompositePodGroup was preempted by the scheduler to make room for\n  higher-priority CompositePodGroups, PodGroups or Pods.",
+ }
+ 
+ func (CompositePodGroupStatus) SwaggerDoc() map[string]string {
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/scheduling/v1alpha3/compositepodgroupstatus.go b/staging/src/k8s.io/client-go/applyconfigurations/scheduling/v1alpha3/compositepodgroupstatus.go
+index 9623c0d8d2334..6ad9d31f49877 100644
+--- a/staging/src/k8s.io/client-go/applyconfigurations/scheduling/v1alpha3/compositepodgroupstatus.go
++++ b/staging/src/k8s.io/client-go/applyconfigurations/scheduling/v1alpha3/compositepodgroupstatus.go
+@@ -45,7 +45,7 @@ type CompositePodGroupStatusApplyConfiguration struct {
+ 	// that occurred during scheduling.
+ 	// - "CompositePodGroupError": The CompositePodGroup cannot be scheduled due to an invalid group layout
+ 	// detected during runtime validation. The `message` field details the specific layout violation (such as
+-	// a detected cycle, exceeding the maximum depth of 4, or referencing multiple distinct Workloads).
++	// a detected cycle, exceeding the maximum depth of 5, or referencing multiple distinct Workloads).
+ 	//
+ 	// Known reasons for the DisruptionTarget condition:
+ 	// - "PreemptionByScheduler": The CompositePodGroup was preempted by the scheduler to make room for
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/scheduling/v1beta1/compositepodgroupstatus.go b/staging/src/k8s.io/client-go/applyconfigurations/scheduling/v1beta1/compositepodgroupstatus.go
+index b06354d986edb..c8476fccc58f4 100644
+--- a/staging/src/k8s.io/client-go/applyconfigurations/scheduling/v1beta1/compositepodgroupstatus.go
++++ b/staging/src/k8s.io/client-go/applyconfigurations/scheduling/v1beta1/compositepodgroupstatus.go
+@@ -45,7 +45,7 @@ type CompositePodGroupStatusApplyConfiguration struct {
+ 	// that occurred during scheduling.
+ 	// - "CompositePodGroupError": The CompositePodGroup cannot be scheduled due to an invalid group layout
+ 	// detected during runtime validation. The `message` field details the specific layout violation (such as
+-	// a detected cycle, exceeding the maximum depth of 4, or referencing multiple distinct Workloads).
++	// a detected cycle, exceeding the maximum depth of 5, or referencing multiple distinct Workloads).
+ 	//
+ 	// Known reasons for the DisruptionTarget condition:
+ 	// - "PreemptionByScheduler": The CompositePodGroup was preempted by the scheduler to make room for
+diff --git a/staging/src/k8s.io/component-helpers/scheduling/schedulingv1/workloadbuilder/builder_test.go b/staging/src/k8s.io/component-helpers/scheduling/schedulingv1/workloadbuilder/builder_test.go
+index a6ce2bb2336cf..1510b854c6fb8 100644
+--- a/staging/src/k8s.io/component-helpers/scheduling/schedulingv1/workloadbuilder/builder_test.go
++++ b/staging/src/k8s.io/component-helpers/scheduling/schedulingv1/workloadbuilder/builder_test.go
+@@ -505,7 +505,13 @@ func TestBuildWorkload(t *testing.T) {
+ 								Name:          "cpg-3",
+ 								DefaultConfig: &SchedulingConfig{Policy: &SchedulingPolicy{Basic: &BasicSchedulingPolicy{}}},
+ 								Children: []*WorkloadItem{
+-									{Name: "leaf", DefaultConfig: &SchedulingConfig{Policy: &SchedulingPolicy{Basic: &BasicSchedulingPolicy{}}}},
++									{
++										Name:          "cpg-4",
++										DefaultConfig: &SchedulingConfig{Policy: &SchedulingPolicy{Basic: &BasicSchedulingPolicy{}}},
++										Children: []*WorkloadItem{
++											{Name: "leaf", DefaultConfig: &SchedulingConfig{Policy: &SchedulingPolicy{Basic: &BasicSchedulingPolicy{}}}},
++										},
++									},
+ 								},
+ 							},
+ 						},
+@@ -531,7 +537,13 @@ func TestBuildWorkload(t *testing.T) {
+ 										Name:          "cpg-4",
+ 										DefaultConfig: &SchedulingConfig{Policy: &SchedulingPolicy{Basic: &BasicSchedulingPolicy{}}},
+ 										Children: []*WorkloadItem{
+-											{Name: "leaf", DefaultConfig: &SchedulingConfig{Policy: &SchedulingPolicy{Basic: &BasicSchedulingPolicy{}}}},
++											{
++												Name:          "cpg-5",
++												DefaultConfig: &SchedulingConfig{Policy: &SchedulingPolicy{Basic: &BasicSchedulingPolicy{}}},
++												Children: []*WorkloadItem{
++													{Name: "leaf", DefaultConfig: &SchedulingConfig{Policy: &SchedulingPolicy{Basic: &BasicSchedulingPolicy{}}}},
++												},
++											},
+ 										},
+ 									},
+ 								},
+diff --git a/staging/src/k8s.io/component-helpers/scheduling/schedulingv1/workloadbuilder/validate_test.go b/staging/src/k8s.io/component-helpers/scheduling/schedulingv1/workloadbuilder/validate_test.go
+index 7cd0762c70577..80ca5d23e0a17 100644
+--- a/staging/src/k8s.io/component-helpers/scheduling/schedulingv1/workloadbuilder/validate_test.go
++++ b/staging/src/k8s.io/component-helpers/scheduling/schedulingv1/workloadbuilder/validate_test.go
+@@ -412,7 +412,8 @@ func TestBuilderValidate(t *testing.T) {
+ 			root: newWorkloadItem("cpg1", withPath(schedulingPath), withCompositeGang(1),
+ 				withChildren(newWorkloadItem("cpg2", withPath(schedulingPath), withCompositeGang(1),
+ 					withChildren(newWorkloadItem("cpg3", withPath(schedulingPath), withCompositeGang(1),
+-						withChildren(newWorkloadItem("leaf", withPath(schedulingPath), withGang(2)))))))),
++						withChildren(newWorkloadItem("cpg4", withPath(schedulingPath), withCompositeGang(1),
++							withChildren(newWorkloadItem("leaf", withPath(schedulingPath), withGang(2)))))))))),
+ 			allowPolicies: allPolicies,
+ 			allowModes:    allModes,
+ 		},
+@@ -422,7 +423,8 @@ func TestBuilderValidate(t *testing.T) {
+ 				withChildren(newWorkloadItem("cpg2", withPath(schedulingPath), withCompositeGang(1),
+ 					withChildren(newWorkloadItem("cpg3", withPath(schedulingPath), withCompositeGang(1),
+ 						withChildren(newWorkloadItem("cpg4", withPath(schedulingPath), withCompositeGang(1),
+-							withChildren(newWorkloadItem("leaf", withPath(schedulingPath), withGang(2)))))))))),
++							withChildren(newWorkloadItem("cpg5", withPath(schedulingPath), withCompositeGang(1),
++								withChildren(newWorkloadItem("leaf", withPath(schedulingPath), withGang(2)))))))))))),
+ 			allowPolicies:    allPolicies,
+ 			allowModes:       allModes,
+ 			wantErrs:         1,
+diff --git a/test/declarative_validation/scheduling/workload/declarative_validation_test.go b/test/declarative_validation/scheduling/workload/declarative_validation_test.go
+index 3f8d727db4f50..b6841aefb66ee 100644
+--- a/test/declarative_validation/scheduling/workload/declarative_validation_test.go
++++ b/test/declarative_validation/scheduling/workload/declarative_validation_test.go
+@@ -752,12 +752,17 @@ func testDeclarativeValidate(t *testing.T, apiVersion string) {
+ 			enableCompositePodGroup:       true,
+ 			expectedErrs:                  field.ErrorList{field.Invalid(field.NewPath("spec", "compositePodGroupTemplates").Index(0).Child("podGroupTemplates").Index(0).Child("schedulingPolicy", "gang", "minCount"), nil, "").WithOrigin("minimum")},
+ 		},
+-		"cpg tree depth exceeds limit": {
++		"cpg tree depth at limit": {
+ 			input:                         mkValidWorkload(setCompositePodGroupTreeDepth(4)),
+ 			enableTopologyAwareScheduling: true,
+ 			enableCompositePodGroup:       true,
++		},
++		"cpg tree depth exceeds limit": {
++			input:                         mkValidWorkload(setCompositePodGroupTreeDepth(5)),
++			enableTopologyAwareScheduling: true,
++			enableCompositePodGroup:       true,
+ 			expectedErrs: field.ErrorList{
+-				field.Invalid(field.NewPath("spec", "compositePodGroupTemplates").Index(0), nil, "maximum template hierarchy depth is 4").MarkFromImperative(),
++				field.Invalid(field.NewPath("spec", "compositePodGroupTemplates").Index(0), nil, "maximum template hierarchy depth is 5").MarkFromImperative(),
+ 			},
+ 		},
+ 		"mismatched PriorityClassName in root podGroupTemplates": {
+diff --git a/test/e2e/scheduling/composite_pod_group.go b/test/e2e/scheduling/composite_pod_group.go
+index 623fcd3c6b2ac..010ce321f72b5 100644
+--- a/test/e2e/scheduling/composite_pod_group.go
++++ b/test/e2e/scheduling/composite_pod_group.go
+@@ -99,7 +99,7 @@ var _ = SIGDescribe("CompositePodGroup", framework.WithFeatureGate(features.Comp
+ 		return pg
+ 	}
+ 
+-	// hierarchyConfig configures the Workload hierarchy of depth 4 (root -> child -> grandchild -> leaf podgroups).
++	// hierarchyConfig configures the Workload hierarchy of depth 5 (root -> child -> grandchild -> great-grandchild -> leaf podgroups).
+ 	type hierarchyConfig struct {
+ 		policy                  schedulingv1beta1.CompositePodGroupSchedulingPolicy
+ 		rootConstraints         *schedulingv1beta1.CompositePodGroupSchedulingConstraints
+@@ -115,16 +115,17 @@ var _ = SIGDescribe("CompositePodGroup", framework.WithFeatureGate(features.Comp
+ 		}
+ 		root := createCompositePodGroup(ctx, nil, "root", parentPolicy, hierarchyConfig.rootConstraints, hierarchyConfig.priorityClassName)
+ 		child := createCompositePodGroup(ctx, root, "child", parentPolicy, nil, hierarchyConfig.priorityClassName)
+-		grandchild := createCompositePodGroup(ctx, child, "grandchild", hierarchyConfig.policy, nil, hierarchyConfig.priorityClassName)
++		grandchild := createCompositePodGroup(ctx, child, "grandchild", parentPolicy, nil, hierarchyConfig.priorityClassName)
++		greatGrandchild := createCompositePodGroup(ctx, grandchild, "great-grandchild", hierarchyConfig.policy, nil, hierarchyConfig.priorityClassName)
+ 
+ 		pgs := make([]*schedulingv1beta1.PodGroup, len(hierarchyConfig.leafPodGroupSizes))
+ 		var pods []*v1.Pod
+ 		for i, size := range hierarchyConfig.leafPodGroupSizes {
+-			pg := createChildPodGroup(ctx, grandchild, fmt.Sprintf("leaf-%d", i+1), newGangPolicy(int32(size)), hierarchyConfig.leafPodGroupConstraints)
++			pg := createChildPodGroup(ctx, greatGrandchild, fmt.Sprintf("leaf-%d", i+1), newGangPolicy(int32(size)), hierarchyConfig.leafPodGroupConstraints)
+ 			pgs[i] = pg
+ 			pods = append(pods, createPodGroupPods(ctx, f, pg, size)...)
+ 		}
+-		return []*schedulingv1beta1.CompositePodGroup{root, child, grandchild}, pgs, pods
++		return []*schedulingv1beta1.CompositePodGroup{root, child, grandchild, greatGrandchild}, pgs, pods
+ 	}
+ 
+ 	// expectCompositePodGroupCondition waits until the CompositePodGroup's
+diff --git a/test/integration/scheduler/podgroup/hierarchy_validation_test.go b/test/integration/scheduler/podgroup/hierarchy_validation_test.go
+index d07694f68a7e8..1dd05bc4f3436 100644
+--- a/test/integration/scheduler/podgroup/hierarchy_validation_test.go
++++ b/test/integration/scheduler/podgroup/hierarchy_validation_test.go
+@@ -43,7 +43,7 @@ func TestHierarchyValidation(t *testing.T) {
+ 		steps []stepsframework.Step
+ 	}{
+ 		{
+-			name: "Pod group hierarchy exceeding WorkloadMaxTreeDepth fails validation in scheduling cycle",
++			name: "Pod group hierarchy at WorkloadMaxTreeDepth succeeds in scheduling cycle",
+ 			steps: []stepsframework.Step{
+ 				{
+ 					Name:                    "Create root composite pod group",
+@@ -62,17 +62,61 @@ func TestHierarchyValidation(t *testing.T) {
+ 					CreateCompositePodGroup: st.MakeCompositePodGroup().Name("cpg3").WorkloadRef("wl", "cpg3-t").ParentCompositePodGroup("cpg2").BasicPolicy().Priority(100).Obj(),
+ 				},
+ 				{
+-					Name:           "Create level 5 pod group exceeding maximum depth of 4",
++					Name:           "Create level 5 pod group at maximum depth of 5",
+ 					CreatePodGroup: st.MakePodGroup().Name("pg1").WorkloadRef("wl", "tmpl").ParentCompositePodGroup("cpg3").BasicPolicy().Priority(100).Obj(),
+ 				},
+ 				{
+ 					Name:       "Create pod for pg1",
+ 					CreatePods: makeTestPods("pg1", "1"),
+ 				},
++				{
++					Name: "Verify groups are scheduled",
++					WaitForGroupsScheduled: &stepsframework.Groups{
++						CompositePodGroups: []string{"cpg-root", "cpg1", "cpg2", "cpg3"},
++						PodGroups:          []string{"pg1"},
++					},
++				},
++				{
++					Name:                 "Verify pod is scheduled",
++					WaitForPodsScheduled: []string{"pg1-pod-0"},
++				},
++			},
++		},
++		{
++			name: "Pod group hierarchy exceeding WorkloadMaxTreeDepth fails validation in scheduling cycle",
++			steps: []stepsframework.Step{
++				{
++					Name:                    "Create root composite pod group",
++					CreateCompositePodGroup: st.MakeCompositePodGroup().Name("cpg-root").WorkloadRef("wl", "root-t").BasicPolicy().Priority(100).Obj(),
++				},
++				{
++					Name:                    "Create level 2 composite pod group",
++					CreateCompositePodGroup: st.MakeCompositePodGroup().Name("cpg1").WorkloadRef("wl", "cpg1-t").ParentCompositePodGroup("cpg-root").BasicPolicy().Priority(100).Obj(),
++				},
++				{
++					Name:                    "Create level 3 composite pod group",
++					CreateCompositePodGroup: st.MakeCompositePodGroup().Name("cpg2").WorkloadRef("wl", "cpg2-t").ParentCompositePodGroup("cpg1").BasicPolicy().Priority(100).Obj(),
++				},
++				{
++					Name:                    "Create level 4 composite pod group",
++					CreateCompositePodGroup: st.MakeCompositePodGroup().Name("cpg3").WorkloadRef("wl", "cpg3-t").ParentCompositePodGroup("cpg2").BasicPolicy().Priority(100).Obj(),
++				},
++				{
++					Name:                    "Create level 5 composite pod group",
++					CreateCompositePodGroup: st.MakeCompositePodGroup().Name("cpg4").WorkloadRef("wl", "cpg4-t").ParentCompositePodGroup("cpg3").BasicPolicy().Priority(100).Obj(),
++				},
++				{
++					Name:           "Create level 6 pod group exceeding maximum depth of 5",
++					CreatePodGroup: st.MakePodGroup().Name("pg1").WorkloadRef("wl", "tmpl").ParentCompositePodGroup("cpg4").BasicPolicy().Priority(100).Obj(),
++				},
++				{
++					Name:       "Create pod for pg1",
++					CreatePods: makeTestPods("pg1", "1"),
++				},
+ 				{
+ 					Name: "Verify groups have error condition",
+ 					WaitForGroupsError: &stepsframework.Groups{
+-						CompositePodGroups: []string{"cpg-root", "cpg1", "cpg2", "cpg3"},
++						CompositePodGroups: []string{"cpg-root", "cpg1", "cpg2", "cpg3", "cpg4"},
+ 						PodGroups:          []string{"pg1"},
+ 					},
+ 				},
+@@ -83,7 +127,7 @@ func TestHierarchyValidation(t *testing.T) {
+ 			},
+ 		},
+ 		{
+-			name: "CompositePodGroup at depth 4 (exceeding max composite depth 3) fails validation in scheduling cycle",
++			name: "CompositePodGroup at depth 5 (exceeding max composite depth 4) fails validation in scheduling cycle",
+ 			steps: []stepsframework.Step{
+ 				{
+ 					Name:                    "Create root composite pod group",
+@@ -101,6 +145,10 @@ func TestHierarchyValidation(t *testing.T) {
+ 					Name:                    "Create level 4 composite pod group",
+ 					CreateCompositePodGroup: st.MakeCompositePodGroup().Name("cpg3").WorkloadRef("wl", "cpg3-t").ParentCompositePodGroup("cpg2").BasicPolicy().Priority(100).Obj(),
+ 				},
++				{
++					Name:                    "Create level 5 composite pod group",
++					CreateCompositePodGroup: st.MakeCompositePodGroup().Name("cpg4").WorkloadRef("wl", "cpg4-t").ParentCompositePodGroup("cpg3").BasicPolicy().Priority(100).Obj(),
++				},
+ 				{
+ 					Name:           "Create sibling pod group under root",
+ 					CreatePodGroup: st.MakePodGroup().Name("pg1").WorkloadRef("wl", "tmpl").ParentCompositePodGroup("cpg-root").BasicPolicy().Priority(100).Obj(),
+@@ -112,7 +160,7 @@ func TestHierarchyValidation(t *testing.T) {
+ 				{
+ 					Name: "Verify groups have error condition",
+ 					WaitForGroupsError: &stepsframework.Groups{
+-						CompositePodGroups: []string{"cpg-root", "cpg1", "cpg2", "cpg3"},
++						CompositePodGroups: []string{"cpg-root", "cpg1", "cpg2", "cpg3", "cpg4"},
+ 						PodGroups:          []string{"pg1"},
+ 					},
+ 				},
+diff --git a/test/integration/scheduler_perf/executor_test.go b/test/integration/scheduler_perf/executor_test.go
+index bbf256ff3bf44..4198a9960c0d8 100644
+--- a/test/integration/scheduler_perf/executor_test.go
++++ b/test/integration/scheduler_perf/executor_test.go
+@@ -646,6 +646,39 @@ func TestRunOp(t *testing.T) {
+ 				}),
+ 			},
+ 		},
++		{
++			name: "Create 5-Level CompositePodGroups",
++			op: &createCompositePodGroups{
++				Opcode:                           createCompositePodGroupsOpcode,
++				Namespace:                        "namespace-0",
++				TemplatePath:                     *newCompositePodGroupTemplateFile(t, "namespace-0"),
++				RootCount:                        1,
++				Depth:                            5,
++				ChildrenCompositePodGroupsPerCPG: 2,
++				ChildrenPodGroupsPerCPG:          3,
++			},
++			verifyFuncs: []verifyFunc{
++				verifyCount(15),
++				verifyNamespaceCreated("namespace-0"),
++				verifyObj([]*schedulingv1beta1.CompositePodGroup{
++					st.MakeCompositePodGroup().Name("cpg-l1-0").Namespace("namespace-0").MinGroupCount(2).Obj(),
++					st.MakeCompositePodGroup().Name("cpg-l2-0").Namespace("namespace-0").ParentCompositePodGroup("cpg-l1-0").MinGroupCount(2).Obj(),
++					st.MakeCompositePodGroup().Name("cpg-l2-1").Namespace("namespace-0").ParentCompositePodGroup("cpg-l1-0").MinGroupCount(2).Obj(),
++					st.MakeCompositePodGroup().Name("cpg-l3-0").Namespace("namespace-0").ParentCompositePodGroup("cpg-l2-0").MinGroupCount(2).Obj(),
++					st.MakeCompositePodGroup().Name("cpg-l3-1").Namespace("namespace-0").ParentCompositePodGroup("cpg-l2-0").MinGroupCount(2).Obj(),
++					st.MakeCompositePodGroup().Name("cpg-l3-2").Namespace("namespace-0").ParentCompositePodGroup("cpg-l2-1").MinGroupCount(2).Obj(),
++					st.MakeCompositePodGroup().Name("cpg-l3-3").Namespace("namespace-0").ParentCompositePodGroup("cpg-l2-1").MinGroupCount(2).Obj(),
++					st.MakeCompositePodGroup().Name("cpg-l4-0").Namespace("namespace-0").ParentCompositePodGroup("cpg-l3-0").MinGroupCount(3).Obj(),
++					st.MakeCompositePodGroup().Name("cpg-l4-1").Namespace("namespace-0").ParentCompositePodGroup("cpg-l3-0").MinGroupCount(3).Obj(),
++					st.MakeCompositePodGroup().Name("cpg-l4-2").Namespace("namespace-0").ParentCompositePodGroup("cpg-l3-1").MinGroupCount(3).Obj(),
++					st.MakeCompositePodGroup().Name("cpg-l4-3").Namespace("namespace-0").ParentCompositePodGroup("cpg-l3-1").MinGroupCount(3).Obj(),
++					st.MakeCompositePodGroup().Name("cpg-l4-4").Namespace("namespace-0").ParentCompositePodGroup("cpg-l3-2").MinGroupCount(3).Obj(),
++					st.MakeCompositePodGroup().Name("cpg-l4-5").Namespace("namespace-0").ParentCompositePodGroup("cpg-l3-2").MinGroupCount(3).Obj(),
++					st.MakeCompositePodGroup().Name("cpg-l4-6").Namespace("namespace-0").ParentCompositePodGroup("cpg-l3-3").MinGroupCount(3).Obj(),
++					st.MakeCompositePodGroup().Name("cpg-l4-7").Namespace("namespace-0").ParentCompositePodGroup("cpg-l3-3").MinGroupCount(3).Obj(),
++				}),
++			},
++		},
+ 		{
+ 			name: "Create CompositePodGroups with Invalid Template Path",
+ 			op: &createCompositePodGroups{
+@@ -707,13 +740,13 @@ func TestRunOp(t *testing.T) {
+ 			expectedFailure: true,
+ 		},
+ 		{
+-			name: "Create CompositePodGroups with depth > 4",
++			name: "Create CompositePodGroups with depth > 5",
+ 			op: &createCompositePodGroups{
+ 				Opcode:                           createCompositePodGroupsOpcode,
+ 				Namespace:                        "namespace-0",
+ 				TemplatePath:                     *newCompositePodGroupTemplateFile(t, "namespace-0"),
+ 				RootCount:                        1,
+-				Depth:                            5,
++				Depth:                            6,
+ 				ChildrenCompositePodGroupsPerCPG: 2,
+ 				ChildrenPodGroupsPerCPG:          2,
+ 			},
+diff --git a/test/integration/scheduler_perf/operations.go b/test/integration/scheduler_perf/operations.go
+index 5266a45aa443f..1899d3657678a 100644
+--- a/test/integration/scheduler_perf/operations.go
++++ b/test/integration/scheduler_perf/operations.go
+@@ -28,6 +28,7 @@ import (
+ 	"text/template"
+ 	"time"
+ 
++	schedulingv1beta1 "k8s.io/api/scheduling/v1beta1"
+ 	"k8s.io/apimachinery/pkg/api/meta"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+@@ -754,7 +755,7 @@ type createCompositePodGroups struct {
+ 	// The first level is always the root CompositePodGroup level.
+ 	// The last level is always the leaf PodGroup level.
+ 	// The levels in-between are all CompositePodGroups levels.
+-	// The minimum depth is 2, and the maximum depth is 4.
++	// The minimum depth is 2, and the maximum depth is schedulingv1beta1.WorkloadMaxTreeDepth.
+ 	Depth int
+ 	// ChildrenCompositePodGroupsPerCPG is the number of child CompositePodGroups per parent.
+ 	// It must be set if and only if depth > 2.
+@@ -780,8 +781,8 @@ func (ccpg *createCompositePodGroups) isValid(allowParameterization bool) error
+ 	if !allowParameterization && ccpg.RootCount < 1 {
+ 		return fmt.Errorf("rootCount must be greater than 0, got %d", ccpg.RootCount)
+ 	}
+-	if ccpg.Depth < 2 || ccpg.Depth > 4 {
+-		return fmt.Errorf("depth must be between 2 and 4, got %d", ccpg.Depth)
++	if ccpg.Depth < 2 || ccpg.Depth > schedulingv1beta1.WorkloadMaxTreeDepth {
++		return fmt.Errorf("depth must be between 2 and %d, got %d", schedulingv1beta1.WorkloadMaxTreeDepth, ccpg.Depth)
+ 	}
+ 	if ccpg.Depth == 2 {
+ 		if ccpg.ChildrenCompositePodGroupsPerCPG != 0 || ccpg.ChildrenCompositePodGroupsPerCPGParam != "" {

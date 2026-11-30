@@ -1,0 +1,382 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+index 0f90dd65fbe9e..c4c1447645c5c 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher.go
+@@ -100,7 +100,6 @@ type cacheWatcher struct {
+ 	state int
+ 
+ 	selector                watchSelector
+-	requestedWatchRV        uint64
+ 	requiredResourceVersion uint64
+ }
+ 
+@@ -116,7 +115,6 @@ func newCacheWatcher(
+ 	clk clock.Clock,
+ 	identifier string,
+ 	selector watchSelector,
+-	requestedWatchRV uint64,
+ 	requiredResourceVersion uint64,
+ ) *cacheWatcher {
+ 	if clk == nil {
+@@ -137,7 +135,6 @@ func newCacheWatcher(
+ 		clock:                   clk,
+ 		identifier:              identifier,
+ 		selector:                selector,
+-		requestedWatchRV:        requestedWatchRV,
+ 		requiredResourceVersion: requiredResourceVersion,
+ 	}
+ }
+@@ -347,19 +344,6 @@ func (c *cacheWatcher) markBookmarkAfterRvSent(event *watchCacheEvent) {
+ 	}
+ }
+ 
+-// setBookmarkAfterResourceVersion sets the bookmarkAfterResourceVersion and the state associated with it
+-func (c *cacheWatcher) setBookmarkAfterResourceVersion(bookmarkAfterResourceVersion uint64, cacheInterval *watchCacheInterval) {
+-	switch {
+-	case bookmarkAfterResourceVersion == 0:
+-		c.state = cacheWatcherBookmarkSent // if no specific RV was requested we assume no-op
+-	case cacheInterval != nil && cacheInterval.initialEventsEndBookmark != nil:
+-		c.state = cacheWatcherBookmarkReceived
+-	default:
+-		c.state = cacheWatcherWaitingForBookmark
+-	}
+-	c.bookmarkAfterResourceVersion = bookmarkAfterResourceVersion
+-}
+-
+ // setDrainInputBufferLocked if set to true indicates that we should delay closing this watcher
+ // until we send all events residing in the input buffer.
+ func (c *cacheWatcher) setDrainInputBufferLocked(drain bool) {
+@@ -558,10 +542,10 @@ func (c *cacheWatcher) processInitialEvents(cacheInterval *watchCacheInterval) e
+ 	const initProcessThreshold = 500 * time.Millisecond
+ 	startTime := time.Now()
+ 
+-	if cacheInterval.resourceVersion < c.requiredResourceVersion || cacheInterval.resourceVersion < c.requestedWatchRV {
+-		klog.ErrorS(nil, "Watch cache interval resourceVersion must be greater than or equal to requiredResourceVersion and requestedWatchRV", "resource", c.groupResource, "identifier", c.identifier, "intervalResourceVersion", cacheInterval.resourceVersion, "requiredResourceVersion", c.requiredResourceVersion, "requestedWatchRV", c.requestedWatchRV)
++	if cacheInterval.resourceVersion < c.requiredResourceVersion {
++		klog.ErrorS(nil, "Watch cache interval resourceVersion must be greater than or equal to requiredResourceVersion", "resource", c.groupResource, "identifier", c.identifier, "intervalResourceVersion", cacheInterval.resourceVersion, "requiredResourceVersion", c.requiredResourceVersion)
+ 		if consistency.PanicOnCacheInconsistency {
+-			panic(fmt.Sprintf("Watch cache interval resourceVersion (%d) must be greater than or equal to requiredResourceVersion (%d) and requestedWatchRV (%d), resource: %q, identifier: %q", cacheInterval.resourceVersion, c.requiredResourceVersion, c.requestedWatchRV, c.groupResource, c.identifier))
++			panic(fmt.Sprintf("Watch cache interval resourceVersion (%d) must be greater than or equal to requiredResourceVersion (%d), resource: %q, identifier: %q", cacheInterval.resourceVersion, c.requiredResourceVersion, c.groupResource, c.identifier))
+ 		}
+ 	}
+ 
+@@ -586,16 +570,16 @@ func (c *cacheWatcher) processInitialEvents(cacheInterval *watchCacheInterval) e
+ 			klog.Warningf("couldn't retrieve watch event to serve: %#v", err)
+ 			return err
+ 		}
+-		if event.ResourceVersion < c.requiredResourceVersion || event.ResourceVersion < c.requestedWatchRV || event.ResourceVersion > cacheInterval.resourceVersion {
+-			klog.ErrorS(nil, "Watch cache interval event resourceVersion out of bounds", "resource", c.groupResource, "identifier", c.identifier, "eventResourceVersion", event.ResourceVersion, "requiredResourceVersion", c.requiredResourceVersion, "requestedWatchRV", c.requestedWatchRV, "intervalResourceVersion", cacheInterval.resourceVersion)
++		if event.ResourceVersion < c.requiredResourceVersion || event.ResourceVersion > cacheInterval.resourceVersion {
++			klog.ErrorS(nil, "Watch cache interval event resourceVersion out of bounds", "resource", c.groupResource, "identifier", c.identifier, "eventResourceVersion", event.ResourceVersion, "requiredResourceVersion", c.requiredResourceVersion, "intervalResourceVersion", cacheInterval.resourceVersion)
+ 			if consistency.PanicOnCacheInconsistency {
+-				panic(fmt.Sprintf("Watch cache interval event resourceVersion (%d) out of bounds [max(%d, %d), %d], resource: %q, identifier: %q", event.ResourceVersion, c.requiredResourceVersion, c.requestedWatchRV, cacheInterval.resourceVersion, c.groupResource, c.identifier))
++				panic(fmt.Sprintf("Watch cache interval event resourceVersion (%d) out of bounds [%d, %d], resource: %q, identifier: %q", event.ResourceVersion, c.requiredResourceVersion, cacheInterval.resourceVersion, c.groupResource, c.identifier))
+ 			}
+ 		}
+-		if !sendInitialEvents && (event.ResourceVersion <= c.requiredResourceVersion || event.ResourceVersion <= c.requestedWatchRV) {
+-			klog.ErrorS(nil, "Watch cache non-initial interval event resourceVersion must be greater than requiredResourceVersion and requestedWatchRV", "resource", c.groupResource, "identifier", c.identifier, "eventResourceVersion", event.ResourceVersion, "requiredResourceVersion", c.requiredResourceVersion, "requestedWatchRV", c.requestedWatchRV)
++		if !sendInitialEvents && (event.ResourceVersion <= c.requiredResourceVersion) {
++			klog.ErrorS(nil, "Watch cache non-initial interval event resourceVersion must be greater than requiredResourceVersion", "resource", c.groupResource, "identifier", c.identifier, "eventResourceVersion", event.ResourceVersion, "requiredResourceVersion", c.requiredResourceVersion)
+ 			if consistency.PanicOnCacheInconsistency {
+-				panic(fmt.Sprintf("Watch cache non-initial interval event resourceVersion (%d) must be greater than requiredResourceVersion (%d) and requestedWatchRV (%d), resource: %q, identifier: %q", event.ResourceVersion, c.requiredResourceVersion, c.requestedWatchRV, c.groupResource, c.identifier))
++				panic(fmt.Sprintf("Watch cache non-initial interval event resourceVersion (%d) must be greater than requiredResourceVersion (%d), resource: %q, identifier: %q", event.ResourceVersion, c.requiredResourceVersion, c.groupResource, c.identifier))
+ 			}
+ 		}
+ 		c.sendWatchCacheEvent(event)
+@@ -631,17 +615,17 @@ func (c *cacheWatcher) processEvent(event *watchCacheEvent, resourceVersion uint
+ 	if event.ResourceVersion > resourceVersion || (event.Type == watch.Bookmark && event.ResourceVersion == resourceVersion && !c.wasBookmarkAfterRvSent()) {
+ 		switch event.Type {
+ 		case watch.Bookmark:
+-			if event.ResourceVersion < c.requiredResourceVersion || event.ResourceVersion < c.requestedWatchRV {
+-				klog.ErrorS(nil, "Watch bookmark event resourceVersion must be greater than or equal to requiredResourceVersion and requestedWatchRV", "resource", c.groupResource, "identifier", c.identifier, "eventResourceVersion", event.ResourceVersion, "requiredResourceVersion", c.requiredResourceVersion, "requestedWatchRV", c.requestedWatchRV)
++			if event.ResourceVersion < c.requiredResourceVersion {
++				klog.ErrorS(nil, "Watch bookmark event resourceVersion must be greater than or equal to requiredResourceVersion", "resource", c.groupResource, "identifier", c.identifier, "eventResourceVersion", event.ResourceVersion, "requiredResourceVersion", c.requiredResourceVersion)
+ 				if consistency.PanicOnCacheInconsistency {
+-					panic(fmt.Sprintf("Watch bookmark event resourceVersion (%d) must be greater than or equal to requiredResourceVersion (%d) and requestedWatchRV (%d), resource: %q, identifier: %q", event.ResourceVersion, c.requiredResourceVersion, c.requestedWatchRV, c.groupResource, c.identifier))
++					panic(fmt.Sprintf("Watch bookmark event resourceVersion (%d) must be greater than or equal to requiredResourceVersion (%d), resource: %q, identifier: %q", event.ResourceVersion, c.requiredResourceVersion, c.groupResource, c.identifier))
+ 				}
+ 			}
+ 		default:
+-			if event.ResourceVersion <= c.requiredResourceVersion || event.ResourceVersion <= c.requestedWatchRV {
+-				klog.ErrorS(nil, "Watch event resourceVersion must be greater than requiredResourceVersion and requestedWatchRV", "resource", c.groupResource, "identifier", c.identifier, "eventResourceVersion", event.ResourceVersion, "requiredResourceVersion", c.requiredResourceVersion, "requestedWatchRV", c.requestedWatchRV)
++			if event.ResourceVersion <= c.requiredResourceVersion {
++				klog.ErrorS(nil, "Watch event resourceVersion must be greater than requiredResourceVersion", "resource", c.groupResource, "identifier", c.identifier, "eventResourceVersion", event.ResourceVersion, "requiredResourceVersion", c.requiredResourceVersion)
+ 				if consistency.PanicOnCacheInconsistency {
+-					panic(fmt.Sprintf("Watch event resourceVersion (%d) must be greater than requiredResourceVersion (%d) and requestedWatchRV (%d), resource: %q, identifier: %q", event.ResourceVersion, c.requiredResourceVersion, c.requestedWatchRV, c.groupResource, c.identifier))
++					panic(fmt.Sprintf("Watch event resourceVersion (%d) must be greater than requiredResourceVersion (%d), resource: %q, identifier: %q", event.ResourceVersion, c.requiredResourceVersion, c.groupResource, c.identifier))
+ 				}
+ 			}
+ 		}
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
+index 063495beb8cbf..87865be9ac349 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cache_watcher_test.go
+@@ -66,7 +66,7 @@ func TestCacheWatcherCleanupNotBlockedByResult(t *testing.T) {
+ 	}
+ 	// set the size of the buffer of w.result to 0, so that the writes to
+ 	// w.result is blocked.
+-	w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0, 0)
++	w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0)
+ 	w.input <- watcherInput{interval: intervalFromEvents(initEvents)}
+ 	go w.process(context.Background())
+ 	w.Stop()
+@@ -191,7 +191,7 @@ TestCase:
+ 			testCase.events[j].ResourceVersion = uint64(j) + 1
+ 		}
+ 
+-		w := newCacheWatcher(0, filter, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0, 0)
++		w := newCacheWatcher(0, filter, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0)
+ 		w.input <- watcherInput{interval: intervalFromEvents(testCase.events)}
+ 		go w.process(context.Background())
+ 
+@@ -228,7 +228,7 @@ func TestCacheWatcherStoppedInAnotherGoroutine(t *testing.T) {
+ 	// timeout to zero and run the Stop goroutine concurrently.
+ 	// May sure that the watch will not be blocked on Stop.
+ 	for i := 0; i < maxRetriesToProduceTheRaceCondition; i++ {
+-		w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0, 0)
++		w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0)
+ 		go w.Stop()
+ 		select {
+ 		case <-done:
+@@ -240,7 +240,7 @@ func TestCacheWatcherStoppedInAnotherGoroutine(t *testing.T) {
+ 	deadline := time.Now().Add(time.Hour)
+ 	// After that, verifies the cacheWatcher.process goroutine works correctly.
+ 	for i := 0; i < maxRetriesToProduceTheRaceCondition; i++ {
+-		w = newCacheWatcher(2, filterAny, emptyFunc, storage.APIObjectVersioner{}, deadline, false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0, 0)
++		w = newCacheWatcher(2, filterAny, emptyFunc, storage.APIObjectVersioner{}, deadline, false, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0)
+ 		w.input <- watcherInput{interval: intervalFromEvents(nil)}
+ 		w.input <- watcherInput{event: &watchCacheEvent{Object: &v1.Pod{}, ResourceVersion: uint64(i + 1)}}
+ 		ctx, cancel := context.WithDeadline(context.Background(), deadline)
+@@ -301,8 +301,8 @@ func TestTimeBucketWatchersBasic(t *testing.T) {
+ 	forget := func(bool) {}
+ 
+ 	newWatcher := func(deadline time.Time) *cacheWatcher {
+-		w := newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, deadline, true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0, 0)
+-		w.setBookmarkAfterResourceVersion(0, nil)
++		w := newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, deadline, true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0)
++		w.state = cacheWatcherBookmarkSent
+ 		return w
+ 	}
+ 
+@@ -367,7 +367,7 @@ func TestCacheWatcherDraining(t *testing.T) {
+ 		makeWatchCacheEvent(5),
+ 		makeWatchCacheEvent(6),
+ 	}
+-	w = newCacheWatcher(1, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0, 0)
++	w = newCacheWatcher(1, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0)
+ 	w.input <- watcherInput{interval: intervalFromEvents(initEvents)}
+ 	go w.process(context.Background())
+ 	if !w.add(makeWatchCacheEvent(7), time.NewTimer(1*time.Second)) {
+@@ -408,7 +408,7 @@ func TestCacheWatcherDrainingRequestedButNotDrained(t *testing.T) {
+ 		makeWatchCacheEvent(5),
+ 		makeWatchCacheEvent(6),
+ 	}
+-	w = newCacheWatcher(1, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0, 0)
++	w = newCacheWatcher(1, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0)
+ 	w.input <- watcherInput{interval: intervalFromEvents(initEvents)}
+ 	go w.process(context.Background())
+ 	if !w.add(makeWatchCacheEvent(7), time.NewTimer(1*time.Second)) {
+@@ -445,8 +445,9 @@ func TestCacheWatcherDrainingNoBookmarkAfterResourceVersionReceived(t *testing.T
+ 		{Object: &v1.Pod{}, ResourceVersion: 1},
+ 		{Object: &v1.Pod{}, ResourceVersion: 2},
+ 	}
+-	w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0, 0)
+-	w.setBookmarkAfterResourceVersion(10, nil)
++	w = newCacheWatcher(0, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, "", watchSelector{}, 0)
++	w.state = cacheWatcherWaitingForBookmark
++	w.bookmarkAfterResourceVersion = 10
+ 	w.input <- watcherInput{interval: intervalFromEvents(initEvents)}
+ 	go w.process(context.Background())
+ 
+@@ -518,8 +519,9 @@ func TestCacheWatcherDrainingNoBookmarkAfterResourceVersionSent(t *testing.T) {
+ 	})
+ 
+ 	fakeClock := testingclock.NewFakeClock(time.Now())
+-	w = newCacheWatcher(2, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewWatcherMetricsObservers(schema.GroupResource{Resource: "pods"}), fakeClock, "", watchSelector{}, 0, 0)
+-	w.setBookmarkAfterResourceVersion(10, nil)
++	w = newCacheWatcher(2, filterAny, forget, storage.APIObjectVersioner{}, time.Now(), true, schema.GroupResource{Resource: "pods"}, metrics.NewWatcherMetricsObservers(schema.GroupResource{Resource: "pods"}), fakeClock, "", watchSelector{}, 0)
++	w.state = cacheWatcherWaitingForBookmark
++	w.bookmarkAfterResourceVersion = 10
+ 	w.input <- watcherInput{interval: intervalFromEvents(initEvents)}
+ 	go w.process(ctx)
+ 	watchInitializationSignal.Wait()
+@@ -616,8 +618,9 @@ apiserver_watch_events_dispatch_duration_seconds_count{group="",resource="pods",
+ 
+ func TestBookmarkAfterResourceVersionWatchers(t *testing.T) {
+ 	newWatcher := func(id string, deadline time.Time) *cacheWatcher {
+-		w := newCacheWatcher(0, filterAny, func(bool) {}, storage.APIObjectVersioner{}, deadline, true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, id, watchSelector{}, 0, 0)
+-		w.setBookmarkAfterResourceVersion(10, nil)
++		w := newCacheWatcher(0, filterAny, func(bool) {}, storage.APIObjectVersioner{}, deadline, true, schema.GroupResource{Resource: "pods"}, metrics.NewNoopWatcherMetricsObservers(), nil, id, watchSelector{}, 0)
++		w.state = cacheWatcherWaitingForBookmark
++		w.bookmarkAfterResourceVersion = 10
+ 		return w
+ 	}
+ 
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+index 1f9dd437b781e..b3394715b6230 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+@@ -43,6 +43,7 @@ import (
+ 	"k8s.io/apiserver/pkg/endpoints/request"
+ 	"k8s.io/apiserver/pkg/features"
+ 	"k8s.io/apiserver/pkg/storage"
++	"k8s.io/apiserver/pkg/storage/cacher/consistency"
+ 	"k8s.io/apiserver/pkg/storage/cacher/delegator"
+ 	"k8s.io/apiserver/pkg/storage/cacher/key"
+ 	"k8s.io/apiserver/pkg/storage/cacher/metrics"
+@@ -580,7 +581,6 @@ func (c *Cacher) Watch(ctx context.Context, key string, opts storage.ListOptions
+ 		c.clock,
+ 		identifier,
+ 		selector,
+-		requestedWatchRV,
+ 		requiredResourceVersion,
+ 	)
+ 
+@@ -666,13 +666,17 @@ func (c *Cacher) initWatcherIntervalLocked(ctx context.Context, watcher *cacheWa
+ 		return nil, err
+ 	}
+ 
+-	var bookmarkAfterResourceVersion uint64
+ 	if isListWatchRequest(opts) {
+-		c.setInitialEventsEndBookmark(cacheInterval)
+-		bookmarkAfterResourceVersion = getBookmarkAfterResourceVersion(watcher.requestedWatchRV, watcher.requiredResourceVersion, cacheInterval.resourceVersion, opts)
++		bookmark, err := c.getInitialEventsEndBookmark(cacheInterval.resourceVersion)
++		if err != nil {
++			return nil, err
++		}
++		cacheInterval.initialEventsEndBookmark = bookmark
++		watcher.bookmarkAfterResourceVersion = cacheInterval.resourceVersion
++		watcher.state = cacheWatcherBookmarkReceived
++	} else {
++		watcher.state = cacheWatcherBookmarkSent
+ 	}
+-	// Update the bookMarkAfterResourceVersion
+-	watcher.setBookmarkAfterResourceVersion(bookmarkAfterResourceVersion, cacheInterval)
+ 	return cacheInterval, nil
+ }
+ 
+@@ -1349,19 +1353,6 @@ func (c *Cacher) LastSyncResourceVersion() (uint64, error) {
+ 	return c.versioner.ParseResourceVersion(resourceVersion)
+ }
+ 
+-// getBookmarkAfterResourceVersion returns a ResourceVersion after which
+-// the bookmark event will be delivered.
+-func getBookmarkAfterResourceVersion(parsedResourceVersion, requiredResourceVersion, watchCacheResourceVersion uint64, opts storage.ListOptions) uint64 {
+-	switch {
+-	case len(opts.ResourceVersion) == 0:
+-		return requiredResourceVersion
+-	case parsedResourceVersion == 0:
+-		return watchCacheResourceVersion
+-	default:
+-		return parsedResourceVersion
+-	}
+-}
+-
+ // isListWatchRequest is mirrored in staging/src/k8s.io/apiserver/pkg/endpoints/handlers/get.go
+ func isListWatchRequest(opts storage.ListOptions) bool {
+ 	return opts.SendInitialEvents != nil && *opts.SendInitialEvents && opts.Predicate.AllowWatchBookmarks
+@@ -1395,22 +1386,23 @@ func (c *Cacher) Wait(ctx context.Context) error {
+ 	return c.ready.wait(ctx)
+ }
+ 
+-// setInitialEventsEndBookmark sets initialEventsEndBookmark field in watchCacheInterval for watchlist request
+-func (c *Cacher) setInitialEventsEndBookmark(cacheInterval *watchCacheInterval) {
++// getInitialEventsEndBookmark returns an initialEventsEndBookmark for the given resourceVersion
++func (c *Cacher) getInitialEventsEndBookmark(resourceVersion uint64) (*watchCacheEvent, error) {
+ 	// We don't need to set the InitialEventsAnnotation for this bookmark event,
+ 	// because this will be automatically set during event conversion in cacheWatcher.convertToWatchEvent method
+ 	initialEventsEndBookmark := &watchCacheEvent{
+ 		Type:            watch.Bookmark,
+ 		Object:          c.newFunc(),
+-		ResourceVersion: cacheInterval.resourceVersion,
++		ResourceVersion: resourceVersion,
+ 	}
+ 
+ 	if err := c.versioner.UpdateObject(initialEventsEndBookmark.Object, initialEventsEndBookmark.ResourceVersion); err != nil {
+-		klog.Errorf("failure to set resourceVersion to %d on initialEventsEndBookmark event %+v for watchlist request and wait for bookmark trigger to send", initialEventsEndBookmark.ResourceVersion, initialEventsEndBookmark.Object)
+-		initialEventsEndBookmark = nil
++		if consistency.PanicOnCacheInconsistency {
++			panic(fmt.Sprintf("Failure to set resourceVersion to %d on initialEventsEndBookmark event %+v, resource: %q, err: %v", initialEventsEndBookmark.ResourceVersion, initialEventsEndBookmark.Object, c.groupResource, err))
++		}
++		return nil, fmt.Errorf("failure to set resourceVersion to %d on initialEventsEndBookmark event %+v, resource: %q, err: %w", initialEventsEndBookmark.ResourceVersion, initialEventsEndBookmark.Object, c.groupResource, err)
+ 	}
+-
+-	cacheInterval.initialEventsEndBookmark = initialEventsEndBookmark
++	return initialEventsEndBookmark, nil
+ }
+ 
+ func (c *Cacher) getKeys(ctx context.Context) ([]string, error) {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+index 520bcbdabbac9..2c5a15ea85969 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+@@ -2725,7 +2725,6 @@ func TestForgetWatcher(t *testing.T) {
+ 		"1",
+ 		watchSelector{},
+ 		0,
+-		0,
+ 	)
+ 	forgetWatcherFn = forgetWatcher(cacher, w, 0)
+ 	addWatcher := func(w *cacheWatcher) {
+@@ -3044,61 +3043,6 @@ func TestGetWatchCacheResourceVersion(t *testing.T) {
+ 	}
+ }
+ 
+-func TestGetBookmarkAfterResourceVersion(t *testing.T) {
+-	listOptions := func(rv string) storage.ListOptions {
+-		p := storage.Everything
+-
+-		opts := storage.ListOptions{}
+-		opts.Predicate = p
+-		opts.ResourceVersion = rv
+-		return opts
+-	}
+-
+-	scenarios := []struct {
+-		name                      string
+-		opts                      storage.ListOptions
+-		requiredResourceVersion   int
+-		watchCacheResourceVersion int
+-
+-		expectedBookmarkResourceVersion int
+-	}{
+-		{
+-			name:                            "RV=unset",
+-			opts:                            listOptions(""),
+-			requiredResourceVersion:         100,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 100,
+-		},
+-		{
+-			name:                            "RV=0",
+-			opts:                            listOptions("0"),
+-			requiredResourceVersion:         0,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 99,
+-		},
+-		{
+-			name:                            "RV=95",
+-			opts:                            listOptions("95"),
+-			requiredResourceVersion:         0,
+-			watchCacheResourceVersion:       99,
+-			expectedBookmarkResourceVersion: 95,
+-		},
+-	}
+-	for _, scenario := range scenarios {
+-		t.Run(scenario.name, func(t *testing.T) {
+-			parsedResourceVersion := 0
+-			if len(scenario.opts.ResourceVersion) > 0 {
+-				var err error
+-				parsedResourceVersion, err = strconv.Atoi(scenario.opts.ResourceVersion)
+-				require.NoError(t, err)
+-			}
+-
+-			getBookMarkResourceVersion := getBookmarkAfterResourceVersion(uint64(parsedResourceVersion), uint64(scenario.requiredResourceVersion), uint64(scenario.watchCacheResourceVersion), scenario.opts)
+-			require.Equal(t, uint64(scenario.expectedBookmarkResourceVersion), getBookMarkResourceVersion, "received unexpected ResourceVersion")
+-		})
+-	}
+-}
+-
+ func TestComputeListLimit(t *testing.T) {
+ 	scenarios := []struct {
+ 		name          string

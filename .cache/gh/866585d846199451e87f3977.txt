@@ -1,0 +1,38 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+index 7cb08af692bd9..fac8101aa8887 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+@@ -493,7 +493,7 @@ func NewCacherFromConfig(config Config) (*Cacher, error) {
+ 
+ 	go cacher.dispatchEvents()
+ 	if utilfeature.DefaultFeatureGate.Enabled(features.WatchCacheStallResume) {
+-		go cacher.startBackgroundResync()
++		cacher.startBackgroundResync()
+ 	}
+ 	go progressRequester.Run(stopCh)
+ 	go watchCache.freshness.Run(stopCh)
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+index 8dec275e01785..4188958e05425 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+@@ -1349,6 +1349,20 @@ func TestCacherDontAcceptRequestsStopped(t *testing.T) {
+ 	}
+ }
+ 
++func TestCacherStopImmediately(t *testing.T) {
++	for _, watchCacheStallResume := range []bool{true, false} {
++		t.Run(fmt.Sprintf("WatchCacheStallResume=%v", watchCacheStallResume), func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.WatchCacheStallResume, watchCacheStallResume)
++			backingStorage := &cachertesting.MockStorage{}
++			for range 100 {
++				cacher, _, err := newTestCacherWithoutSyncing(backingStorage, clock.RealClock{})
++				require.NoError(t, err)
++				cacher.Stop()
++			}
++		})
++	}
++}
++
+ func TestCacherDontMissEventsOnReinitialization(t *testing.T) {
+ 	for _, watchCacheStallResume := range []bool{true, false} {
+ 		t.Run(fmt.Sprintf("WatchCacheStallResume=%v", watchCacheStallResume), func(t *testing.T) {

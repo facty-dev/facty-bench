@@ -1,0 +1,3358 @@
+diff --git a/api/openapi-spec/swagger.json b/api/openapi-spec/swagger.json
+index 23e5320a03fd0..4ab3edb773d48 100644
+--- a/api/openapi-spec/swagger.json
++++ b/api/openapi-spec/swagger.json
+@@ -16993,14 +16993,14 @@
+           "type": "array",
+           "x-kubernetes-list-type": "atomic"
+         },
+-        "extendedResourceCapacityRequests": {
+-          "$ref": "#/definitions/io.k8s.api.resource.v1.CapacityRequirements",
+-          "description": "extendedResourceCapacityRequests defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity."
+-        },
+         "extendedResourceName": {
+           "description": "extendedResourceName is the extended resource name for the devices of this class. The devices of this class can be used to satisfy a pod's extended resource requests. It has the same format as the name of a pod's extended resource. It should be unique among all the device classes in a cluster. If two device classes have the same name, then the class created later is picked to satisfy a pod's extended resource requests. If two classes are created at the same time, then the name of the class lexicographically sorted first is picked.",
+           "type": "string"
+         },
++        "extendedResourceRequest": {
++          "$ref": "#/definitions/io.k8s.api.resource.v1.ExtendedResourceRequest",
++          "description": "extendedResourceRequest defines how the scheduler populates the device request of each ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity."
++        },
+         "selectors": {
+           "description": "selectors is the list of device selectors. Each selector must be satisfied by a device which is claimed via this class.",
+           "items": {
+@@ -17482,6 +17482,16 @@
+       ],
+       "type": "object"
+     },
++    "io.k8s.api.resource.v1.ExtendedResourceRequest": {
++      "description": "ExtendedResourceRequest defines fields which the scheduler copies onto the device request it synthesizes for an extended resource.",
++      "properties": {
++        "capacity": {
++          "$ref": "#/definitions/io.k8s.api.resource.v1.CapacityRequirements",
++          "description": "capacity defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices."
++        }
++      },
++      "type": "object"
++    },
+     "io.k8s.api.resource.v1.NetworkDeviceData": {
+       "description": "NetworkDeviceData provides network-related details for the allocated device. This information may be filled by drivers or other components to configure or identify the device within a network context.",
+       "properties": {
+@@ -18891,14 +18901,14 @@
+           "type": "array",
+           "x-kubernetes-list-type": "atomic"
+         },
+-        "extendedResourceCapacityRequests": {
+-          "$ref": "#/definitions/io.k8s.api.resource.v1beta2.CapacityRequirements",
+-          "description": "extendedResourceCapacityRequests defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity."
+-        },
+         "extendedResourceName": {
+           "description": "extendedResourceName is the extended resource name for the devices of this class. The devices of this class can be used to satisfy a pod's extended resource requests. It has the same format as the name of a pod's extended resource. It should be unique among all the device classes in a cluster. If two device classes have the same name, then the class created later is picked to satisfy a pod's extended resource requests. If two classes are created at the same time, then the name of the class lexicographically sorted first is picked.",
+           "type": "string"
+         },
++        "extendedResourceRequest": {
++          "$ref": "#/definitions/io.k8s.api.resource.v1beta2.ExtendedResourceRequest",
++          "description": "extendedResourceRequest defines how the scheduler populates the device request of each ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity."
++        },
+         "selectors": {
+           "description": "selectors must be satisfied by a device which is claimed via this class.",
+           "items": {
+@@ -19380,6 +19390,16 @@
+       ],
+       "type": "object"
+     },
++    "io.k8s.api.resource.v1beta2.ExtendedResourceRequest": {
++      "description": "ExtendedResourceRequest defines fields which the scheduler copies onto the device request it synthesizes for an extended resource.",
++      "properties": {
++        "capacity": {
++          "$ref": "#/definitions/io.k8s.api.resource.v1beta2.CapacityRequirements",
++          "description": "capacity defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices."
++        }
++      },
++      "type": "object"
++    },
+     "io.k8s.api.resource.v1beta2.NetworkDeviceData": {
+       "description": "NetworkDeviceData provides network-related details for the allocated device. This information may be filled by drivers or other components to configure or identify the device within a network context.",
+       "properties": {
+diff --git a/api/openapi-spec/v3/apis__resource.k8s.io__v1_openapi.json b/api/openapi-spec/v3/apis__resource.k8s.io__v1_openapi.json
+index 5d0f309fc73a4..c9a04f0565489 100644
+--- a/api/openapi-spec/v3/apis__resource.k8s.io__v1_openapi.json
++++ b/api/openapi-spec/v3/apis__resource.k8s.io__v1_openapi.json
+@@ -667,17 +667,17 @@
+             "type": "array",
+             "x-kubernetes-list-type": "atomic"
+           },
+-          "extendedResourceCapacityRequests": {
++          "extendedResourceName": {
++            "description": "extendedResourceName is the extended resource name for the devices of this class. The devices of this class can be used to satisfy a pod's extended resource requests. It has the same format as the name of a pod's extended resource. It should be unique among all the device classes in a cluster. If two device classes have the same name, then the class created later is picked to satisfy a pod's extended resource requests. If two classes are created at the same time, then the name of the class lexicographically sorted first is picked.",
++            "type": "string"
++          },
++          "extendedResourceRequest": {
+             "allOf": [
+               {
+-                "$ref": "#/components/schemas/io.k8s.api.resource.v1.CapacityRequirements"
++                "$ref": "#/components/schemas/io.k8s.api.resource.v1.ExtendedResourceRequest"
+               }
+             ],
+-            "description": "extendedResourceCapacityRequests defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity."
+-          },
+-          "extendedResourceName": {
+-            "description": "extendedResourceName is the extended resource name for the devices of this class. The devices of this class can be used to satisfy a pod's extended resource requests. It has the same format as the name of a pod's extended resource. It should be unique among all the device classes in a cluster. If two device classes have the same name, then the class created later is picked to satisfy a pod's extended resource requests. If two classes are created at the same time, then the name of the class lexicographically sorted first is picked.",
+-            "type": "string"
++            "description": "extendedResourceRequest defines how the scheduler populates the device request of each ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity."
+           },
+           "selectors": {
+             "description": "selectors is the list of device selectors. Each selector must be satisfied by a device which is claimed via this class.",
+@@ -1223,6 +1223,20 @@
+         ],
+         "type": "object"
+       },
++      "io.k8s.api.resource.v1.ExtendedResourceRequest": {
++        "description": "ExtendedResourceRequest defines fields which the scheduler copies onto the device request it synthesizes for an extended resource.",
++        "properties": {
++          "capacity": {
++            "allOf": [
++              {
++                "$ref": "#/components/schemas/io.k8s.api.resource.v1.CapacityRequirements"
++              }
++            ],
++            "description": "capacity defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices."
++          }
++        },
++        "type": "object"
++      },
+       "io.k8s.api.resource.v1.NetworkDeviceData": {
+         "description": "NetworkDeviceData provides network-related details for the allocated device. This information may be filled by drivers or other components to configure or identify the device within a network context.",
+         "properties": {
+diff --git a/api/openapi-spec/v3/apis__resource.k8s.io__v1beta2_openapi.json b/api/openapi-spec/v3/apis__resource.k8s.io__v1beta2_openapi.json
+index daeb1d6fd9ff2..810693c9c819c 100644
+--- a/api/openapi-spec/v3/apis__resource.k8s.io__v1beta2_openapi.json
++++ b/api/openapi-spec/v3/apis__resource.k8s.io__v1beta2_openapi.json
+@@ -667,17 +667,17 @@
+             "type": "array",
+             "x-kubernetes-list-type": "atomic"
+           },
+-          "extendedResourceCapacityRequests": {
++          "extendedResourceName": {
++            "description": "extendedResourceName is the extended resource name for the devices of this class. The devices of this class can be used to satisfy a pod's extended resource requests. It has the same format as the name of a pod's extended resource. It should be unique among all the device classes in a cluster. If two device classes have the same name, then the class created later is picked to satisfy a pod's extended resource requests. If two classes are created at the same time, then the name of the class lexicographically sorted first is picked.",
++            "type": "string"
++          },
++          "extendedResourceRequest": {
+             "allOf": [
+               {
+-                "$ref": "#/components/schemas/io.k8s.api.resource.v1beta2.CapacityRequirements"
++                "$ref": "#/components/schemas/io.k8s.api.resource.v1beta2.ExtendedResourceRequest"
+               }
+             ],
+-            "description": "extendedResourceCapacityRequests defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity."
+-          },
+-          "extendedResourceName": {
+-            "description": "extendedResourceName is the extended resource name for the devices of this class. The devices of this class can be used to satisfy a pod's extended resource requests. It has the same format as the name of a pod's extended resource. It should be unique among all the device classes in a cluster. If two device classes have the same name, then the class created later is picked to satisfy a pod's extended resource requests. If two classes are created at the same time, then the name of the class lexicographically sorted first is picked.",
+-            "type": "string"
++            "description": "extendedResourceRequest defines how the scheduler populates the device request of each ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity."
+           },
+           "selectors": {
+             "description": "selectors must be satisfied by a device which is claimed via this class.",
+@@ -1223,6 +1223,20 @@
+         ],
+         "type": "object"
+       },
++      "io.k8s.api.resource.v1beta2.ExtendedResourceRequest": {
++        "description": "ExtendedResourceRequest defines fields which the scheduler copies onto the device request it synthesizes for an extended resource.",
++        "properties": {
++          "capacity": {
++            "allOf": [
++              {
++                "$ref": "#/components/schemas/io.k8s.api.resource.v1beta2.CapacityRequirements"
++              }
++            ],
++            "description": "capacity defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices."
++          }
++        },
++        "type": "object"
++      },
+       "io.k8s.api.resource.v1beta2.NetworkDeviceData": {
+         "description": "NetworkDeviceData provides network-related details for the allocated device. This information may be filled by drivers or other components to configure or identify the device within a network context.",
+         "properties": {
+diff --git a/pkg/apis/resource/types.go b/pkg/apis/resource/types.go
+index ce775529a4a8c..b6a0c0e423160 100644
+--- a/pkg/apis/resource/types.go
++++ b/pkg/apis/resource/types.go
+@@ -2103,9 +2103,21 @@ type DeviceClassSpec struct {
+ 	// +featureGate=DRAExtendedResource
+ 	ExtendedResourceName *string
+ 
+-	// ExtendedResourceCapacityRequests defines the fixed capacity
+-	// amounts that the scheduler requests on every ResourceClaim it
+-	// synthesizes to satisfy the extended resource of this class.
++	// ExtendedResourceRequest defines how the scheduler populates the
++	// ExactDeviceRequest of each ResourceClaim it synthesizes to satisfy
++	// the extended resource of this class.
++	//
++	// +optional
++	// +featureGate=DRAExtendedResourceCapacity
++	ExtendedResourceRequest *ExtendedResourceRequest
++}
++
++// ExtendedResourceRequest defines fields which the scheduler copies onto the
++// ExactDeviceRequest it synthesizes for an extended resource.
++type ExtendedResourceRequest struct {
++	// Capacity defines the fixed capacity amounts that the scheduler
++	// requests on every ResourceClaim it synthesizes to satisfy the
++	// extended resource of this class.
+ 	//
+ 	// The value is copied, unmodified, onto the Capacity field of each
+ 	// ExactDeviceRequest synthesized for this class, so it has the same
+@@ -2119,8 +2131,7 @@ type DeviceClassSpec struct {
+ 	// satisfied, the same way as with a selector that matches no devices.
+ 	//
+ 	// +optional
+-	// +featureGate=DRAExtendedResourceCapacity
+-	ExtendedResourceCapacityRequests *CapacityRequirements
++	Capacity *CapacityRequirements
+ }
+ 
+ // DeviceClassConfiguration is used in DeviceClass.
+diff --git a/pkg/apis/resource/v1/zz_generated.conversion.go b/pkg/apis/resource/v1/zz_generated.conversion.go
+index f63302d6b9b56..b1de347db35e0 100644
+--- a/pkg/apis/resource/v1/zz_generated.conversion.go
++++ b/pkg/apis/resource/v1/zz_generated.conversion.go
+@@ -387,6 +387,16 @@ func RegisterConversions(s *runtime.Scheme) error {
+ 	}); err != nil {
+ 		return err
+ 	}
++	if err := s.AddGeneratedConversionFunc((*resourcev1.ExtendedResourceRequest)(nil), (*resource.ExtendedResourceRequest)(nil), func(a, b interface{}, scope conversion.Scope) error {
++		return Convert_v1_ExtendedResourceRequest_To_resource_ExtendedResourceRequest(a.(*resourcev1.ExtendedResourceRequest), b.(*resource.ExtendedResourceRequest), scope)
++	}); err != nil {
++		return err
++	}
++	if err := s.AddGeneratedConversionFunc((*resource.ExtendedResourceRequest)(nil), (*resourcev1.ExtendedResourceRequest)(nil), func(a, b interface{}, scope conversion.Scope) error {
++		return Convert_resource_ExtendedResourceRequest_To_v1_ExtendedResourceRequest(a.(*resource.ExtendedResourceRequest), b.(*resourcev1.ExtendedResourceRequest), scope)
++	}); err != nil {
++		return err
++	}
+ 	if err := s.AddGeneratedConversionFunc((*resourcev1.NetworkDeviceData)(nil), (*resource.NetworkDeviceData)(nil), func(a, b interface{}, scope conversion.Scope) error {
+ 		return Convert_v1_NetworkDeviceData_To_resource_NetworkDeviceData(a.(*resourcev1.NetworkDeviceData), b.(*resource.NetworkDeviceData), scope)
+ 	}); err != nil {
+@@ -1282,6 +1292,26 @@ func Convert_resource_ExactDeviceRequest_To_v1_ExactDeviceRequest(in *resource.E
+ 	return autoConvert_resource_ExactDeviceRequest_To_v1_ExactDeviceRequest(in, out, s)
+ }
+ 
++func autoConvert_v1_ExtendedResourceRequest_To_resource_ExtendedResourceRequest(in *resourcev1.ExtendedResourceRequest, out *resource.ExtendedResourceRequest, s conversion.Scope) error {
++	*out = *(*resource.ExtendedResourceRequest)(unsafe.Pointer(in))
++	return nil
++}
++
++// Convert_v1_ExtendedResourceRequest_To_resource_ExtendedResourceRequest is an autogenerated conversion function.
++func Convert_v1_ExtendedResourceRequest_To_resource_ExtendedResourceRequest(in *resourcev1.ExtendedResourceRequest, out *resource.ExtendedResourceRequest, s conversion.Scope) error {
++	return autoConvert_v1_ExtendedResourceRequest_To_resource_ExtendedResourceRequest(in, out, s)
++}
++
++func autoConvert_resource_ExtendedResourceRequest_To_v1_ExtendedResourceRequest(in *resource.ExtendedResourceRequest, out *resourcev1.ExtendedResourceRequest, s conversion.Scope) error {
++	*out = *(*resourcev1.ExtendedResourceRequest)(unsafe.Pointer(in))
++	return nil
++}
++
++// Convert_resource_ExtendedResourceRequest_To_v1_ExtendedResourceRequest is an autogenerated conversion function.
++func Convert_resource_ExtendedResourceRequest_To_v1_ExtendedResourceRequest(in *resource.ExtendedResourceRequest, out *resourcev1.ExtendedResourceRequest, s conversion.Scope) error {
++	return autoConvert_resource_ExtendedResourceRequest_To_v1_ExtendedResourceRequest(in, out, s)
++}
++
+ func autoConvert_v1_NetworkDeviceData_To_resource_NetworkDeviceData(in *resourcev1.NetworkDeviceData, out *resource.NetworkDeviceData, s conversion.Scope) error {
+ 	*out = *(*resource.NetworkDeviceData)(unsafe.Pointer(in))
+ 	return nil
+diff --git a/pkg/apis/resource/v1/zz_generated.validations.go b/pkg/apis/resource/v1/zz_generated.validations.go
+index 60b747761e355..57570341c838d 100644
+--- a/pkg/apis/resource/v1/zz_generated.validations.go
++++ b/pkg/apis/resource/v1/zz_generated.validations.go
+@@ -1514,10 +1514,10 @@ func Validate_DeviceClassSpec(
+ 		errs = append(errs, fn(fldPath.Child("extendedResourceName"), obj.ExtendedResourceName, oldVal, oldObj != nil)...)
+ 	}
+ 
+-	{ // field resourcev1.DeviceClassSpec.ExtendedResourceCapacityRequests
++	{ // field resourcev1.DeviceClassSpec.ExtendedResourceRequest
+ 		fn := func(
+ 			fldPath *field.Path,
+-			obj, oldObj *resourcev1.CapacityRequirements,
++			obj, oldObj *resourcev1.ExtendedResourceRequest,
+ 			oldValueCorrelated bool) (errs field.ErrorList) {
+ 			// don't revalidate unchanged data
+ 			if oldValueCorrelated && op.Type == operation.Update {
+@@ -1534,14 +1534,14 @@ func Validate_DeviceClassSpec(
+ 				return // do not proceed
+ 			}
+ 			// call the type's validation function
+-			errs = append(errs, Validate_CapacityRequirements(ctx, op, fldPath, obj, oldObj)...)
++			errs = append(errs, Validate_ExtendedResourceRequest(ctx, op, fldPath, obj, oldObj)...)
+ 			return
+ 		}
+ 		oldVal := safe.Field(oldObj,
+-			func(oldObj *resourcev1.DeviceClassSpec) *resourcev1.CapacityRequirements {
+-				return oldObj.ExtendedResourceCapacityRequests
++			func(oldObj *resourcev1.DeviceClassSpec) *resourcev1.ExtendedResourceRequest {
++				return oldObj.ExtendedResourceRequest
+ 			})
+-		errs = append(errs, fn(fldPath.Child("extendedResourceCapacityRequests"), obj.ExtendedResourceCapacityRequests, oldVal, oldObj != nil)...)
++		errs = append(errs, fn(fldPath.Child("extendedResourceRequest"), obj.ExtendedResourceRequest, oldVal, oldObj != nil)...)
+ 	}
+ 
+ 	return errs
+@@ -3073,6 +3073,45 @@ func Validate_ExactDeviceRequest(
+ 	return errs
+ }
+ 
++// Validate_ExtendedResourceRequest validates an instance of ExtendedResourceRequest according
++// to declarative validation rules in the API schema.
++func Validate_ExtendedResourceRequest(
++	ctx context.Context, op operation.Operation, fldPath *field.Path,
++	obj, oldObj *resourcev1.ExtendedResourceRequest) (errs field.ErrorList) {
++
++	{ // field resourcev1.ExtendedResourceRequest.Capacity
++		fn := func(
++			fldPath *field.Path,
++			obj, oldObj *resourcev1.CapacityRequirements,
++			oldValueCorrelated bool) (errs field.ErrorList) {
++			// don't revalidate unchanged data
++			if oldValueCorrelated && op.Type == operation.Update {
++				if validate.SemanticDeepEqual(obj, oldObj) {
++					return nil
++				}
++			}
++			// call field-attached validations
++			earlyReturn := false
++			if e := validate.OptionalPointer(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
++				earlyReturn = true
++			}
++			if earlyReturn {
++				return // do not proceed
++			}
++			// call the type's validation function
++			errs = append(errs, Validate_CapacityRequirements(ctx, op, fldPath, obj, oldObj)...)
++			return
++		}
++		oldVal := safe.Field(oldObj,
++			func(oldObj *resourcev1.ExtendedResourceRequest) *resourcev1.CapacityRequirements {
++				return oldObj.Capacity
++			})
++		errs = append(errs, fn(fldPath.Child("capacity"), obj.Capacity, oldVal, oldObj != nil)...)
++	}
++
++	return errs
++}
++
+ // Validate_NetworkDeviceData validates an instance of NetworkDeviceData according
+ // to declarative validation rules in the API schema.
+ func Validate_NetworkDeviceData(
+diff --git a/pkg/apis/resource/v1beta1/zz_generated.conversion.go b/pkg/apis/resource/v1beta1/zz_generated.conversion.go
+index c8a2d891630d2..c1406de079c76 100644
+--- a/pkg/apis/resource/v1beta1/zz_generated.conversion.go
++++ b/pkg/apis/resource/v1beta1/zz_generated.conversion.go
+@@ -310,6 +310,16 @@ func RegisterConversions(s *runtime.Scheme) error {
+ 	}); err != nil {
+ 		return err
+ 	}
++	if err := s.AddGeneratedConversionFunc((*resourcev1beta1.ExtendedResourceRequest)(nil), (*resource.ExtendedResourceRequest)(nil), func(a, b interface{}, scope conversion.Scope) error {
++		return Convert_v1beta1_ExtendedResourceRequest_To_resource_ExtendedResourceRequest(a.(*resourcev1beta1.ExtendedResourceRequest), b.(*resource.ExtendedResourceRequest), scope)
++	}); err != nil {
++		return err
++	}
++	if err := s.AddGeneratedConversionFunc((*resource.ExtendedResourceRequest)(nil), (*resourcev1beta1.ExtendedResourceRequest)(nil), func(a, b interface{}, scope conversion.Scope) error {
++		return Convert_resource_ExtendedResourceRequest_To_v1beta1_ExtendedResourceRequest(a.(*resource.ExtendedResourceRequest), b.(*resourcev1beta1.ExtendedResourceRequest), scope)
++	}); err != nil {
++		return err
++	}
+ 	if err := s.AddGeneratedConversionFunc((*resourcev1beta1.NetworkDeviceData)(nil), (*resource.NetworkDeviceData)(nil), func(a, b interface{}, scope conversion.Scope) error {
+ 		return Convert_v1beta1_NetworkDeviceData_To_resource_NetworkDeviceData(a.(*resourcev1beta1.NetworkDeviceData), b.(*resource.NetworkDeviceData), scope)
+ 	}); err != nil {
+@@ -1119,6 +1129,26 @@ func Convert_resource_DeviceToleration_To_v1beta1_DeviceToleration(in *resource.
+ 	return autoConvert_resource_DeviceToleration_To_v1beta1_DeviceToleration(in, out, s)
+ }
+ 
++func autoConvert_v1beta1_ExtendedResourceRequest_To_resource_ExtendedResourceRequest(in *resourcev1beta1.ExtendedResourceRequest, out *resource.ExtendedResourceRequest, s conversion.Scope) error {
++	*out = *(*resource.ExtendedResourceRequest)(unsafe.Pointer(in))
++	return nil
++}
++
++// Convert_v1beta1_ExtendedResourceRequest_To_resource_ExtendedResourceRequest is an autogenerated conversion function.
++func Convert_v1beta1_ExtendedResourceRequest_To_resource_ExtendedResourceRequest(in *resourcev1beta1.ExtendedResourceRequest, out *resource.ExtendedResourceRequest, s conversion.Scope) error {
++	return autoConvert_v1beta1_ExtendedResourceRequest_To_resource_ExtendedResourceRequest(in, out, s)
++}
++
++func autoConvert_resource_ExtendedResourceRequest_To_v1beta1_ExtendedResourceRequest(in *resource.ExtendedResourceRequest, out *resourcev1beta1.ExtendedResourceRequest, s conversion.Scope) error {
++	*out = *(*resourcev1beta1.ExtendedResourceRequest)(unsafe.Pointer(in))
++	return nil
++}
++
++// Convert_resource_ExtendedResourceRequest_To_v1beta1_ExtendedResourceRequest is an autogenerated conversion function.
++func Convert_resource_ExtendedResourceRequest_To_v1beta1_ExtendedResourceRequest(in *resource.ExtendedResourceRequest, out *resourcev1beta1.ExtendedResourceRequest, s conversion.Scope) error {
++	return autoConvert_resource_ExtendedResourceRequest_To_v1beta1_ExtendedResourceRequest(in, out, s)
++}
++
+ func autoConvert_v1beta1_NetworkDeviceData_To_resource_NetworkDeviceData(in *resourcev1beta1.NetworkDeviceData, out *resource.NetworkDeviceData, s conversion.Scope) error {
+ 	*out = *(*resource.NetworkDeviceData)(unsafe.Pointer(in))
+ 	return nil
+diff --git a/pkg/apis/resource/v1beta1/zz_generated.validations.go b/pkg/apis/resource/v1beta1/zz_generated.validations.go
+index cc063236d0985..469fcf6cc0e33 100644
+--- a/pkg/apis/resource/v1beta1/zz_generated.validations.go
++++ b/pkg/apis/resource/v1beta1/zz_generated.validations.go
+@@ -1538,10 +1538,10 @@ func Validate_DeviceClassSpec(
+ 		errs = append(errs, fn(fldPath.Child("extendedResourceName"), obj.ExtendedResourceName, oldVal, oldObj != nil)...)
+ 	}
+ 
+-	{ // field resourcev1beta1.DeviceClassSpec.ExtendedResourceCapacityRequests
++	{ // field resourcev1beta1.DeviceClassSpec.ExtendedResourceRequest
+ 		fn := func(
+ 			fldPath *field.Path,
+-			obj, oldObj *resourcev1beta1.CapacityRequirements,
++			obj, oldObj *resourcev1beta1.ExtendedResourceRequest,
+ 			oldValueCorrelated bool) (errs field.ErrorList) {
+ 			// don't revalidate unchanged data
+ 			if oldValueCorrelated && op.Type == operation.Update {
+@@ -1558,14 +1558,14 @@ func Validate_DeviceClassSpec(
+ 				return // do not proceed
+ 			}
+ 			// call the type's validation function
+-			errs = append(errs, Validate_CapacityRequirements(ctx, op, fldPath, obj, oldObj)...)
++			errs = append(errs, Validate_ExtendedResourceRequest(ctx, op, fldPath, obj, oldObj)...)
+ 			return
+ 		}
+ 		oldVal := safe.Field(oldObj,
+-			func(oldObj *resourcev1beta1.DeviceClassSpec) *resourcev1beta1.CapacityRequirements {
+-				return oldObj.ExtendedResourceCapacityRequests
++			func(oldObj *resourcev1beta1.DeviceClassSpec) *resourcev1beta1.ExtendedResourceRequest {
++				return oldObj.ExtendedResourceRequest
+ 			})
+-		errs = append(errs, fn(fldPath.Child("extendedResourceCapacityRequests"), obj.ExtendedResourceCapacityRequests, oldVal, oldObj != nil)...)
++		errs = append(errs, fn(fldPath.Child("extendedResourceRequest"), obj.ExtendedResourceRequest, oldVal, oldObj != nil)...)
+ 	}
+ 
+ 	return errs
+@@ -2786,6 +2786,45 @@ func Validate_DeviceTolerationOperator(
+ 	return errs
+ }
+ 
++// Validate_ExtendedResourceRequest validates an instance of ExtendedResourceRequest according
++// to declarative validation rules in the API schema.
++func Validate_ExtendedResourceRequest(
++	ctx context.Context, op operation.Operation, fldPath *field.Path,
++	obj, oldObj *resourcev1beta1.ExtendedResourceRequest) (errs field.ErrorList) {
++
++	{ // field resourcev1beta1.ExtendedResourceRequest.Capacity
++		fn := func(
++			fldPath *field.Path,
++			obj, oldObj *resourcev1beta1.CapacityRequirements,
++			oldValueCorrelated bool) (errs field.ErrorList) {
++			// don't revalidate unchanged data
++			if oldValueCorrelated && op.Type == operation.Update {
++				if validate.SemanticDeepEqual(obj, oldObj) {
++					return nil
++				}
++			}
++			// call field-attached validations
++			earlyReturn := false
++			if e := validate.OptionalPointer(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
++				earlyReturn = true
++			}
++			if earlyReturn {
++				return // do not proceed
++			}
++			// call the type's validation function
++			errs = append(errs, Validate_CapacityRequirements(ctx, op, fldPath, obj, oldObj)...)
++			return
++		}
++		oldVal := safe.Field(oldObj,
++			func(oldObj *resourcev1beta1.ExtendedResourceRequest) *resourcev1beta1.CapacityRequirements {
++				return oldObj.Capacity
++			})
++		errs = append(errs, fn(fldPath.Child("capacity"), obj.Capacity, oldVal, oldObj != nil)...)
++	}
++
++	return errs
++}
++
+ // Validate_NetworkDeviceData validates an instance of NetworkDeviceData according
+ // to declarative validation rules in the API schema.
+ func Validate_NetworkDeviceData(
+diff --git a/pkg/apis/resource/v1beta2/zz_generated.conversion.go b/pkg/apis/resource/v1beta2/zz_generated.conversion.go
+index 8b912b9c8ac8a..3b42576b4f002 100644
+--- a/pkg/apis/resource/v1beta2/zz_generated.conversion.go
++++ b/pkg/apis/resource/v1beta2/zz_generated.conversion.go
+@@ -387,6 +387,16 @@ func RegisterConversions(s *runtime.Scheme) error {
+ 	}); err != nil {
+ 		return err
+ 	}
++	if err := s.AddGeneratedConversionFunc((*resourcev1beta2.ExtendedResourceRequest)(nil), (*resource.ExtendedResourceRequest)(nil), func(a, b interface{}, scope conversion.Scope) error {
++		return Convert_v1beta2_ExtendedResourceRequest_To_resource_ExtendedResourceRequest(a.(*resourcev1beta2.ExtendedResourceRequest), b.(*resource.ExtendedResourceRequest), scope)
++	}); err != nil {
++		return err
++	}
++	if err := s.AddGeneratedConversionFunc((*resource.ExtendedResourceRequest)(nil), (*resourcev1beta2.ExtendedResourceRequest)(nil), func(a, b interface{}, scope conversion.Scope) error {
++		return Convert_resource_ExtendedResourceRequest_To_v1beta2_ExtendedResourceRequest(a.(*resource.ExtendedResourceRequest), b.(*resourcev1beta2.ExtendedResourceRequest), scope)
++	}); err != nil {
++		return err
++	}
+ 	if err := s.AddGeneratedConversionFunc((*resourcev1beta2.NetworkDeviceData)(nil), (*resource.NetworkDeviceData)(nil), func(a, b interface{}, scope conversion.Scope) error {
+ 		return Convert_v1beta2_NetworkDeviceData_To_resource_NetworkDeviceData(a.(*resourcev1beta2.NetworkDeviceData), b.(*resource.NetworkDeviceData), scope)
+ 	}); err != nil {
+@@ -1282,6 +1292,26 @@ func Convert_resource_ExactDeviceRequest_To_v1beta2_ExactDeviceRequest(in *resou
+ 	return autoConvert_resource_ExactDeviceRequest_To_v1beta2_ExactDeviceRequest(in, out, s)
+ }
+ 
++func autoConvert_v1beta2_ExtendedResourceRequest_To_resource_ExtendedResourceRequest(in *resourcev1beta2.ExtendedResourceRequest, out *resource.ExtendedResourceRequest, s conversion.Scope) error {
++	*out = *(*resource.ExtendedResourceRequest)(unsafe.Pointer(in))
++	return nil
++}
++
++// Convert_v1beta2_ExtendedResourceRequest_To_resource_ExtendedResourceRequest is an autogenerated conversion function.
++func Convert_v1beta2_ExtendedResourceRequest_To_resource_ExtendedResourceRequest(in *resourcev1beta2.ExtendedResourceRequest, out *resource.ExtendedResourceRequest, s conversion.Scope) error {
++	return autoConvert_v1beta2_ExtendedResourceRequest_To_resource_ExtendedResourceRequest(in, out, s)
++}
++
++func autoConvert_resource_ExtendedResourceRequest_To_v1beta2_ExtendedResourceRequest(in *resource.ExtendedResourceRequest, out *resourcev1beta2.ExtendedResourceRequest, s conversion.Scope) error {
++	*out = *(*resourcev1beta2.ExtendedResourceRequest)(unsafe.Pointer(in))
++	return nil
++}
++
++// Convert_resource_ExtendedResourceRequest_To_v1beta2_ExtendedResourceRequest is an autogenerated conversion function.
++func Convert_resource_ExtendedResourceRequest_To_v1beta2_ExtendedResourceRequest(in *resource.ExtendedResourceRequest, out *resourcev1beta2.ExtendedResourceRequest, s conversion.Scope) error {
++	return autoConvert_resource_ExtendedResourceRequest_To_v1beta2_ExtendedResourceRequest(in, out, s)
++}
++
+ func autoConvert_v1beta2_NetworkDeviceData_To_resource_NetworkDeviceData(in *resourcev1beta2.NetworkDeviceData, out *resource.NetworkDeviceData, s conversion.Scope) error {
+ 	*out = *(*resource.NetworkDeviceData)(unsafe.Pointer(in))
+ 	return nil
+diff --git a/pkg/apis/resource/v1beta2/zz_generated.validations.go b/pkg/apis/resource/v1beta2/zz_generated.validations.go
+index 0149394c6acba..e91d934b3b13c 100644
+--- a/pkg/apis/resource/v1beta2/zz_generated.validations.go
++++ b/pkg/apis/resource/v1beta2/zz_generated.validations.go
+@@ -1514,10 +1514,10 @@ func Validate_DeviceClassSpec(
+ 		errs = append(errs, fn(fldPath.Child("extendedResourceName"), obj.ExtendedResourceName, oldVal, oldObj != nil)...)
+ 	}
+ 
+-	{ // field resourcev1beta2.DeviceClassSpec.ExtendedResourceCapacityRequests
++	{ // field resourcev1beta2.DeviceClassSpec.ExtendedResourceRequest
+ 		fn := func(
+ 			fldPath *field.Path,
+-			obj, oldObj *resourcev1beta2.CapacityRequirements,
++			obj, oldObj *resourcev1beta2.ExtendedResourceRequest,
+ 			oldValueCorrelated bool) (errs field.ErrorList) {
+ 			// don't revalidate unchanged data
+ 			if oldValueCorrelated && op.Type == operation.Update {
+@@ -1534,14 +1534,14 @@ func Validate_DeviceClassSpec(
+ 				return // do not proceed
+ 			}
+ 			// call the type's validation function
+-			errs = append(errs, Validate_CapacityRequirements(ctx, op, fldPath, obj, oldObj)...)
++			errs = append(errs, Validate_ExtendedResourceRequest(ctx, op, fldPath, obj, oldObj)...)
+ 			return
+ 		}
+ 		oldVal := safe.Field(oldObj,
+-			func(oldObj *resourcev1beta2.DeviceClassSpec) *resourcev1beta2.CapacityRequirements {
+-				return oldObj.ExtendedResourceCapacityRequests
++			func(oldObj *resourcev1beta2.DeviceClassSpec) *resourcev1beta2.ExtendedResourceRequest {
++				return oldObj.ExtendedResourceRequest
+ 			})
+-		errs = append(errs, fn(fldPath.Child("extendedResourceCapacityRequests"), obj.ExtendedResourceCapacityRequests, oldVal, oldObj != nil)...)
++		errs = append(errs, fn(fldPath.Child("extendedResourceRequest"), obj.ExtendedResourceRequest, oldVal, oldObj != nil)...)
+ 	}
+ 
+ 	return errs
+@@ -3077,6 +3077,45 @@ func Validate_ExactDeviceRequest(
+ 	return errs
+ }
+ 
++// Validate_ExtendedResourceRequest validates an instance of ExtendedResourceRequest according
++// to declarative validation rules in the API schema.
++func Validate_ExtendedResourceRequest(
++	ctx context.Context, op operation.Operation, fldPath *field.Path,
++	obj, oldObj *resourcev1beta2.ExtendedResourceRequest) (errs field.ErrorList) {
++
++	{ // field resourcev1beta2.ExtendedResourceRequest.Capacity
++		fn := func(
++			fldPath *field.Path,
++			obj, oldObj *resourcev1beta2.CapacityRequirements,
++			oldValueCorrelated bool) (errs field.ErrorList) {
++			// don't revalidate unchanged data
++			if oldValueCorrelated && op.Type == operation.Update {
++				if validate.SemanticDeepEqual(obj, oldObj) {
++					return nil
++				}
++			}
++			// call field-attached validations
++			earlyReturn := false
++			if e := validate.OptionalPointer(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
++				earlyReturn = true
++			}
++			if earlyReturn {
++				return // do not proceed
++			}
++			// call the type's validation function
++			errs = append(errs, Validate_CapacityRequirements(ctx, op, fldPath, obj, oldObj)...)
++			return
++		}
++		oldVal := safe.Field(oldObj,
++			func(oldObj *resourcev1beta2.ExtendedResourceRequest) *resourcev1beta2.CapacityRequirements {
++				return oldObj.Capacity
++			})
++		errs = append(errs, fn(fldPath.Child("capacity"), obj.Capacity, oldVal, oldObj != nil)...)
++	}
++
++	return errs
++}
++
+ // Validate_NetworkDeviceData validates an instance of NetworkDeviceData according
+ // to declarative validation rules in the API schema.
+ func Validate_NetworkDeviceData(
+diff --git a/pkg/apis/resource/validation/validation.go b/pkg/apis/resource/validation/validation.go
+index ee2ff1d7e7f2c..b6ee7d8276161 100644
+--- a/pkg/apis/resource/validation/validation.go
++++ b/pkg/apis/resource/validation/validation.go
+@@ -803,15 +803,17 @@ func validateDeviceClassSpec(spec, oldSpec *resource.DeviceClassSpec, fldPath *f
+ 		allErrs = append(allErrs, field.Invalid(fldPath.Child("extendedResourceName"), *spec.ExtendedResourceName,
+ 			"must be a valid extended resource name").MarkCoveredByDeclarative().WithOrigin("format=k8s-extended-resource-name"))
+ 	}
+-	allErrs = append(allErrs, validateCapacityRequirements(spec.ExtendedResourceCapacityRequests, oldExtendedResourceCapacityRequests(oldSpec), fldPath.Child("extendedResourceCapacityRequests"))...)
++	if spec.ExtendedResourceRequest != nil {
++		allErrs = append(allErrs, validateCapacityRequirements(spec.ExtendedResourceRequest.Capacity, oldExtendedResourceCapacity(oldSpec), fldPath.Child("extendedResourceRequest", "capacity"))...)
++	}
+ 	return allErrs
+ }
+ 
+-func oldExtendedResourceCapacityRequests(oldSpec *resource.DeviceClassSpec) *resource.CapacityRequirements {
+-	if oldSpec == nil {
++func oldExtendedResourceCapacity(oldSpec *resource.DeviceClassSpec) *resource.CapacityRequirements {
++	if oldSpec == nil || oldSpec.ExtendedResourceRequest == nil {
+ 		return nil
+ 	}
+-	return oldSpec.ExtendedResourceCapacityRequests
++	return oldSpec.ExtendedResourceRequest.Capacity
+ }
+ 
+ func validateDeviceClassConfiguration(config resource.DeviceClassConfiguration, fldPath *field.Path, stored bool) field.ErrorList {
+diff --git a/pkg/apis/resource/validation/validation_deviceclass_test.go b/pkg/apis/resource/validation/validation_deviceclass_test.go
+index dbba4ab322351..f4567e8c0abf5 100644
+--- a/pkg/apis/resource/validation/validation_deviceclass_test.go
++++ b/pkg/apis/resource/validation/validation_deviceclass_test.go
+@@ -203,16 +203,16 @@ func TestValidateClass(t *testing.T) {
+ 			class: func() *resource.DeviceClass {
+ 				class := testClass(goodName)
+ 				class.Spec.ExtendedResourceName = ptr.To("example.com/gpu.shared")
+-				class.Spec.ExtendedResourceCapacityRequests = testCapacityRequests("shares", "dra.example.com/memory")
++				class.Spec.ExtendedResourceRequest = &resource.ExtendedResourceRequest{Capacity: testCapacityRequests("shares", "dra.example.com/memory")}
+ 				return class
+ 			}(),
+ 		},
+ 		"bad-extended-resource-capacity-requests-name": {
+-			wantFailures: field.ErrorList{field.Invalid(field.NewPath("spec", "extendedResourceCapacityRequests", "requests"), "1shares", badCapacityNameMessage)},
++			wantFailures: field.ErrorList{field.Invalid(field.NewPath("spec", "extendedResourceRequest", "capacity", "requests"), "1shares", badCapacityNameMessage)},
+ 			class: func() *resource.DeviceClass {
+ 				class := testClass(goodName)
+ 				class.Spec.ExtendedResourceName = ptr.To("example.com/gpu.shared")
+-				class.Spec.ExtendedResourceCapacityRequests = testCapacityRequests("1shares")
++				class.Spec.ExtendedResourceRequest = &resource.ExtendedResourceRequest{Capacity: testCapacityRequests("1shares")}
+ 				return class
+ 			}(),
+ 		},
+@@ -413,17 +413,17 @@ func TestValidateClassUpdate(t *testing.T) {
+ 			},
+ 		},
+ 		"invalid-extended-resource-capacity-requests-name": {
+-			wantFailures: field.ErrorList{field.Invalid(field.NewPath("spec", "extendedResourceCapacityRequests", "requests"), "1shares", badCapacityNameMessage)},
++			wantFailures: field.ErrorList{field.Invalid(field.NewPath("spec", "extendedResourceRequest", "capacity", "requests"), "1shares", badCapacityNameMessage)},
+ 			oldClass:     validClass,
+ 			update: func(class *resource.DeviceClass) *resource.DeviceClass {
+-				class.Spec.ExtendedResourceCapacityRequests = testCapacityRequests("1shares")
++				class.Spec.ExtendedResourceRequest = &resource.ExtendedResourceRequest{Capacity: testCapacityRequests("1shares")}
+ 				return class
+ 			},
+ 		},
+ 		"bad-extended-resource-capacity-requests-name-valid-if-stored": {
+ 			oldClass: func() *resource.DeviceClass {
+ 				class := validClass.DeepCopy()
+-				class.Spec.ExtendedResourceCapacityRequests = testCapacityRequests("1shares")
++				class.Spec.ExtendedResourceRequest = &resource.ExtendedResourceRequest{Capacity: testCapacityRequests("1shares")}
+ 				return class
+ 			}(),
+ 			update: func(class *resource.DeviceClass) *resource.DeviceClass {
+@@ -432,14 +432,14 @@ func TestValidateClassUpdate(t *testing.T) {
+ 			},
+ 		},
+ 		"bad-extended-resource-capacity-requests-name-revalidated-when-changed": {
+-			wantFailures: field.ErrorList{field.Invalid(field.NewPath("spec", "extendedResourceCapacityRequests", "requests"), "1shares", badCapacityNameMessage)},
++			wantFailures: field.ErrorList{field.Invalid(field.NewPath("spec", "extendedResourceRequest", "capacity", "requests"), "1shares", badCapacityNameMessage)},
+ 			oldClass: func() *resource.DeviceClass {
+ 				class := validClass.DeepCopy()
+-				class.Spec.ExtendedResourceCapacityRequests = testCapacityRequests("1shares")
++				class.Spec.ExtendedResourceRequest = &resource.ExtendedResourceRequest{Capacity: testCapacityRequests("1shares")}
+ 				return class
+ 			}(),
+ 			update: func(class *resource.DeviceClass) *resource.DeviceClass {
+-				class.Spec.ExtendedResourceCapacityRequests.Requests["memory"] = apiresource.MustParse("1Gi")
++				class.Spec.ExtendedResourceRequest.Capacity.Requests["memory"] = apiresource.MustParse("1Gi")
+ 				return class
+ 			},
+ 		},
+diff --git a/pkg/apis/resource/zz_generated.deepcopy.go b/pkg/apis/resource/zz_generated.deepcopy.go
+index bbc4c9757bc58..78d158848611e 100644
+--- a/pkg/apis/resource/zz_generated.deepcopy.go
++++ b/pkg/apis/resource/zz_generated.deepcopy.go
+@@ -611,9 +611,9 @@ func (in *DeviceClassSpec) DeepCopyInto(out *DeviceClassSpec) {
+ 		*out = new(string)
+ 		**out = **in
+ 	}
+-	if in.ExtendedResourceCapacityRequests != nil {
+-		in, out := &in.ExtendedResourceCapacityRequests, &out.ExtendedResourceCapacityRequests
+-		*out = new(CapacityRequirements)
++	if in.ExtendedResourceRequest != nil {
++		in, out := &in.ExtendedResourceRequest, &out.ExtendedResourceRequest
++		*out = new(ExtendedResourceRequest)
+ 		(*in).DeepCopyInto(*out)
+ 	}
+ 	return
+@@ -1097,6 +1097,27 @@ func (in *ExactDeviceRequest) DeepCopy() *ExactDeviceRequest {
+ 	return out
+ }
+ 
++// DeepCopyInto is an autogenerated deepcopy function, copying the receiver, writing into out. in must be non-nil.
++func (in *ExtendedResourceRequest) DeepCopyInto(out *ExtendedResourceRequest) {
++	*out = *in
++	if in.Capacity != nil {
++		in, out := &in.Capacity, &out.Capacity
++		*out = new(CapacityRequirements)
++		(*in).DeepCopyInto(*out)
++	}
++	return
++}
++
++// DeepCopy is an autogenerated deepcopy function, copying the receiver, creating a new ExtendedResourceRequest.
++func (in *ExtendedResourceRequest) DeepCopy() *ExtendedResourceRequest {
++	if in == nil {
++		return nil
++	}
++	out := new(ExtendedResourceRequest)
++	in.DeepCopyInto(out)
++	return out
++}
++
+ // DeepCopyInto is an autogenerated deepcopy function, copying the receiver, writing into out. in must be non-nil.
+ func (in *NetworkDeviceData) DeepCopyInto(out *NetworkDeviceData) {
+ 	*out = *in
+diff --git a/pkg/generated/openapi/zz_generated.openapi.go b/pkg/generated/openapi/zz_generated.openapi.go
+index dd9b4b39bc42e..dee7ec5744fc5 100644
+--- a/pkg/generated/openapi/zz_generated.openapi.go
++++ b/pkg/generated/openapi/zz_generated.openapi.go
+@@ -1065,6 +1065,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
+ 		resourcev1.DeviceTaintSelector{}.OpenAPIModelName():                                                             schema_k8sio_api_resource_v1_DeviceTaintSelector(ref),
+ 		resourcev1.DeviceToleration{}.OpenAPIModelName():                                                                schema_k8sio_api_resource_v1_DeviceToleration(ref),
+ 		resourcev1.ExactDeviceRequest{}.OpenAPIModelName():                                                              schema_k8sio_api_resource_v1_ExactDeviceRequest(ref),
++		resourcev1.ExtendedResourceRequest{}.OpenAPIModelName():                                                         schema_k8sio_api_resource_v1_ExtendedResourceRequest(ref),
+ 		resourcev1.NetworkDeviceData{}.OpenAPIModelName():                                                               schema_k8sio_api_resource_v1_NetworkDeviceData(ref),
+ 		resourcev1.NodeAllocatableMapping{}.OpenAPIModelName():                                                          schema_k8sio_api_resource_v1_NodeAllocatableMapping(ref),
+ 		resourcev1.NodeAllocatableOverhead{}.OpenAPIModelName():                                                         schema_k8sio_api_resource_v1_NodeAllocatableOverhead(ref),
+@@ -1128,6 +1129,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
+ 		resourcev1beta1.DeviceSubRequest{}.OpenAPIModelName():                                                           schema_k8sio_api_resource_v1beta1_DeviceSubRequest(ref),
+ 		resourcev1beta1.DeviceTaint{}.OpenAPIModelName():                                                                schema_k8sio_api_resource_v1beta1_DeviceTaint(ref),
+ 		resourcev1beta1.DeviceToleration{}.OpenAPIModelName():                                                           schema_k8sio_api_resource_v1beta1_DeviceToleration(ref),
++		resourcev1beta1.ExtendedResourceRequest{}.OpenAPIModelName():                                                    schema_k8sio_api_resource_v1beta1_ExtendedResourceRequest(ref),
+ 		resourcev1beta1.NetworkDeviceData{}.OpenAPIModelName():                                                          schema_k8sio_api_resource_v1beta1_NetworkDeviceData(ref),
+ 		resourcev1beta1.NodeAllocatableMapping{}.OpenAPIModelName():                                                     schema_k8sio_api_resource_v1beta1_NodeAllocatableMapping(ref),
+ 		resourcev1beta1.NodeAllocatableOverhead{}.OpenAPIModelName():                                                    schema_k8sio_api_resource_v1beta1_NodeAllocatableOverhead(ref),
+@@ -1180,6 +1182,7 @@ func GetOpenAPIDefinitions(ref common.ReferenceCallback) map[string]common.OpenA
+ 		resourcev1beta2.DeviceTaintSelector{}.OpenAPIModelName():                                                        schema_k8sio_api_resource_v1beta2_DeviceTaintSelector(ref),
+ 		resourcev1beta2.DeviceToleration{}.OpenAPIModelName():                                                           schema_k8sio_api_resource_v1beta2_DeviceToleration(ref),
+ 		resourcev1beta2.ExactDeviceRequest{}.OpenAPIModelName():                                                         schema_k8sio_api_resource_v1beta2_ExactDeviceRequest(ref),
++		resourcev1beta2.ExtendedResourceRequest{}.OpenAPIModelName():                                                    schema_k8sio_api_resource_v1beta2_ExtendedResourceRequest(ref),
+ 		resourcev1beta2.NetworkDeviceData{}.OpenAPIModelName():                                                          schema_k8sio_api_resource_v1beta2_NetworkDeviceData(ref),
+ 		resourcev1beta2.NodeAllocatableMapping{}.OpenAPIModelName():                                                     schema_k8sio_api_resource_v1beta2_NodeAllocatableMapping(ref),
+ 		resourcev1beta2.NodeAllocatableOverhead{}.OpenAPIModelName():                                                    schema_k8sio_api_resource_v1beta2_NodeAllocatableOverhead(ref),
+@@ -49157,17 +49160,17 @@ func schema_k8sio_api_resource_v1_DeviceClassSpec(ref common.ReferenceCallback)
+ 							Format:      "",
+ 						},
+ 					},
+-					"extendedResourceCapacityRequests": {
++					"extendedResourceRequest": {
+ 						SchemaProps: spec.SchemaProps{
+-							Description: "extendedResourceCapacityRequests defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity.",
+-							Ref:         ref(resourcev1.CapacityRequirements{}.OpenAPIModelName()),
++							Description: "extendedResourceRequest defines how the scheduler populates the device request of each ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity.",
++							Ref:         ref(resourcev1.ExtendedResourceRequest{}.OpenAPIModelName()),
+ 						},
+ 					},
+ 				},
+ 			},
+ 		},
+ 		Dependencies: []string{
+-			resourcev1.CapacityRequirements{}.OpenAPIModelName(), resourcev1.DeviceClassConfiguration{}.OpenAPIModelName(), resourcev1.DeviceSelector{}.OpenAPIModelName()},
++			resourcev1.DeviceClassConfiguration{}.OpenAPIModelName(), resourcev1.DeviceSelector{}.OpenAPIModelName(), resourcev1.ExtendedResourceRequest{}.OpenAPIModelName()},
+ 	}
+ }
+ 
+@@ -50065,6 +50068,27 @@ func schema_k8sio_api_resource_v1_ExactDeviceRequest(ref common.ReferenceCallbac
+ 	}
+ }
+ 
++func schema_k8sio_api_resource_v1_ExtendedResourceRequest(ref common.ReferenceCallback) common.OpenAPIDefinition {
++	return common.OpenAPIDefinition{
++		Schema: spec.Schema{
++			SchemaProps: spec.SchemaProps{
++				Description: "ExtendedResourceRequest defines fields which the scheduler copies onto the device request it synthesizes for an extended resource.",
++				Type:        []string{"object"},
++				Properties: map[string]spec.Schema{
++					"capacity": {
++						SchemaProps: spec.SchemaProps{
++							Description: "capacity defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices.",
++							Ref:         ref(resourcev1.CapacityRequirements{}.OpenAPIModelName()),
++						},
++					},
++				},
++			},
++		},
++		Dependencies: []string{
++			resourcev1.CapacityRequirements{}.OpenAPIModelName()},
++	}
++}
++
+ func schema_k8sio_api_resource_v1_NetworkDeviceData(ref common.ReferenceCallback) common.OpenAPIDefinition {
+ 	return common.OpenAPIDefinition{
+ 		Schema: spec.Schema{
+@@ -52605,17 +52629,17 @@ func schema_k8sio_api_resource_v1beta1_DeviceClassSpec(ref common.ReferenceCallb
+ 							Format:      "",
+ 						},
+ 					},
+-					"extendedResourceCapacityRequests": {
++					"extendedResourceRequest": {
+ 						SchemaProps: spec.SchemaProps{
+-							Description: "extendedResourceCapacityRequests defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity.",
+-							Ref:         ref(resourcev1beta1.CapacityRequirements{}.OpenAPIModelName()),
++							Description: "extendedResourceRequest defines how the scheduler populates the device request of each ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity.",
++							Ref:         ref(resourcev1beta1.ExtendedResourceRequest{}.OpenAPIModelName()),
+ 						},
+ 					},
+ 				},
+ 			},
+ 		},
+ 		Dependencies: []string{
+-			resourcev1beta1.CapacityRequirements{}.OpenAPIModelName(), resourcev1beta1.DeviceClassConfiguration{}.OpenAPIModelName(), resourcev1beta1.DeviceSelector{}.OpenAPIModelName()},
++			resourcev1beta1.DeviceClassConfiguration{}.OpenAPIModelName(), resourcev1beta1.DeviceSelector{}.OpenAPIModelName(), resourcev1beta1.ExtendedResourceRequest{}.OpenAPIModelName()},
+ 	}
+ }
+ 
+@@ -53282,6 +53306,27 @@ func schema_k8sio_api_resource_v1beta1_DeviceToleration(ref common.ReferenceCall
+ 	}
+ }
+ 
++func schema_k8sio_api_resource_v1beta1_ExtendedResourceRequest(ref common.ReferenceCallback) common.OpenAPIDefinition {
++	return common.OpenAPIDefinition{
++		Schema: spec.Schema{
++			SchemaProps: spec.SchemaProps{
++				Description: "ExtendedResourceRequest defines fields which the scheduler copies onto the device request it synthesizes for an extended resource.",
++				Type:        []string{"object"},
++				Properties: map[string]spec.Schema{
++					"capacity": {
++						SchemaProps: spec.SchemaProps{
++							Description: "capacity defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices.",
++							Ref:         ref(resourcev1beta1.CapacityRequirements{}.OpenAPIModelName()),
++						},
++					},
++				},
++			},
++		},
++		Dependencies: []string{
++			resourcev1beta1.CapacityRequirements{}.OpenAPIModelName()},
++	}
++}
++
+ func schema_k8sio_api_resource_v1beta1_NetworkDeviceData(ref common.ReferenceCallback) common.OpenAPIDefinition {
+ 	return common.OpenAPIDefinition{
+ 		Schema: spec.Schema{
+@@ -55053,17 +55098,17 @@ func schema_k8sio_api_resource_v1beta2_DeviceClassSpec(ref common.ReferenceCallb
+ 							Format:      "",
+ 						},
+ 					},
+-					"extendedResourceCapacityRequests": {
++					"extendedResourceRequest": {
+ 						SchemaProps: spec.SchemaProps{
+-							Description: "extendedResourceCapacityRequests defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity.",
+-							Ref:         ref(resourcev1beta2.CapacityRequirements{}.OpenAPIModelName()),
++							Description: "extendedResourceRequest defines how the scheduler populates the device request of each ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity.",
++							Ref:         ref(resourcev1beta2.ExtendedResourceRequest{}.OpenAPIModelName()),
+ 						},
+ 					},
+ 				},
+ 			},
+ 		},
+ 		Dependencies: []string{
+-			resourcev1beta2.CapacityRequirements{}.OpenAPIModelName(), resourcev1beta2.DeviceClassConfiguration{}.OpenAPIModelName(), resourcev1beta2.DeviceSelector{}.OpenAPIModelName()},
++			resourcev1beta2.DeviceClassConfiguration{}.OpenAPIModelName(), resourcev1beta2.DeviceSelector{}.OpenAPIModelName(), resourcev1beta2.ExtendedResourceRequest{}.OpenAPIModelName()},
+ 	}
+ }
+ 
+@@ -55961,6 +56006,27 @@ func schema_k8sio_api_resource_v1beta2_ExactDeviceRequest(ref common.ReferenceCa
+ 	}
+ }
+ 
++func schema_k8sio_api_resource_v1beta2_ExtendedResourceRequest(ref common.ReferenceCallback) common.OpenAPIDefinition {
++	return common.OpenAPIDefinition{
++		Schema: spec.Schema{
++			SchemaProps: spec.SchemaProps{
++				Description: "ExtendedResourceRequest defines fields which the scheduler copies onto the device request it synthesizes for an extended resource.",
++				Type:        []string{"object"},
++				Properties: map[string]spec.Schema{
++					"capacity": {
++						SchemaProps: spec.SchemaProps{
++							Description: "capacity defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices.",
++							Ref:         ref(resourcev1beta2.CapacityRequirements{}.OpenAPIModelName()),
++						},
++					},
++				},
++			},
++		},
++		Dependencies: []string{
++			resourcev1beta2.CapacityRequirements{}.OpenAPIModelName()},
++	}
++}
++
+ func schema_k8sio_api_resource_v1beta2_NetworkDeviceData(ref common.ReferenceCallback) common.OpenAPIDefinition {
+ 	return common.OpenAPIDefinition{
+ 		Schema: spec.Schema{
+diff --git a/pkg/registry/resource/deviceclass/strategy.go b/pkg/registry/resource/deviceclass/strategy.go
+index 38a9315d726fb..5dc2f49744995 100644
+--- a/pkg/registry/resource/deviceclass/strategy.go
++++ b/pkg/registry/resource/deviceclass/strategy.go
+@@ -123,7 +123,7 @@ func dropDisabledDRAExtendedResourceCapacityFields(newClass, oldClass *resource.
+ 	if utilfeature.DefaultFeatureGate.Enabled(features.DRAExtendedResourceCapacity) || draExtendedResourceCapacityInUse(oldClass) {
+ 		return
+ 	}
+-	newClass.Spec.ExtendedResourceCapacityRequests = nil
++	newClass.Spec.ExtendedResourceRequest = nil
+ }
+ 
+ func draExtendedResourceCapacityInUse(class *resource.DeviceClass) bool {
+@@ -131,7 +131,7 @@ func draExtendedResourceCapacityInUse(class *resource.DeviceClass) bool {
+ 		return false
+ 	}
+ 
+-	if class.Spec.ExtendedResourceCapacityRequests != nil {
++	if class.Spec.ExtendedResourceRequest != nil {
+ 		return true
+ 	}
+ 
+diff --git a/pkg/registry/resource/deviceclass/strategy_test.go b/pkg/registry/resource/deviceclass/strategy_test.go
+index bf868b70dc694..86640fdf0a03c 100644
+--- a/pkg/registry/resource/deviceclass/strategy_test.go
++++ b/pkg/registry/resource/deviceclass/strategy_test.go
+@@ -57,9 +57,11 @@ var objWithExtendedResourceCapacity = &resource.DeviceClass{
+ 	},
+ 	Spec: resource.DeviceClassSpec{
+ 		ExtendedResourceName: new("example.com/gpu.shared"),
+-		ExtendedResourceCapacityRequests: &resource.CapacityRequirements{
+-			Requests: map[resource.QualifiedName]apiresource.Quantity{
+-				"shares": apiresource.MustParse("1"),
++		ExtendedResourceRequest: &resource.ExtendedResourceRequest{
++			Capacity: &resource.CapacityRequirements{
++				Requests: map[resource.QualifiedName]apiresource.Quantity{
++					"shares": apiresource.MustParse("1"),
++				},
+ 			},
+ 		},
+ 	},
+@@ -67,7 +69,7 @@ var objWithExtendedResourceCapacity = &resource.DeviceClass{
+ 
+ var objWithExtendedResourceCapacityDropped = func() *resource.DeviceClass {
+ 	obj := objWithExtendedResourceCapacity.DeepCopy()
+-	obj.Spec.ExtendedResourceCapacityRequests = nil
++	obj.Spec.ExtendedResourceRequest = nil
+ 	return obj
+ }()
+ 
+@@ -238,13 +240,13 @@ func TestStrategyUpdate(t *testing.T) {
+ 			oldObj: objWithExtendedResourceCapacity,
+ 			newObj: func() *resource.DeviceClass {
+ 				obj := objWithExtendedResourceCapacity.DeepCopy()
+-				obj.Spec.ExtendedResourceCapacityRequests.Requests["shares"] = apiresource.MustParse("2")
++				obj.Spec.ExtendedResourceRequest.Capacity.Requests["shares"] = apiresource.MustParse("2")
+ 				return obj
+ 			}(),
+ 			draExtendedResource: true,
+ 			expectObj: func() *resource.DeviceClass {
+ 				obj := objWithExtendedResourceCapacity.DeepCopy()
+-				obj.Spec.ExtendedResourceCapacityRequests.Requests["shares"] = apiresource.MustParse("2")
++				obj.Spec.ExtendedResourceRequest.Capacity.Requests["shares"] = apiresource.MustParse("2")
+ 				obj.Generation += 1
+ 				return obj
+ 			}(),
+diff --git a/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources_test.go b/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources_test.go
+index 3e2721ff57fb5..64d62cc925e05 100644
+--- a/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources_test.go
++++ b/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources_test.go
+@@ -145,9 +145,11 @@ var (
+ 		},
+ 		Spec: resourceapi.DeviceClassSpec{
+ 			ExtendedResourceName: &extendedResourceName,
+-			ExtendedResourceCapacityRequests: &resourceapi.CapacityRequirements{
+-				Requests: map[resourceapi.QualifiedName]apiresource.Quantity{
+-					"shares": apiresource.MustParse("1"),
++			ExtendedResourceRequest: &resourceapi.ExtendedResourceRequest{
++				Capacity: &resourceapi.CapacityRequirements{
++					Requests: map[resourceapi.QualifiedName]apiresource.Quantity{
++						"shares": apiresource.MustParse("1"),
++					},
+ 				},
+ 			},
+ 		},
+@@ -1113,7 +1115,7 @@ var (
+ // the device allocated for it.
+ func withExtendedResourceCapacity(claim *resourceapi.ResourceClaim) *resourceapi.ResourceClaim {
+ 	claim = claim.DeepCopy()
+-	capacity := deviceClassWithExtendedResourceCapacity.Spec.ExtendedResourceCapacityRequests
++	capacity := deviceClassWithExtendedResourceCapacity.Spec.ExtendedResourceRequest.Capacity
+ 	claim.Spec.Devices.Requests[0].Exactly.Capacity = capacity
+ 	claim.Status.Allocation.Devices.Results[0].ConsumedCapacity = capacity.Requests
+ 	return claim
+@@ -2747,7 +2749,7 @@ func testPlugin(tCtx ktesting.TContext) {
+ 			want: want{
+ 				filter: perNodeResult{
+ 					nodeName: {
+-						status: fwk.NewStatus(fwk.UnschedulableAndUnresolvable, "device class my-resource-class sets extendedResourceCapacityRequests, which requires the DRAExtendedResourceCapacity feature"),
++						status: fwk.NewStatus(fwk.UnschedulableAndUnresolvable, "device class my-resource-class sets extendedResourceRequest, which requires the DRAExtendedResourceCapacity feature"),
+ 					},
+ 				},
+ 				postfilter: result{
+diff --git a/pkg/scheduler/framework/plugins/dynamicresources/extendeddynamicresources.go b/pkg/scheduler/framework/plugins/dynamicresources/extendeddynamicresources.go
+index 28af65497e5e2..a0fc977a114d3 100644
+--- a/pkg/scheduler/framework/plugins/dynamicresources/extendeddynamicresources.go
++++ b/pkg/scheduler/framework/plugins/dynamicresources/extendeddynamicresources.go
+@@ -283,10 +283,10 @@ func (pl *DynamicResources) filterExtendedResources(state *stateData, pod *v1.Po
+ // checkExtendedResourceCapacity aborts pod scheduling by returning a non-nil status if a referenced
+ // class uses the extended resource capacity feature and that feature is disabled.
+ func (pl *DynamicResources) checkExtendedResourceCapacity(logger klog.Logger, pod *v1.Pod, nodeInfo fwk.NodeInfo, rName v1.ResourceName, class *resourceapi.DeviceClass) *fwk.Status {
+-	if pl.fts.EnableDRAExtendedResourceCapacity || class.Spec.ExtendedResourceCapacityRequests == nil {
++	if pl.fts.EnableDRAExtendedResourceCapacity || class.Spec.ExtendedResourceRequest == nil {
+ 		return nil
+ 	}
+-	return statusUnschedulable(logger, fmt.Sprintf("device class %s sets extendedResourceCapacityRequests, which requires the DRAExtendedResourceCapacity feature", class.Name),
++	return statusUnschedulable(logger, fmt.Sprintf("device class %s sets extendedResourceRequest, which requires the DRAExtendedResourceCapacity feature", class.Name),
+ 		"pod", klog.KObj(pod), "node", klog.KObj(nodeInfo.Node()), "resource", rName, "deviceClass", klog.KObj(class))
+ }
+ 
+@@ -405,7 +405,7 @@ func createResourceRequestAndMappings(containerIndex int, container *v1.Containe
+ 			DeviceClassName: class.Name,
+ 			AllocationMode:  resourceapi.DeviceAllocationModeExactCount,
+ 			Count:           crq - sum, // the extra devices to request
+-			Capacity:        class.Spec.ExtendedResourceCapacityRequests,
++			Capacity:        extendedResourceCapacity(class),
+ 		},
+ 	}
+ 	mappings = append(mappings, v1.ContainerExtendedResourceRequest{
+@@ -627,3 +627,10 @@ func (pl *DynamicResources) unreserveExtendedResourceClaim(ctx context.Context,
+ 		logger.Error(err, "delete", "resourceclaim", klog.KObj(extendedResourceClaim))
+ 	}
+ }
++
++func extendedResourceCapacity(class *resourceapi.DeviceClass) *resourceapi.CapacityRequirements {
++	if class.Spec.ExtendedResourceRequest == nil {
++		return nil
++	}
++	return class.Spec.ExtendedResourceRequest.Capacity
++}
+diff --git a/pkg/scheduler/framework/plugins/dynamicresources/extendeddynamicresources_test.go b/pkg/scheduler/framework/plugins/dynamicresources/extendeddynamicresources_test.go
+index df66c5d63145e..b683698fc678c 100644
+--- a/pkg/scheduler/framework/plugins/dynamicresources/extendeddynamicresources_test.go
++++ b/pkg/scheduler/framework/plugins/dynamicresources/extendeddynamicresources_test.go
+@@ -303,8 +303,8 @@ func Test_createRequestsAndMappings_capacity(t *testing.T) {
+ 		sharedResource: {
+ 			ObjectMeta: metav1.ObjectMeta{Name: "shared-class"},
+ 			Spec: resourceapi.DeviceClassSpec{
+-				ExtendedResourceName:             new(string(sharedResource)),
+-				ExtendedResourceCapacityRequests: oneShare(),
++				ExtendedResourceName:    new(string(sharedResource)),
++				ExtendedResourceRequest: &resourceapi.ExtendedResourceRequest{Capacity: oneShare()},
+ 			},
+ 		},
+ 		defaultResource: {
+diff --git a/staging/src/k8s.io/api/resource/v1/generated.pb.go b/staging/src/k8s.io/api/resource/v1/generated.pb.go
+index 190eecf86e41e..5d8933d399246 100644
+--- a/staging/src/k8s.io/api/resource/v1/generated.pb.go
++++ b/staging/src/k8s.io/api/resource/v1/generated.pb.go
+@@ -108,6 +108,8 @@ func (m *DeviceToleration) Reset() { *m = DeviceToleration{} }
+ 
+ func (m *ExactDeviceRequest) Reset() { *m = ExactDeviceRequest{} }
+ 
++func (m *ExtendedResourceRequest) Reset() { *m = ExtendedResourceRequest{} }
++
+ func (m *NetworkDeviceData) Reset() { *m = NetworkDeviceData{} }
+ 
+ func (m *NodeAllocatableMapping) Reset() { *m = NodeAllocatableMapping{} }
+@@ -1264,9 +1266,9 @@ func (m *DeviceClassSpec) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+ 	_ = i
+ 	var l int
+ 	_ = l
+-	if m.ExtendedResourceCapacityRequests != nil {
++	if m.ExtendedResourceRequest != nil {
+ 		{
+-			size, err := m.ExtendedResourceCapacityRequests.MarshalToSizedBuffer(dAtA[:i])
++			size, err := m.ExtendedResourceRequest.MarshalToSizedBuffer(dAtA[:i])
+ 			if err != nil {
+ 				return 0, err
+ 			}
+@@ -2242,6 +2244,41 @@ func (m *ExactDeviceRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+ 	return len(dAtA) - i, nil
+ }
+ 
++func (m *ExtendedResourceRequest) Marshal() (dAtA []byte, err error) {
++	size := m.Size()
++	dAtA = make([]byte, size)
++	n, err := m.MarshalToSizedBuffer(dAtA[:size])
++	if err != nil {
++		return nil, err
++	}
++	return dAtA[:n], nil
++}
++
++func (m *ExtendedResourceRequest) MarshalTo(dAtA []byte) (int, error) {
++	size := m.Size()
++	return m.MarshalToSizedBuffer(dAtA[:size])
++}
++
++func (m *ExtendedResourceRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) {
++	i := len(dAtA)
++	_ = i
++	var l int
++	_ = l
++	if m.Capacity != nil {
++		{
++			size, err := m.Capacity.MarshalToSizedBuffer(dAtA[:i])
++			if err != nil {
++				return 0, err
++			}
++			i -= size
++			i = encodeVarintGenerated(dAtA, i, uint64(size))
++		}
++		i--
++		dAtA[i] = 0xa
++	}
++	return len(dAtA) - i, nil
++}
++
+ func (m *NetworkDeviceData) Marshal() (dAtA []byte, err error) {
+ 	size := m.Size()
+ 	dAtA = make([]byte, size)
+@@ -3538,8 +3575,8 @@ func (m *DeviceClassSpec) Size() (n int) {
+ 		l = len(*m.ExtendedResourceName)
+ 		n += 1 + l + sovGenerated(uint64(l))
+ 	}
+-	if m.ExtendedResourceCapacityRequests != nil {
+-		l = m.ExtendedResourceCapacityRequests.Size()
++	if m.ExtendedResourceRequest != nil {
++		l = m.ExtendedResourceRequest.Size()
+ 		n += 1 + l + sovGenerated(uint64(l))
+ 	}
+ 	return n
+@@ -3913,6 +3950,19 @@ func (m *ExactDeviceRequest) Size() (n int) {
+ 	return n
+ }
+ 
++func (m *ExtendedResourceRequest) Size() (n int) {
++	if m == nil {
++		return 0
++	}
++	var l int
++	_ = l
++	if m.Capacity != nil {
++		l = m.Capacity.Size()
++		n += 1 + l + sovGenerated(uint64(l))
++	}
++	return n
++}
++
+ func (m *NetworkDeviceData) Size() (n int) {
+ 	if m == nil {
+ 		return 0
+@@ -4565,7 +4615,7 @@ func (this *DeviceClassSpec) String() string {
+ 		`Selectors:` + repeatedStringForSelectors + `,`,
+ 		`Config:` + repeatedStringForConfig + `,`,
+ 		`ExtendedResourceName:` + valueToStringGenerated(this.ExtendedResourceName) + `,`,
+-		`ExtendedResourceCapacityRequests:` + strings.Replace(this.ExtendedResourceCapacityRequests.String(), "CapacityRequirements", "CapacityRequirements", 1) + `,`,
++		`ExtendedResourceRequest:` + strings.Replace(this.ExtendedResourceRequest.String(), "ExtendedResourceRequest", "ExtendedResourceRequest", 1) + `,`,
+ 		`}`,
+ 	}, "")
+ 	return s
+@@ -4832,6 +4882,16 @@ func (this *ExactDeviceRequest) String() string {
+ 	}, "")
+ 	return s
+ }
++func (this *ExtendedResourceRequest) String() string {
++	if this == nil {
++		return "nil"
++	}
++	s := strings.Join([]string{`&ExtendedResourceRequest{`,
++		`Capacity:` + strings.Replace(this.Capacity.String(), "CapacityRequirements", "CapacityRequirements", 1) + `,`,
++		`}`,
++	}, "")
++	return s
++}
+ func (this *NetworkDeviceData) String() string {
+ 	if this == nil {
+ 		return "nil"
+@@ -8584,7 +8644,7 @@ func (m *DeviceClassSpec) Unmarshal(dAtA []byte) error {
+ 			iNdEx = postIndex
+ 		case 5:
+ 			if wireType != 2 {
+-				return fmt.Errorf("proto: wrong wireType = %d for field ExtendedResourceCapacityRequests", wireType)
++				return fmt.Errorf("proto: wrong wireType = %d for field ExtendedResourceRequest", wireType)
+ 			}
+ 			var msglen int
+ 			for shift := uint(0); ; shift += 7 {
+@@ -8611,10 +8671,10 @@ func (m *DeviceClassSpec) Unmarshal(dAtA []byte) error {
+ 			if postIndex > l {
+ 				return io.ErrUnexpectedEOF
+ 			}
+-			if m.ExtendedResourceCapacityRequests == nil {
+-				m.ExtendedResourceCapacityRequests = &CapacityRequirements{}
++			if m.ExtendedResourceRequest == nil {
++				m.ExtendedResourceRequest = &ExtendedResourceRequest{}
+ 			}
+-			if err := m.ExtendedResourceCapacityRequests.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
++			if err := m.ExtendedResourceRequest.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+ 				return err
+ 			}
+ 			iNdEx = postIndex
+@@ -11573,6 +11633,92 @@ func (m *ExactDeviceRequest) Unmarshal(dAtA []byte) error {
+ 	}
+ 	return nil
+ }
++func (m *ExtendedResourceRequest) Unmarshal(dAtA []byte) error {
++	l := len(dAtA)
++	iNdEx := 0
++	for iNdEx < l {
++		preIndex := iNdEx
++		var wire uint64
++		for shift := uint(0); ; shift += 7 {
++			if shift >= 64 {
++				return ErrIntOverflowGenerated
++			}
++			if iNdEx >= l {
++				return io.ErrUnexpectedEOF
++			}
++			b := dAtA[iNdEx]
++			iNdEx++
++			wire |= uint64(b&0x7F) << shift
++			if b < 0x80 {
++				break
++			}
++		}
++		fieldNum := int32(wire >> 3)
++		wireType := int(wire & 0x7)
++		if wireType == 4 {
++			return fmt.Errorf("proto: ExtendedResourceRequest: wiretype end group for non-group")
++		}
++		if fieldNum <= 0 {
++			return fmt.Errorf("proto: ExtendedResourceRequest: illegal tag %d (wire type %d)", fieldNum, wire)
++		}
++		switch fieldNum {
++		case 1:
++			if wireType != 2 {
++				return fmt.Errorf("proto: wrong wireType = %d for field Capacity", wireType)
++			}
++			var msglen int
++			for shift := uint(0); ; shift += 7 {
++				if shift >= 64 {
++					return ErrIntOverflowGenerated
++				}
++				if iNdEx >= l {
++					return io.ErrUnexpectedEOF
++				}
++				b := dAtA[iNdEx]
++				iNdEx++
++				msglen |= int(b&0x7F) << shift
++				if b < 0x80 {
++					break
++				}
++			}
++			if msglen < 0 {
++				return ErrInvalidLengthGenerated
++			}
++			postIndex := iNdEx + msglen
++			if postIndex < 0 {
++				return ErrInvalidLengthGenerated
++			}
++			if postIndex > l {
++				return io.ErrUnexpectedEOF
++			}
++			if m.Capacity == nil {
++				m.Capacity = &CapacityRequirements{}
++			}
++			if err := m.Capacity.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
++				return err
++			}
++			iNdEx = postIndex
++		default:
++			iNdEx = preIndex
++			skippy, err := skipGenerated(dAtA[iNdEx:])
++			if err != nil {
++				return err
++			}
++			if (skippy < 0) || (iNdEx+skippy) < 0 {
++				return ErrInvalidLengthGenerated
++			}
++			if (iNdEx + skippy) > l {
++				return io.ErrUnexpectedEOF
++			}
++			iNdEx += skippy
++		}
++	}
++
++	if iNdEx > l {
++		return io.ErrUnexpectedEOF
++	}
++	return nil
++}
+ func (m *NetworkDeviceData) Unmarshal(dAtA []byte) error {
+ 	l := len(dAtA)
+ 	iNdEx := 0
+diff --git a/staging/src/k8s.io/api/resource/v1/generated.proto b/staging/src/k8s.io/api/resource/v1/generated.proto
+index 9149e5a974dcc..5373f3568e1e1 100644
+--- a/staging/src/k8s.io/api/resource/v1/generated.proto
++++ b/staging/src/k8s.io/api/resource/v1/generated.proto
+@@ -810,20 +810,9 @@ message DeviceClassSpec {
+   // +k8s:beta(since: "1.37")=+k8s:format=k8s-extended-resource-name
+   optional string extendedResourceName = 4;
+ 
+-  // extendedResourceCapacityRequests defines the fixed capacity
+-  // amounts that the scheduler requests on every ResourceClaim it
+-  // synthesizes to satisfy the extended resource of this class.
+-  //
+-  // The value is copied, unmodified, onto the capacity of each device
+-  // request synthesized for this class, so it has the same
+-  // semantics as DeviceRequest.capacity: it applies to each device
+-  // allocation. A pod requesting more than one device through the
+-  // extended resource gets that capacity once per device, not once
+-  // per pod.
+-  //
+-  // The devices selected by this class must advertise the referenced
+-  // capacities. Otherwise the extended resource requests cannot be
+-  // satisfied, the same way as with a selector that matches no devices.
++  // extendedResourceRequest defines how the scheduler populates the
++  // device request of each ResourceClaim it synthesizes to satisfy
++  // the extended resource of this class.
+   //
+   // This is an alpha field and requires enabling the
+   // DRAExtendedResourceCapacity feature gate, which depends on
+@@ -832,7 +821,7 @@ message DeviceClassSpec {
+   // +optional
+   // +featureGate=DRAExtendedResourceCapacity
+   // +k8s:optional
+-  optional CapacityRequirements extendedResourceCapacityRequests = 5;
++  optional ExtendedResourceRequest extendedResourceRequest = 5;
+ }
+ 
+ // DeviceConfiguration must have exactly one field set. It gets embedded
+@@ -1729,6 +1718,29 @@ message ExactDeviceRequest {
+   repeated DeviceDerivedAttribute derivedAttributes = 8;
+ }
+ 
++// ExtendedResourceRequest defines fields which the scheduler copies onto the
++// device request it synthesizes for an extended resource.
++message ExtendedResourceRequest {
++  // capacity defines the fixed capacity amounts that the scheduler
++  // requests on every ResourceClaim it synthesizes to satisfy the
++  // extended resource of this class.
++  //
++  // The value is copied, unmodified, onto the capacity of each device
++  // request synthesized for this class, so it has the same
++  // semantics as DeviceRequest.capacity: it applies to each device
++  // allocation. A pod requesting more than one device through the
++  // extended resource gets that capacity once per device, not once
++  // per pod.
++  //
++  // The devices selected by this class must advertise the referenced
++  // capacities. Otherwise the extended resource requests cannot be
++  // satisfied, the same way as with a selector that matches no devices.
++  //
++  // +optional
++  // +k8s:optional
++  optional CapacityRequirements capacity = 1;
++}
++
+ // NetworkDeviceData provides network-related details for the allocated device.
+ // This information may be filled by drivers or other components to configure
+ // or identify the device within a network context.
+diff --git a/staging/src/k8s.io/api/resource/v1/types.go b/staging/src/k8s.io/api/resource/v1/types.go
+index 8445bad3c9ba1..3e2d5bf73a65b 100644
+--- a/staging/src/k8s.io/api/resource/v1/types.go
++++ b/staging/src/k8s.io/api/resource/v1/types.go
+@@ -2495,9 +2495,26 @@ type DeviceClassSpec struct {
+ 	// +k8s:beta(since: "1.37")=+k8s:format=k8s-extended-resource-name
+ 	ExtendedResourceName *string `json:"extendedResourceName,omitempty" protobuf:"bytes,4,opt,name=extendedResourceName"`
+ 
+-	// extendedResourceCapacityRequests defines the fixed capacity
+-	// amounts that the scheduler requests on every ResourceClaim it
+-	// synthesizes to satisfy the extended resource of this class.
++	// extendedResourceRequest defines how the scheduler populates the
++	// device request of each ResourceClaim it synthesizes to satisfy
++	// the extended resource of this class.
++	//
++	// This is an alpha field and requires enabling the
++	// DRAExtendedResourceCapacity feature gate, which depends on
++	// DRAConsumableCapacity.
++	//
++	// +optional
++	// +featureGate=DRAExtendedResourceCapacity
++	// +k8s:optional
++	ExtendedResourceRequest *ExtendedResourceRequest `json:"extendedResourceRequest,omitempty" protobuf:"bytes,5,opt,name=extendedResourceRequest"`
++}
++
++// ExtendedResourceRequest defines fields which the scheduler copies onto the
++// device request it synthesizes for an extended resource.
++type ExtendedResourceRequest struct {
++	// capacity defines the fixed capacity amounts that the scheduler
++	// requests on every ResourceClaim it synthesizes to satisfy the
++	// extended resource of this class.
+ 	//
+ 	// The value is copied, unmodified, onto the capacity of each device
+ 	// request synthesized for this class, so it has the same
+@@ -2510,14 +2527,9 @@ type DeviceClassSpec struct {
+ 	// capacities. Otherwise the extended resource requests cannot be
+ 	// satisfied, the same way as with a selector that matches no devices.
+ 	//
+-	// This is an alpha field and requires enabling the
+-	// DRAExtendedResourceCapacity feature gate, which depends on
+-	// DRAConsumableCapacity.
+-	//
+ 	// +optional
+-	// +featureGate=DRAExtendedResourceCapacity
+ 	// +k8s:optional
+-	ExtendedResourceCapacityRequests *CapacityRequirements `json:"extendedResourceCapacityRequests,omitempty" protobuf:"bytes,5,opt,name=extendedResourceCapacityRequests"`
++	Capacity *CapacityRequirements `json:"capacity,omitempty" protobuf:"bytes,1,opt,name=capacity"`
+ }
+ 
+ // DeviceClassConfiguration is used in DeviceClass.
+diff --git a/staging/src/k8s.io/api/resource/v1/types_swagger_doc_generated.go b/staging/src/k8s.io/api/resource/v1/types_swagger_doc_generated.go
+index bb9068d92be3b..94391ac26b0d3 100644
+--- a/staging/src/k8s.io/api/resource/v1/types_swagger_doc_generated.go
++++ b/staging/src/k8s.io/api/resource/v1/types_swagger_doc_generated.go
+@@ -228,11 +228,11 @@ func (DeviceClassList) SwaggerDoc() map[string]string {
+ }
+ 
+ var map_DeviceClassSpec = map[string]string{
+-	"":                                 "DeviceClassSpec is used in a [DeviceClass] to define what can be allocated and how to configure it.",
+-	"selectors":                        "selectors is the list of device selectors. Each selector must be satisfied by a device which is claimed via this class.",
+-	"config":                           "config defines configuration parameters that apply to each device that is claimed via this class. Some classses may potentially be satisfied by multiple drivers, so each instance of a vendor configuration applies to exactly one driver.\n\nThey are passed to the driver, but are not considered while allocating the claim.",
+-	"extendedResourceName":             "extendedResourceName is the extended resource name for the devices of this class. The devices of this class can be used to satisfy a pod's extended resource requests. It has the same format as the name of a pod's extended resource. It should be unique among all the device classes in a cluster. If two device classes have the same name, then the class created later is picked to satisfy a pod's extended resource requests. If two classes are created at the same time, then the name of the class lexicographically sorted first is picked.",
+-	"extendedResourceCapacityRequests": "extendedResourceCapacityRequests defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity.",
++	"":                        "DeviceClassSpec is used in a [DeviceClass] to define what can be allocated and how to configure it.",
++	"selectors":               "selectors is the list of device selectors. Each selector must be satisfied by a device which is claimed via this class.",
++	"config":                  "config defines configuration parameters that apply to each device that is claimed via this class. Some classses may potentially be satisfied by multiple drivers, so each instance of a vendor configuration applies to exactly one driver.\n\nThey are passed to the driver, but are not considered while allocating the claim.",
++	"extendedResourceName":    "extendedResourceName is the extended resource name for the devices of this class. The devices of this class can be used to satisfy a pod's extended resource requests. It has the same format as the name of a pod's extended resource. It should be unique among all the device classes in a cluster. If two device classes have the same name, then the class created later is picked to satisfy a pod's extended resource requests. If two classes are created at the same time, then the name of the class lexicographically sorted first is picked.",
++	"extendedResourceRequest": "extendedResourceRequest defines how the scheduler populates the device request of each ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity.",
+ }
+ 
+ func (DeviceClassSpec) SwaggerDoc() map[string]string {
+@@ -428,6 +428,15 @@ func (ExactDeviceRequest) SwaggerDoc() map[string]string {
+ 	return map_ExactDeviceRequest
+ }
+ 
++var map_ExtendedResourceRequest = map[string]string{
++	"":         "ExtendedResourceRequest defines fields which the scheduler copies onto the device request it synthesizes for an extended resource.",
++	"capacity": "capacity defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices.",
++}
++
++func (ExtendedResourceRequest) SwaggerDoc() map[string]string {
++	return map_ExtendedResourceRequest
++}
++
+ var map_NetworkDeviceData = map[string]string{
+ 	"":                "NetworkDeviceData provides network-related details for the allocated device. This information may be filled by drivers or other components to configure or identify the device within a network context.",
+ 	"interfaceName":   "interfaceName specifies the name of the network interface associated with the allocated device. This might be the name of a physical or virtual network interface being configured in the pod.\n\nMust not be longer than 256 bytes.",
+diff --git a/staging/src/k8s.io/api/resource/v1/zz_generated.deepcopy.go b/staging/src/k8s.io/api/resource/v1/zz_generated.deepcopy.go
+index e9c138721180b..c104c18c97b5f 100644
+--- a/staging/src/k8s.io/api/resource/v1/zz_generated.deepcopy.go
++++ b/staging/src/k8s.io/api/resource/v1/zz_generated.deepcopy.go
+@@ -610,9 +610,9 @@ func (in *DeviceClassSpec) DeepCopyInto(out *DeviceClassSpec) {
+ 		*out = new(string)
+ 		**out = **in
+ 	}
+-	if in.ExtendedResourceCapacityRequests != nil {
+-		in, out := &in.ExtendedResourceCapacityRequests, &out.ExtendedResourceCapacityRequests
+-		*out = new(CapacityRequirements)
++	if in.ExtendedResourceRequest != nil {
++		in, out := &in.ExtendedResourceRequest, &out.ExtendedResourceRequest
++		*out = new(ExtendedResourceRequest)
+ 		(*in).DeepCopyInto(*out)
+ 	}
+ 	return
+@@ -1096,6 +1096,27 @@ func (in *ExactDeviceRequest) DeepCopy() *ExactDeviceRequest {
+ 	return out
+ }
+ 
++// DeepCopyInto is an autogenerated deepcopy function, copying the receiver, writing into out. in must be non-nil.
++func (in *ExtendedResourceRequest) DeepCopyInto(out *ExtendedResourceRequest) {
++	*out = *in
++	if in.Capacity != nil {
++		in, out := &in.Capacity, &out.Capacity
++		*out = new(CapacityRequirements)
++		(*in).DeepCopyInto(*out)
++	}
++	return
++}
++
++// DeepCopy is an autogenerated deepcopy function, copying the receiver, creating a new ExtendedResourceRequest.
++func (in *ExtendedResourceRequest) DeepCopy() *ExtendedResourceRequest {
++	if in == nil {
++		return nil
++	}
++	out := new(ExtendedResourceRequest)
++	in.DeepCopyInto(out)
++	return out
++}
++
+ // DeepCopyInto is an autogenerated deepcopy function, copying the receiver, writing into out. in must be non-nil.
+ func (in *NetworkDeviceData) DeepCopyInto(out *NetworkDeviceData) {
+ 	*out = *in
+diff --git a/staging/src/k8s.io/api/resource/v1/zz_generated.model_name.go b/staging/src/k8s.io/api/resource/v1/zz_generated.model_name.go
+index aa13541c20aac..b00806dbcb3df 100644
+--- a/staging/src/k8s.io/api/resource/v1/zz_generated.model_name.go
++++ b/staging/src/k8s.io/api/resource/v1/zz_generated.model_name.go
+@@ -196,6 +196,11 @@ func (in ExactDeviceRequest) OpenAPIModelName() string {
+ 	return "io.k8s.api.resource.v1.ExactDeviceRequest"
+ }
+ 
++// OpenAPIModelName returns the OpenAPI model name for this type.
++func (in ExtendedResourceRequest) OpenAPIModelName() string {
++	return "io.k8s.api.resource.v1.ExtendedResourceRequest"
++}
++
+ // OpenAPIModelName returns the OpenAPI model name for this type.
+ func (in NetworkDeviceData) OpenAPIModelName() string {
+ 	return "io.k8s.api.resource.v1.NetworkDeviceData"
+diff --git a/staging/src/k8s.io/api/resource/v1/zz_generated.validations.go b/staging/src/k8s.io/api/resource/v1/zz_generated.validations.go
+index d2322129797ce..07feaee69c381 100644
+--- a/staging/src/k8s.io/api/resource/v1/zz_generated.validations.go
++++ b/staging/src/k8s.io/api/resource/v1/zz_generated.validations.go
+@@ -1358,10 +1358,10 @@ func Validate_DeviceClassSpec(
+ 		errs = append(errs, fn(fldPath.Child("extendedResourceName"), obj.ExtendedResourceName, oldVal, oldObj != nil)...)
+ 	}
+ 
+-	{ // field DeviceClassSpec.ExtendedResourceCapacityRequests
++	{ // field DeviceClassSpec.ExtendedResourceRequest
+ 		fn := func(
+ 			fldPath *field.Path,
+-			obj, oldObj *CapacityRequirements,
++			obj, oldObj *ExtendedResourceRequest,
+ 			oldValueCorrelated bool) (errs field.ErrorList) {
+ 			// don't revalidate unchanged data
+ 			if oldValueCorrelated && op.Type == operation.Update {
+@@ -1378,14 +1378,14 @@ func Validate_DeviceClassSpec(
+ 				return // do not proceed
+ 			}
+ 			// call the type's validation function
+-			errs = append(errs, Validate_CapacityRequirements(ctx, op, fldPath, obj, oldObj)...)
++			errs = append(errs, Validate_ExtendedResourceRequest(ctx, op, fldPath, obj, oldObj)...)
+ 			return
+ 		}
+ 		oldVal := safe.Field(oldObj,
+-			func(oldObj *DeviceClassSpec) *CapacityRequirements {
+-				return oldObj.ExtendedResourceCapacityRequests
++			func(oldObj *DeviceClassSpec) *ExtendedResourceRequest {
++				return oldObj.ExtendedResourceRequest
+ 			})
+-		errs = append(errs, fn(fldPath.Child("extendedResourceCapacityRequests"), obj.ExtendedResourceCapacityRequests, oldVal, oldObj != nil)...)
++		errs = append(errs, fn(fldPath.Child("extendedResourceRequest"), obj.ExtendedResourceRequest, oldVal, oldObj != nil)...)
+ 	}
+ 
+ 	return errs
+@@ -2840,6 +2840,45 @@ func Validate_ExactDeviceRequest(
+ 	return errs
+ }
+ 
++// Validate_ExtendedResourceRequest validates an instance of ExtendedResourceRequest according
++// to declarative validation rules in the API schema.
++func Validate_ExtendedResourceRequest(
++	ctx context.Context, op operation.Operation, fldPath *field.Path,
++	obj, oldObj *ExtendedResourceRequest) (errs field.ErrorList) {
++
++	{ // field ExtendedResourceRequest.Capacity
++		fn := func(
++			fldPath *field.Path,
++			obj, oldObj *CapacityRequirements,
++			oldValueCorrelated bool) (errs field.ErrorList) {
++			// don't revalidate unchanged data
++			if oldValueCorrelated && op.Type == operation.Update {
++				if validate.SemanticDeepEqual(obj, oldObj) {
++					return nil
++				}
++			}
++			// call field-attached validations
++			earlyReturn := false
++			if e := validate.OptionalPointer(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
++				earlyReturn = true
++			}
++			if earlyReturn {
++				return // do not proceed
++			}
++			// call the type's validation function
++			errs = append(errs, Validate_CapacityRequirements(ctx, op, fldPath, obj, oldObj)...)
++			return
++		}
++		oldVal := safe.Field(oldObj,
++			func(oldObj *ExtendedResourceRequest) *CapacityRequirements {
++				return oldObj.Capacity
++			})
++		errs = append(errs, fn(fldPath.Child("capacity"), obj.Capacity, oldVal, oldObj != nil)...)
++	}
++
++	return errs
++}
++
+ // Validate_NetworkDeviceData validates an instance of NetworkDeviceData according
+ // to declarative validation rules in the API schema.
+ func Validate_NetworkDeviceData(
+diff --git a/staging/src/k8s.io/api/resource/v1beta1/generated.pb.go b/staging/src/k8s.io/api/resource/v1beta1/generated.pb.go
+index 20afdcc3d30e0..24f1a3e62f15b 100644
+--- a/staging/src/k8s.io/api/resource/v1beta1/generated.pb.go
++++ b/staging/src/k8s.io/api/resource/v1beta1/generated.pb.go
+@@ -98,6 +98,8 @@ func (m *DeviceTaint) Reset() { *m = DeviceTaint{} }
+ 
+ func (m *DeviceToleration) Reset() { *m = DeviceToleration{} }
+ 
++func (m *ExtendedResourceRequest) Reset() { *m = ExtendedResourceRequest{} }
++
+ func (m *NetworkDeviceData) Reset() { *m = NetworkDeviceData{} }
+ 
+ func (m *NodeAllocatableMapping) Reset() { *m = NodeAllocatableMapping{} }
+@@ -1289,9 +1291,9 @@ func (m *DeviceClassSpec) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+ 	_ = i
+ 	var l int
+ 	_ = l
+-	if m.ExtendedResourceCapacityRequests != nil {
++	if m.ExtendedResourceRequest != nil {
+ 		{
+-			size, err := m.ExtendedResourceCapacityRequests.MarshalToSizedBuffer(dAtA[:i])
++			size, err := m.ExtendedResourceRequest.MarshalToSizedBuffer(dAtA[:i])
+ 			if err != nil {
+ 				return 0, err
+ 			}
+@@ -1996,6 +1998,41 @@ func (m *DeviceToleration) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+ 	return len(dAtA) - i, nil
+ }
+ 
++func (m *ExtendedResourceRequest) Marshal() (dAtA []byte, err error) {
++	size := m.Size()
++	dAtA = make([]byte, size)
++	n, err := m.MarshalToSizedBuffer(dAtA[:size])
++	if err != nil {
++		return nil, err
++	}
++	return dAtA[:n], nil
++}
++
++func (m *ExtendedResourceRequest) MarshalTo(dAtA []byte) (int, error) {
++	size := m.Size()
++	return m.MarshalToSizedBuffer(dAtA[:size])
++}
++
++func (m *ExtendedResourceRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) {
++	i := len(dAtA)
++	_ = i
++	var l int
++	_ = l
++	if m.Capacity != nil {
++		{
++			size, err := m.Capacity.MarshalToSizedBuffer(dAtA[:i])
++			if err != nil {
++				return 0, err
++			}
++			i -= size
++			i = encodeVarintGenerated(dAtA, i, uint64(size))
++		}
++		i--
++		dAtA[i] = 0xa
++	}
++	return len(dAtA) - i, nil
++}
++
+ func (m *NetworkDeviceData) Marshal() (dAtA []byte, err error) {
+ 	size := m.Size()
+ 	dAtA = make([]byte, size)
+@@ -3301,8 +3338,8 @@ func (m *DeviceClassSpec) Size() (n int) {
+ 		l = len(*m.ExtendedResourceName)
+ 		n += 1 + l + sovGenerated(uint64(l))
+ 	}
+-	if m.ExtendedResourceCapacityRequests != nil {
+-		l = m.ExtendedResourceCapacityRequests.Size()
++	if m.ExtendedResourceRequest != nil {
++		l = m.ExtendedResourceRequest.Size()
+ 		n += 1 + l + sovGenerated(uint64(l))
+ 	}
+ 	return n
+@@ -3577,6 +3614,19 @@ func (m *DeviceToleration) Size() (n int) {
+ 	return n
+ }
+ 
++func (m *ExtendedResourceRequest) Size() (n int) {
++	if m == nil {
++		return 0
++	}
++	var l int
++	_ = l
++	if m.Capacity != nil {
++		l = m.Capacity.Size()
++		n += 1 + l + sovGenerated(uint64(l))
++	}
++	return n
++}
++
+ func (m *NetworkDeviceData) Size() (n int) {
+ 	if m == nil {
+ 		return 0
+@@ -4235,7 +4285,7 @@ func (this *DeviceClassSpec) String() string {
+ 		`Selectors:` + repeatedStringForSelectors + `,`,
+ 		`Config:` + repeatedStringForConfig + `,`,
+ 		`ExtendedResourceName:` + valueToStringGenerated(this.ExtendedResourceName) + `,`,
+-		`ExtendedResourceCapacityRequests:` + strings.Replace(this.ExtendedResourceCapacityRequests.String(), "CapacityRequirements", "CapacityRequirements", 1) + `,`,
++		`ExtendedResourceRequest:` + strings.Replace(this.ExtendedResourceRequest.String(), "ExtendedResourceRequest", "ExtendedResourceRequest", 1) + `,`,
+ 		`}`,
+ 	}, "")
+ 	return s
+@@ -4425,6 +4475,16 @@ func (this *DeviceToleration) String() string {
+ 	}, "")
+ 	return s
+ }
++func (this *ExtendedResourceRequest) String() string {
++	if this == nil {
++		return "nil"
++	}
++	s := strings.Join([]string{`&ExtendedResourceRequest{`,
++		`Capacity:` + strings.Replace(this.Capacity.String(), "CapacityRequirements", "CapacityRequirements", 1) + `,`,
++		`}`,
++	}, "")
++	return s
++}
+ func (this *NetworkDeviceData) String() string {
+ 	if this == nil {
+ 		return "nil"
+@@ -8263,7 +8323,7 @@ func (m *DeviceClassSpec) Unmarshal(dAtA []byte) error {
+ 			iNdEx = postIndex
+ 		case 5:
+ 			if wireType != 2 {
+-				return fmt.Errorf("proto: wrong wireType = %d for field ExtendedResourceCapacityRequests", wireType)
++				return fmt.Errorf("proto: wrong wireType = %d for field ExtendedResourceRequest", wireType)
+ 			}
+ 			var msglen int
+ 			for shift := uint(0); ; shift += 7 {
+@@ -8290,10 +8350,10 @@ func (m *DeviceClassSpec) Unmarshal(dAtA []byte) error {
+ 			if postIndex > l {
+ 				return io.ErrUnexpectedEOF
+ 			}
+-			if m.ExtendedResourceCapacityRequests == nil {
+-				m.ExtendedResourceCapacityRequests = &CapacityRequirements{}
++			if m.ExtendedResourceRequest == nil {
++				m.ExtendedResourceRequest = &ExtendedResourceRequest{}
+ 			}
+-			if err := m.ExtendedResourceCapacityRequests.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
++			if err := m.ExtendedResourceRequest.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+ 				return err
+ 			}
+ 			iNdEx = postIndex
+@@ -10527,6 +10587,92 @@ func (m *DeviceToleration) Unmarshal(dAtA []byte) error {
+ 	}
+ 	return nil
+ }
++func (m *ExtendedResourceRequest) Unmarshal(dAtA []byte) error {
++	l := len(dAtA)
++	iNdEx := 0
++	for iNdEx < l {
++		preIndex := iNdEx
++		var wire uint64
++		for shift := uint(0); ; shift += 7 {
++			if shift >= 64 {
++				return ErrIntOverflowGenerated
++			}
++			if iNdEx >= l {
++				return io.ErrUnexpectedEOF
++			}
++			b := dAtA[iNdEx]
++			iNdEx++
++			wire |= uint64(b&0x7F) << shift
++			if b < 0x80 {
++				break
++			}
++		}
++		fieldNum := int32(wire >> 3)
++		wireType := int(wire & 0x7)
++		if wireType == 4 {
++			return fmt.Errorf("proto: ExtendedResourceRequest: wiretype end group for non-group")
++		}
++		if fieldNum <= 0 {
++			return fmt.Errorf("proto: ExtendedResourceRequest: illegal tag %d (wire type %d)", fieldNum, wire)
++		}
++		switch fieldNum {
++		case 1:
++			if wireType != 2 {
++				return fmt.Errorf("proto: wrong wireType = %d for field Capacity", wireType)
++			}
++			var msglen int
++			for shift := uint(0); ; shift += 7 {
++				if shift >= 64 {
++					return ErrIntOverflowGenerated
++				}
++				if iNdEx >= l {
++					return io.ErrUnexpectedEOF
++				}
++				b := dAtA[iNdEx]
++				iNdEx++
++				msglen |= int(b&0x7F) << shift
++				if b < 0x80 {
++					break
++				}
++			}
++			if msglen < 0 {
++				return ErrInvalidLengthGenerated
++			}
++			postIndex := iNdEx + msglen
++			if postIndex < 0 {
++				return ErrInvalidLengthGenerated
++			}
++			if postIndex > l {
++				return io.ErrUnexpectedEOF
++			}
++			if m.Capacity == nil {
++				m.Capacity = &CapacityRequirements{}
++			}
++			if err := m.Capacity.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
++				return err
++			}
++			iNdEx = postIndex
++		default:
++			iNdEx = preIndex
++			skippy, err := skipGenerated(dAtA[iNdEx:])
++			if err != nil {
++				return err
++			}
++			if (skippy < 0) || (iNdEx+skippy) < 0 {
++				return ErrInvalidLengthGenerated
++			}
++			if (iNdEx + skippy) > l {
++				return io.ErrUnexpectedEOF
++			}
++			iNdEx += skippy
++		}
++	}
++
++	if iNdEx > l {
++		return io.ErrUnexpectedEOF
++	}
++	return nil
++}
+ func (m *NetworkDeviceData) Unmarshal(dAtA []byte) error {
+ 	l := len(dAtA)
+ 	iNdEx := 0
+diff --git a/staging/src/k8s.io/api/resource/v1beta1/generated.proto b/staging/src/k8s.io/api/resource/v1beta1/generated.proto
+index 0cd9ed665341b..da1c9b666a00a 100644
+--- a/staging/src/k8s.io/api/resource/v1beta1/generated.proto
++++ b/staging/src/k8s.io/api/resource/v1beta1/generated.proto
+@@ -815,20 +815,9 @@ message DeviceClassSpec {
+   // +k8s:beta(since: "1.37")=+k8s:format=k8s-extended-resource-name
+   optional string extendedResourceName = 4;
+ 
+-  // extendedResourceCapacityRequests defines the fixed capacity
+-  // amounts that the scheduler requests on every ResourceClaim it
+-  // synthesizes to satisfy the extended resource of this class.
+-  //
+-  // The value is copied, unmodified, onto the capacity of each device
+-  // request synthesized for this class, so it has the same
+-  // semantics as DeviceRequest.capacity: it applies to each device
+-  // allocation. A pod requesting more than one device through the
+-  // extended resource gets that capacity once per device, not once
+-  // per pod.
+-  //
+-  // The devices selected by this class must advertise the referenced
+-  // capacities. Otherwise the extended resource requests cannot be
+-  // satisfied, the same way as with a selector that matches no devices.
++  // extendedResourceRequest defines how the scheduler populates the
++  // device request of each ResourceClaim it synthesizes to satisfy
++  // the extended resource of this class.
+   //
+   // This is an alpha field and requires enabling the
+   // DRAExtendedResourceCapacity feature gate, which depends on
+@@ -837,7 +826,7 @@ message DeviceClassSpec {
+   // +optional
+   // +featureGate=DRAExtendedResourceCapacity
+   // +k8s:optional
+-  optional CapacityRequirements extendedResourceCapacityRequests = 5;
++  optional ExtendedResourceRequest extendedResourceRequest = 5;
+ }
+ 
+ // DeviceConfiguration must have exactly one field set. It gets embedded
+@@ -1608,6 +1597,29 @@ message DeviceToleration {
+   optional int64 tolerationSeconds = 5;
+ }
+ 
++// ExtendedResourceRequest defines fields which the scheduler copies onto the
++// device request it synthesizes for an extended resource.
++message ExtendedResourceRequest {
++  // capacity defines the fixed capacity amounts that the scheduler
++  // requests on every ResourceClaim it synthesizes to satisfy the
++  // extended resource of this class.
++  //
++  // The value is copied, unmodified, onto the capacity of each device
++  // request synthesized for this class, so it has the same
++  // semantics as DeviceRequest.capacity: it applies to each device
++  // allocation. A pod requesting more than one device through the
++  // extended resource gets that capacity once per device, not once
++  // per pod.
++  //
++  // The devices selected by this class must advertise the referenced
++  // capacities. Otherwise the extended resource requests cannot be
++  // satisfied, the same way as with a selector that matches no devices.
++  //
++  // +optional
++  // +k8s:optional
++  optional CapacityRequirements capacity = 1;
++}
++
+ // NetworkDeviceData provides network-related details for the allocated device.
+ // This information may be filled by drivers or other components to configure
+ // or identify the device within a network context.
+diff --git a/staging/src/k8s.io/api/resource/v1beta1/types.go b/staging/src/k8s.io/api/resource/v1beta1/types.go
+index 2f6e05e4b680d..a228b34be89f9 100644
+--- a/staging/src/k8s.io/api/resource/v1beta1/types.go
++++ b/staging/src/k8s.io/api/resource/v1beta1/types.go
+@@ -2317,9 +2317,26 @@ type DeviceClassSpec struct {
+ 	// +k8s:beta(since: "1.37")=+k8s:format=k8s-extended-resource-name
+ 	ExtendedResourceName *string `json:"extendedResourceName,omitempty" protobuf:"bytes,4,opt,name=extendedResourceName"`
+ 
+-	// extendedResourceCapacityRequests defines the fixed capacity
+-	// amounts that the scheduler requests on every ResourceClaim it
+-	// synthesizes to satisfy the extended resource of this class.
++	// extendedResourceRequest defines how the scheduler populates the
++	// device request of each ResourceClaim it synthesizes to satisfy
++	// the extended resource of this class.
++	//
++	// This is an alpha field and requires enabling the
++	// DRAExtendedResourceCapacity feature gate, which depends on
++	// DRAConsumableCapacity.
++	//
++	// +optional
++	// +featureGate=DRAExtendedResourceCapacity
++	// +k8s:optional
++	ExtendedResourceRequest *ExtendedResourceRequest `json:"extendedResourceRequest,omitempty" protobuf:"bytes,5,opt,name=extendedResourceRequest"`
++}
++
++// ExtendedResourceRequest defines fields which the scheduler copies onto the
++// device request it synthesizes for an extended resource.
++type ExtendedResourceRequest struct {
++	// capacity defines the fixed capacity amounts that the scheduler
++	// requests on every ResourceClaim it synthesizes to satisfy the
++	// extended resource of this class.
+ 	//
+ 	// The value is copied, unmodified, onto the capacity of each device
+ 	// request synthesized for this class, so it has the same
+@@ -2332,14 +2349,9 @@ type DeviceClassSpec struct {
+ 	// capacities. Otherwise the extended resource requests cannot be
+ 	// satisfied, the same way as with a selector that matches no devices.
+ 	//
+-	// This is an alpha field and requires enabling the
+-	// DRAExtendedResourceCapacity feature gate, which depends on
+-	// DRAConsumableCapacity.
+-	//
+ 	// +optional
+-	// +featureGate=DRAExtendedResourceCapacity
+ 	// +k8s:optional
+-	ExtendedResourceCapacityRequests *CapacityRequirements `json:"extendedResourceCapacityRequests,omitempty" protobuf:"bytes,5,opt,name=extendedResourceCapacityRequests"`
++	Capacity *CapacityRequirements `json:"capacity,omitempty" protobuf:"bytes,1,opt,name=capacity"`
+ }
+ 
+ // DeviceClassConfiguration is used in DeviceClass.
+diff --git a/staging/src/k8s.io/api/resource/v1beta1/types_swagger_doc_generated.go b/staging/src/k8s.io/api/resource/v1beta1/types_swagger_doc_generated.go
+index 549eeeca4f47a..11549de276d8e 100644
+--- a/staging/src/k8s.io/api/resource/v1beta1/types_swagger_doc_generated.go
++++ b/staging/src/k8s.io/api/resource/v1beta1/types_swagger_doc_generated.go
+@@ -237,11 +237,11 @@ func (DeviceClassList) SwaggerDoc() map[string]string {
+ }
+ 
+ var map_DeviceClassSpec = map[string]string{
+-	"":                                 "DeviceClassSpec is used in a [DeviceClass] to define what can be allocated and how to configure it.",
+-	"selectors":                        "selectors must be satisfied by a device which is claimed via this class.",
+-	"config":                           "config defines configuration parameters that apply to each device that is claimed via this class. Some classses may potentially be satisfied by multiple drivers, so each instance of a vendor configuration applies to exactly one driver.\n\nThey are passed to the driver, but are not considered while allocating the claim.",
+-	"extendedResourceName":             "extendedResourceName is the extended resource name for the devices of this class. The devices of this class can be used to satisfy a pod's extended resource requests. It has the same format as the name of a pod's extended resource. It should be unique among all the device classes in a cluster. If two device classes have the same name, then the class created later is picked to satisfy a pod's extended resource requests. If two classes are created at the same time, then the name of the class lexicographically sorted first is picked.",
+-	"extendedResourceCapacityRequests": "extendedResourceCapacityRequests defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity.",
++	"":                        "DeviceClassSpec is used in a [DeviceClass] to define what can be allocated and how to configure it.",
++	"selectors":               "selectors must be satisfied by a device which is claimed via this class.",
++	"config":                  "config defines configuration parameters that apply to each device that is claimed via this class. Some classses may potentially be satisfied by multiple drivers, so each instance of a vendor configuration applies to exactly one driver.\n\nThey are passed to the driver, but are not considered while allocating the claim.",
++	"extendedResourceName":    "extendedResourceName is the extended resource name for the devices of this class. The devices of this class can be used to satisfy a pod's extended resource requests. It has the same format as the name of a pod's extended resource. It should be unique among all the device classes in a cluster. If two device classes have the same name, then the class created later is picked to satisfy a pod's extended resource requests. If two classes are created at the same time, then the name of the class lexicographically sorted first is picked.",
++	"extendedResourceRequest": "extendedResourceRequest defines how the scheduler populates the device request of each ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity.",
+ }
+ 
+ func (DeviceClassSpec) SwaggerDoc() map[string]string {
+@@ -376,6 +376,15 @@ func (DeviceToleration) SwaggerDoc() map[string]string {
+ 	return map_DeviceToleration
+ }
+ 
++var map_ExtendedResourceRequest = map[string]string{
++	"":         "ExtendedResourceRequest defines fields which the scheduler copies onto the device request it synthesizes for an extended resource.",
++	"capacity": "capacity defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices.",
++}
++
++func (ExtendedResourceRequest) SwaggerDoc() map[string]string {
++	return map_ExtendedResourceRequest
++}
++
+ var map_NetworkDeviceData = map[string]string{
+ 	"":                "NetworkDeviceData provides network-related details for the allocated device. This information may be filled by drivers or other components to configure or identify the device within a network context.",
+ 	"interfaceName":   "interfaceName specifies the name of the network interface associated with the allocated device. This might be the name of a physical or virtual network interface being configured in the pod.\n\nMust not be longer than 256 bytes.",
+diff --git a/staging/src/k8s.io/api/resource/v1beta1/zz_generated.deepcopy.go b/staging/src/k8s.io/api/resource/v1beta1/zz_generated.deepcopy.go
+index d882a10c95764..248107b4fe119 100644
+--- a/staging/src/k8s.io/api/resource/v1beta1/zz_generated.deepcopy.go
++++ b/staging/src/k8s.io/api/resource/v1beta1/zz_generated.deepcopy.go
+@@ -631,9 +631,9 @@ func (in *DeviceClassSpec) DeepCopyInto(out *DeviceClassSpec) {
+ 		*out = new(string)
+ 		**out = **in
+ 	}
+-	if in.ExtendedResourceCapacityRequests != nil {
+-		in, out := &in.ExtendedResourceCapacityRequests, &out.ExtendedResourceCapacityRequests
+-		*out = new(CapacityRequirements)
++	if in.ExtendedResourceRequest != nil {
++		in, out := &in.ExtendedResourceRequest, &out.ExtendedResourceRequest
++		*out = new(ExtendedResourceRequest)
+ 		(*in).DeepCopyInto(*out)
+ 	}
+ 	return
+@@ -954,6 +954,27 @@ func (in *DeviceToleration) DeepCopy() *DeviceToleration {
+ 	return out
+ }
+ 
++// DeepCopyInto is an autogenerated deepcopy function, copying the receiver, writing into out. in must be non-nil.
++func (in *ExtendedResourceRequest) DeepCopyInto(out *ExtendedResourceRequest) {
++	*out = *in
++	if in.Capacity != nil {
++		in, out := &in.Capacity, &out.Capacity
++		*out = new(CapacityRequirements)
++		(*in).DeepCopyInto(*out)
++	}
++	return
++}
++
++// DeepCopy is an autogenerated deepcopy function, copying the receiver, creating a new ExtendedResourceRequest.
++func (in *ExtendedResourceRequest) DeepCopy() *ExtendedResourceRequest {
++	if in == nil {
++		return nil
++	}
++	out := new(ExtendedResourceRequest)
++	in.DeepCopyInto(out)
++	return out
++}
++
+ // DeepCopyInto is an autogenerated deepcopy function, copying the receiver, writing into out. in must be non-nil.
+ func (in *NetworkDeviceData) DeepCopyInto(out *NetworkDeviceData) {
+ 	*out = *in
+diff --git a/staging/src/k8s.io/api/resource/v1beta1/zz_generated.model_name.go b/staging/src/k8s.io/api/resource/v1beta1/zz_generated.model_name.go
+index 783ec0312dc20..37992caee7c9c 100644
+--- a/staging/src/k8s.io/api/resource/v1beta1/zz_generated.model_name.go
++++ b/staging/src/k8s.io/api/resource/v1beta1/zz_generated.model_name.go
+@@ -171,6 +171,11 @@ func (in DeviceToleration) OpenAPIModelName() string {
+ 	return "io.k8s.api.resource.v1beta1.DeviceToleration"
+ }
+ 
++// OpenAPIModelName returns the OpenAPI model name for this type.
++func (in ExtendedResourceRequest) OpenAPIModelName() string {
++	return "io.k8s.api.resource.v1beta1.ExtendedResourceRequest"
++}
++
+ // OpenAPIModelName returns the OpenAPI model name for this type.
+ func (in NetworkDeviceData) OpenAPIModelName() string {
+ 	return "io.k8s.api.resource.v1beta1.NetworkDeviceData"
+diff --git a/staging/src/k8s.io/api/resource/v1beta2/generated.pb.go b/staging/src/k8s.io/api/resource/v1beta2/generated.pb.go
+index 86fe39fa8a8c8..0ddea8fcae14e 100644
+--- a/staging/src/k8s.io/api/resource/v1beta2/generated.pb.go
++++ b/staging/src/k8s.io/api/resource/v1beta2/generated.pb.go
+@@ -108,6 +108,8 @@ func (m *DeviceToleration) Reset() { *m = DeviceToleration{} }
+ 
+ func (m *ExactDeviceRequest) Reset() { *m = ExactDeviceRequest{} }
+ 
++func (m *ExtendedResourceRequest) Reset() { *m = ExtendedResourceRequest{} }
++
+ func (m *NetworkDeviceData) Reset() { *m = NetworkDeviceData{} }
+ 
+ func (m *NodeAllocatableMapping) Reset() { *m = NodeAllocatableMapping{} }
+@@ -1264,9 +1266,9 @@ func (m *DeviceClassSpec) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+ 	_ = i
+ 	var l int
+ 	_ = l
+-	if m.ExtendedResourceCapacityRequests != nil {
++	if m.ExtendedResourceRequest != nil {
+ 		{
+-			size, err := m.ExtendedResourceCapacityRequests.MarshalToSizedBuffer(dAtA[:i])
++			size, err := m.ExtendedResourceRequest.MarshalToSizedBuffer(dAtA[:i])
+ 			if err != nil {
+ 				return 0, err
+ 			}
+@@ -2242,6 +2244,41 @@ func (m *ExactDeviceRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+ 	return len(dAtA) - i, nil
+ }
+ 
++func (m *ExtendedResourceRequest) Marshal() (dAtA []byte, err error) {
++	size := m.Size()
++	dAtA = make([]byte, size)
++	n, err := m.MarshalToSizedBuffer(dAtA[:size])
++	if err != nil {
++		return nil, err
++	}
++	return dAtA[:n], nil
++}
++
++func (m *ExtendedResourceRequest) MarshalTo(dAtA []byte) (int, error) {
++	size := m.Size()
++	return m.MarshalToSizedBuffer(dAtA[:size])
++}
++
++func (m *ExtendedResourceRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) {
++	i := len(dAtA)
++	_ = i
++	var l int
++	_ = l
++	if m.Capacity != nil {
++		{
++			size, err := m.Capacity.MarshalToSizedBuffer(dAtA[:i])
++			if err != nil {
++				return 0, err
++			}
++			i -= size
++			i = encodeVarintGenerated(dAtA, i, uint64(size))
++		}
++		i--
++		dAtA[i] = 0xa
++	}
++	return len(dAtA) - i, nil
++}
++
+ func (m *NetworkDeviceData) Marshal() (dAtA []byte, err error) {
+ 	size := m.Size()
+ 	dAtA = make([]byte, size)
+@@ -3538,8 +3575,8 @@ func (m *DeviceClassSpec) Size() (n int) {
+ 		l = len(*m.ExtendedResourceName)
+ 		n += 1 + l + sovGenerated(uint64(l))
+ 	}
+-	if m.ExtendedResourceCapacityRequests != nil {
+-		l = m.ExtendedResourceCapacityRequests.Size()
++	if m.ExtendedResourceRequest != nil {
++		l = m.ExtendedResourceRequest.Size()
+ 		n += 1 + l + sovGenerated(uint64(l))
+ 	}
+ 	return n
+@@ -3913,6 +3950,19 @@ func (m *ExactDeviceRequest) Size() (n int) {
+ 	return n
+ }
+ 
++func (m *ExtendedResourceRequest) Size() (n int) {
++	if m == nil {
++		return 0
++	}
++	var l int
++	_ = l
++	if m.Capacity != nil {
++		l = m.Capacity.Size()
++		n += 1 + l + sovGenerated(uint64(l))
++	}
++	return n
++}
++
+ func (m *NetworkDeviceData) Size() (n int) {
+ 	if m == nil {
+ 		return 0
+@@ -4565,7 +4615,7 @@ func (this *DeviceClassSpec) String() string {
+ 		`Selectors:` + repeatedStringForSelectors + `,`,
+ 		`Config:` + repeatedStringForConfig + `,`,
+ 		`ExtendedResourceName:` + valueToStringGenerated(this.ExtendedResourceName) + `,`,
+-		`ExtendedResourceCapacityRequests:` + strings.Replace(this.ExtendedResourceCapacityRequests.String(), "CapacityRequirements", "CapacityRequirements", 1) + `,`,
++		`ExtendedResourceRequest:` + strings.Replace(this.ExtendedResourceRequest.String(), "ExtendedResourceRequest", "ExtendedResourceRequest", 1) + `,`,
+ 		`}`,
+ 	}, "")
+ 	return s
+@@ -4832,6 +4882,16 @@ func (this *ExactDeviceRequest) String() string {
+ 	}, "")
+ 	return s
+ }
++func (this *ExtendedResourceRequest) String() string {
++	if this == nil {
++		return "nil"
++	}
++	s := strings.Join([]string{`&ExtendedResourceRequest{`,
++		`Capacity:` + strings.Replace(this.Capacity.String(), "CapacityRequirements", "CapacityRequirements", 1) + `,`,
++		`}`,
++	}, "")
++	return s
++}
+ func (this *NetworkDeviceData) String() string {
+ 	if this == nil {
+ 		return "nil"
+@@ -8584,7 +8644,7 @@ func (m *DeviceClassSpec) Unmarshal(dAtA []byte) error {
+ 			iNdEx = postIndex
+ 		case 5:
+ 			if wireType != 2 {
+-				return fmt.Errorf("proto: wrong wireType = %d for field ExtendedResourceCapacityRequests", wireType)
++				return fmt.Errorf("proto: wrong wireType = %d for field ExtendedResourceRequest", wireType)
+ 			}
+ 			var msglen int
+ 			for shift := uint(0); ; shift += 7 {
+@@ -8611,10 +8671,10 @@ func (m *DeviceClassSpec) Unmarshal(dAtA []byte) error {
+ 			if postIndex > l {
+ 				return io.ErrUnexpectedEOF
+ 			}
+-			if m.ExtendedResourceCapacityRequests == nil {
+-				m.ExtendedResourceCapacityRequests = &CapacityRequirements{}
++			if m.ExtendedResourceRequest == nil {
++				m.ExtendedResourceRequest = &ExtendedResourceRequest{}
+ 			}
+-			if err := m.ExtendedResourceCapacityRequests.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
++			if err := m.ExtendedResourceRequest.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+ 				return err
+ 			}
+ 			iNdEx = postIndex
+@@ -11573,6 +11633,92 @@ func (m *ExactDeviceRequest) Unmarshal(dAtA []byte) error {
+ 	}
+ 	return nil
+ }
++func (m *ExtendedResourceRequest) Unmarshal(dAtA []byte) error {
++	l := len(dAtA)
++	iNdEx := 0
++	for iNdEx < l {
++		preIndex := iNdEx
++		var wire uint64
++		for shift := uint(0); ; shift += 7 {
++			if shift >= 64 {
++				return ErrIntOverflowGenerated
++			}
++			if iNdEx >= l {
++				return io.ErrUnexpectedEOF
++			}
++			b := dAtA[iNdEx]
++			iNdEx++
++			wire |= uint64(b&0x7F) << shift
++			if b < 0x80 {
++				break
++			}
++		}
++		fieldNum := int32(wire >> 3)
++		wireType := int(wire & 0x7)
++		if wireType == 4 {
++			return fmt.Errorf("proto: ExtendedResourceRequest: wiretype end group for non-group")
++		}
++		if fieldNum <= 0 {
++			return fmt.Errorf("proto: ExtendedResourceRequest: illegal tag %d (wire type %d)", fieldNum, wire)
++		}
++		switch fieldNum {
++		case 1:
++			if wireType != 2 {
++				return fmt.Errorf("proto: wrong wireType = %d for field Capacity", wireType)
++			}
++			var msglen int
++			for shift := uint(0); ; shift += 7 {
++				if shift >= 64 {
++					return ErrIntOverflowGenerated
++				}
++				if iNdEx >= l {
++					return io.ErrUnexpectedEOF
++				}
++				b := dAtA[iNdEx]
++				iNdEx++
++				msglen |= int(b&0x7F) << shift
++				if b < 0x80 {
++					break
++				}
++			}
++			if msglen < 0 {
++				return ErrInvalidLengthGenerated
++			}
++			postIndex := iNdEx + msglen
++			if postIndex < 0 {
++				return ErrInvalidLengthGenerated
++			}
++			if postIndex > l {
++				return io.ErrUnexpectedEOF
++			}
++			if m.Capacity == nil {
++				m.Capacity = &CapacityRequirements{}
++			}
++			if err := m.Capacity.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
++				return err
++			}
++			iNdEx = postIndex
++		default:
++			iNdEx = preIndex
++			skippy, err := skipGenerated(dAtA[iNdEx:])
++			if err != nil {
++				return err
++			}
++			if (skippy < 0) || (iNdEx+skippy) < 0 {
++				return ErrInvalidLengthGenerated
++			}
++			if (iNdEx + skippy) > l {
++				return io.ErrUnexpectedEOF
++			}
++			iNdEx += skippy
++		}
++	}
++
++	if iNdEx > l {
++		return io.ErrUnexpectedEOF
++	}
++	return nil
++}
+ func (m *NetworkDeviceData) Unmarshal(dAtA []byte) error {
+ 	l := len(dAtA)
+ 	iNdEx := 0
+diff --git a/staging/src/k8s.io/api/resource/v1beta2/generated.proto b/staging/src/k8s.io/api/resource/v1beta2/generated.proto
+index 5a7c7756f8555..44d6ae1527e59 100644
+--- a/staging/src/k8s.io/api/resource/v1beta2/generated.proto
++++ b/staging/src/k8s.io/api/resource/v1beta2/generated.proto
+@@ -810,20 +810,9 @@ message DeviceClassSpec {
+   // +k8s:beta(since: "1.37")=+k8s:format=k8s-extended-resource-name
+   optional string extendedResourceName = 4;
+ 
+-  // extendedResourceCapacityRequests defines the fixed capacity
+-  // amounts that the scheduler requests on every ResourceClaim it
+-  // synthesizes to satisfy the extended resource of this class.
+-  //
+-  // The value is copied, unmodified, onto the capacity of each device
+-  // request synthesized for this class, so it has the same
+-  // semantics as DeviceRequest.capacity: it applies to each device
+-  // allocation. A pod requesting more than one device through the
+-  // extended resource gets that capacity once per device, not once
+-  // per pod.
+-  //
+-  // The devices selected by this class must advertise the referenced
+-  // capacities. Otherwise the extended resource requests cannot be
+-  // satisfied, the same way as with a selector that matches no devices.
++  // extendedResourceRequest defines how the scheduler populates the
++  // device request of each ResourceClaim it synthesizes to satisfy
++  // the extended resource of this class.
+   //
+   // This is an alpha field and requires enabling the
+   // DRAExtendedResourceCapacity feature gate, which depends on
+@@ -832,7 +821,7 @@ message DeviceClassSpec {
+   // +optional
+   // +featureGate=DRAExtendedResourceCapacity
+   // +k8s:optional
+-  optional CapacityRequirements extendedResourceCapacityRequests = 5;
++  optional ExtendedResourceRequest extendedResourceRequest = 5;
+ }
+ 
+ // DeviceConfiguration must have exactly one field set. It gets embedded
+@@ -1731,6 +1720,29 @@ message ExactDeviceRequest {
+   repeated DeviceDerivedAttribute derivedAttributes = 8;
+ }
+ 
++// ExtendedResourceRequest defines fields which the scheduler copies onto the
++// device request it synthesizes for an extended resource.
++message ExtendedResourceRequest {
++  // capacity defines the fixed capacity amounts that the scheduler
++  // requests on every ResourceClaim it synthesizes to satisfy the
++  // extended resource of this class.
++  //
++  // The value is copied, unmodified, onto the capacity of each device
++  // request synthesized for this class, so it has the same
++  // semantics as DeviceRequest.capacity: it applies to each device
++  // allocation. A pod requesting more than one device through the
++  // extended resource gets that capacity once per device, not once
++  // per pod.
++  //
++  // The devices selected by this class must advertise the referenced
++  // capacities. Otherwise the extended resource requests cannot be
++  // satisfied, the same way as with a selector that matches no devices.
++  //
++  // +optional
++  // +k8s:optional
++  optional CapacityRequirements capacity = 1;
++}
++
+ // NetworkDeviceData provides network-related details for the allocated device.
+ // This information may be filled by drivers or other components to configure
+ // or identify the device within a network context.
+diff --git a/staging/src/k8s.io/api/resource/v1beta2/types.go b/staging/src/k8s.io/api/resource/v1beta2/types.go
+index b44966f5ad579..88878177021ba 100644
+--- a/staging/src/k8s.io/api/resource/v1beta2/types.go
++++ b/staging/src/k8s.io/api/resource/v1beta2/types.go
+@@ -2481,9 +2481,26 @@ type DeviceClassSpec struct {
+ 	// +k8s:beta(since: "1.37")=+k8s:format=k8s-extended-resource-name
+ 	ExtendedResourceName *string `json:"extendedResourceName,omitempty" protobuf:"bytes,4,opt,name=extendedResourceName"`
+ 
+-	// extendedResourceCapacityRequests defines the fixed capacity
+-	// amounts that the scheduler requests on every ResourceClaim it
+-	// synthesizes to satisfy the extended resource of this class.
++	// extendedResourceRequest defines how the scheduler populates the
++	// device request of each ResourceClaim it synthesizes to satisfy
++	// the extended resource of this class.
++	//
++	// This is an alpha field and requires enabling the
++	// DRAExtendedResourceCapacity feature gate, which depends on
++	// DRAConsumableCapacity.
++	//
++	// +optional
++	// +featureGate=DRAExtendedResourceCapacity
++	// +k8s:optional
++	ExtendedResourceRequest *ExtendedResourceRequest `json:"extendedResourceRequest,omitempty" protobuf:"bytes,5,opt,name=extendedResourceRequest"`
++}
++
++// ExtendedResourceRequest defines fields which the scheduler copies onto the
++// device request it synthesizes for an extended resource.
++type ExtendedResourceRequest struct {
++	// capacity defines the fixed capacity amounts that the scheduler
++	// requests on every ResourceClaim it synthesizes to satisfy the
++	// extended resource of this class.
+ 	//
+ 	// The value is copied, unmodified, onto the capacity of each device
+ 	// request synthesized for this class, so it has the same
+@@ -2496,14 +2513,9 @@ type DeviceClassSpec struct {
+ 	// capacities. Otherwise the extended resource requests cannot be
+ 	// satisfied, the same way as with a selector that matches no devices.
+ 	//
+-	// This is an alpha field and requires enabling the
+-	// DRAExtendedResourceCapacity feature gate, which depends on
+-	// DRAConsumableCapacity.
+-	//
+ 	// +optional
+-	// +featureGate=DRAExtendedResourceCapacity
+ 	// +k8s:optional
+-	ExtendedResourceCapacityRequests *CapacityRequirements `json:"extendedResourceCapacityRequests,omitempty" protobuf:"bytes,5,opt,name=extendedResourceCapacityRequests"`
++	Capacity *CapacityRequirements `json:"capacity,omitempty" protobuf:"bytes,1,opt,name=capacity"`
+ }
+ 
+ // DeviceClassConfiguration is used in DeviceClass.
+diff --git a/staging/src/k8s.io/api/resource/v1beta2/types_swagger_doc_generated.go b/staging/src/k8s.io/api/resource/v1beta2/types_swagger_doc_generated.go
+index b02a5020a9a79..02bfe5bda4a28 100644
+--- a/staging/src/k8s.io/api/resource/v1beta2/types_swagger_doc_generated.go
++++ b/staging/src/k8s.io/api/resource/v1beta2/types_swagger_doc_generated.go
+@@ -228,11 +228,11 @@ func (DeviceClassList) SwaggerDoc() map[string]string {
+ }
+ 
+ var map_DeviceClassSpec = map[string]string{
+-	"":                                 "DeviceClassSpec is used in a [DeviceClass] to define what can be allocated and how to configure it.",
+-	"selectors":                        "selectors must be satisfied by a device which is claimed via this class.",
+-	"config":                           "config defines configuration parameters that apply to each device that is claimed via this class. Some classses may potentially be satisfied by multiple drivers, so each instance of a vendor configuration applies to exactly one driver.\n\nThey are passed to the driver, but are not considered while allocating the claim.",
+-	"extendedResourceName":             "extendedResourceName is the extended resource name for the devices of this class. The devices of this class can be used to satisfy a pod's extended resource requests. It has the same format as the name of a pod's extended resource. It should be unique among all the device classes in a cluster. If two device classes have the same name, then the class created later is picked to satisfy a pod's extended resource requests. If two classes are created at the same time, then the name of the class lexicographically sorted first is picked.",
+-	"extendedResourceCapacityRequests": "extendedResourceCapacityRequests defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity.",
++	"":                        "DeviceClassSpec is used in a [DeviceClass] to define what can be allocated and how to configure it.",
++	"selectors":               "selectors must be satisfied by a device which is claimed via this class.",
++	"config":                  "config defines configuration parameters that apply to each device that is claimed via this class. Some classses may potentially be satisfied by multiple drivers, so each instance of a vendor configuration applies to exactly one driver.\n\nThey are passed to the driver, but are not considered while allocating the claim.",
++	"extendedResourceName":    "extendedResourceName is the extended resource name for the devices of this class. The devices of this class can be used to satisfy a pod's extended resource requests. It has the same format as the name of a pod's extended resource. It should be unique among all the device classes in a cluster. If two device classes have the same name, then the class created later is picked to satisfy a pod's extended resource requests. If two classes are created at the same time, then the name of the class lexicographically sorted first is picked.",
++	"extendedResourceRequest": "extendedResourceRequest defines how the scheduler populates the device request of each ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThis is an alpha field and requires enabling the DRAExtendedResourceCapacity feature gate, which depends on DRAConsumableCapacity.",
+ }
+ 
+ func (DeviceClassSpec) SwaggerDoc() map[string]string {
+@@ -428,6 +428,15 @@ func (ExactDeviceRequest) SwaggerDoc() map[string]string {
+ 	return map_ExactDeviceRequest
+ }
+ 
++var map_ExtendedResourceRequest = map[string]string{
++	"":         "ExtendedResourceRequest defines fields which the scheduler copies onto the device request it synthesizes for an extended resource.",
++	"capacity": "capacity defines the fixed capacity amounts that the scheduler requests on every ResourceClaim it synthesizes to satisfy the extended resource of this class.\n\nThe value is copied, unmodified, onto the capacity of each device request synthesized for this class, so it has the same semantics as DeviceRequest.capacity: it applies to each device allocation. A pod requesting more than one device through the extended resource gets that capacity once per device, not once per pod.\n\nThe devices selected by this class must advertise the referenced capacities. Otherwise the extended resource requests cannot be satisfied, the same way as with a selector that matches no devices.",
++}
++
++func (ExtendedResourceRequest) SwaggerDoc() map[string]string {
++	return map_ExtendedResourceRequest
++}
++
+ var map_NetworkDeviceData = map[string]string{
+ 	"":                "NetworkDeviceData provides network-related details for the allocated device. This information may be filled by drivers or other components to configure or identify the device within a network context.",
+ 	"interfaceName":   "interfaceName specifies the name of the network interface associated with the allocated device. This might be the name of a physical or virtual network interface being configured in the pod.\n\nMust not be longer than 256 bytes.",
+diff --git a/staging/src/k8s.io/api/resource/v1beta2/zz_generated.deepcopy.go b/staging/src/k8s.io/api/resource/v1beta2/zz_generated.deepcopy.go
+index 33c0595f60d8c..cd753253e7262 100644
+--- a/staging/src/k8s.io/api/resource/v1beta2/zz_generated.deepcopy.go
++++ b/staging/src/k8s.io/api/resource/v1beta2/zz_generated.deepcopy.go
+@@ -610,9 +610,9 @@ func (in *DeviceClassSpec) DeepCopyInto(out *DeviceClassSpec) {
+ 		*out = new(string)
+ 		**out = **in
+ 	}
+-	if in.ExtendedResourceCapacityRequests != nil {
+-		in, out := &in.ExtendedResourceCapacityRequests, &out.ExtendedResourceCapacityRequests
+-		*out = new(CapacityRequirements)
++	if in.ExtendedResourceRequest != nil {
++		in, out := &in.ExtendedResourceRequest, &out.ExtendedResourceRequest
++		*out = new(ExtendedResourceRequest)
+ 		(*in).DeepCopyInto(*out)
+ 	}
+ 	return
+@@ -1096,6 +1096,27 @@ func (in *ExactDeviceRequest) DeepCopy() *ExactDeviceRequest {
+ 	return out
+ }
+ 
++// DeepCopyInto is an autogenerated deepcopy function, copying the receiver, writing into out. in must be non-nil.
++func (in *ExtendedResourceRequest) DeepCopyInto(out *ExtendedResourceRequest) {
++	*out = *in
++	if in.Capacity != nil {
++		in, out := &in.Capacity, &out.Capacity
++		*out = new(CapacityRequirements)
++		(*in).DeepCopyInto(*out)
++	}
++	return
++}
++
++// DeepCopy is an autogenerated deepcopy function, copying the receiver, creating a new ExtendedResourceRequest.
++func (in *ExtendedResourceRequest) DeepCopy() *ExtendedResourceRequest {
++	if in == nil {
++		return nil
++	}
++	out := new(ExtendedResourceRequest)
++	in.DeepCopyInto(out)
++	return out
++}
++
+ // DeepCopyInto is an autogenerated deepcopy function, copying the receiver, writing into out. in must be non-nil.
+ func (in *NetworkDeviceData) DeepCopyInto(out *NetworkDeviceData) {
+ 	*out = *in
+diff --git a/staging/src/k8s.io/api/resource/v1beta2/zz_generated.model_name.go b/staging/src/k8s.io/api/resource/v1beta2/zz_generated.model_name.go
+index 7135589ce4dfa..97e90d040c1a1 100644
+--- a/staging/src/k8s.io/api/resource/v1beta2/zz_generated.model_name.go
++++ b/staging/src/k8s.io/api/resource/v1beta2/zz_generated.model_name.go
+@@ -196,6 +196,11 @@ func (in ExactDeviceRequest) OpenAPIModelName() string {
+ 	return "io.k8s.api.resource.v1beta2.ExactDeviceRequest"
+ }
+ 
++// OpenAPIModelName returns the OpenAPI model name for this type.
++func (in ExtendedResourceRequest) OpenAPIModelName() string {
++	return "io.k8s.api.resource.v1beta2.ExtendedResourceRequest"
++}
++
+ // OpenAPIModelName returns the OpenAPI model name for this type.
+ func (in NetworkDeviceData) OpenAPIModelName() string {
+ 	return "io.k8s.api.resource.v1beta2.NetworkDeviceData"
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1.DeviceClass.json b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1.DeviceClass.json
+index 0a4d174b945f7..0b3b1fb720e1a 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1.DeviceClass.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1.DeviceClass.json
+@@ -69,9 +69,11 @@
+       }
+     ],
+     "extendedResourceName": "extendedResourceNameValue",
+-    "extendedResourceCapacityRequests": {
+-      "requests": {
+-        "requestsKey": "0"
++    "extendedResourceRequest": {
++      "capacity": {
++        "requests": {
++          "requestsKey": "0"
++        }
+       }
+     }
+   }
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1.DeviceClass.pb b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1.DeviceClass.pb
+index 66b88f36b58f1..95dfac32f59bb 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1.DeviceClass.pb and b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1.DeviceClass.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1.DeviceClass.yaml b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1.DeviceClass.yaml
+index 6a261e29d3d58..69f4af776b3a1 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1.DeviceClass.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1.DeviceClass.yaml
+@@ -43,10 +43,11 @@ spec:
+           replicas: 1
+         status:
+           available: 1
+-  extendedResourceCapacityRequests:
+-    requests:
+-      requestsKey: "0"
+   extendedResourceName: extendedResourceNameValue
++  extendedResourceRequest:
++    capacity:
++      requests:
++        requestsKey: "0"
+   selectors:
+   - cel:
+       expression: expressionValue
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta1.DeviceClass.json b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta1.DeviceClass.json
+index d1c0d8c545890..935180f0785c8 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta1.DeviceClass.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta1.DeviceClass.json
+@@ -69,9 +69,11 @@
+       }
+     ],
+     "extendedResourceName": "extendedResourceNameValue",
+-    "extendedResourceCapacityRequests": {
+-      "requests": {
+-        "requestsKey": "0"
++    "extendedResourceRequest": {
++      "capacity": {
++        "requests": {
++          "requestsKey": "0"
++        }
+       }
+     }
+   }
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta1.DeviceClass.pb b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta1.DeviceClass.pb
+index 86f423402f162..efa03cc455440 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta1.DeviceClass.pb and b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta1.DeviceClass.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta1.DeviceClass.yaml b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta1.DeviceClass.yaml
+index 09ac28ff34bc9..7d4678d5258a2 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta1.DeviceClass.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta1.DeviceClass.yaml
+@@ -43,10 +43,11 @@ spec:
+           replicas: 1
+         status:
+           available: 1
+-  extendedResourceCapacityRequests:
+-    requests:
+-      requestsKey: "0"
+   extendedResourceName: extendedResourceNameValue
++  extendedResourceRequest:
++    capacity:
++      requests:
++        requestsKey: "0"
+   selectors:
+   - cel:
+       expression: expressionValue
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta2.DeviceClass.json b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta2.DeviceClass.json
+index 117a766e6e703..f16d9ac61dddc 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta2.DeviceClass.json
++++ b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta2.DeviceClass.json
+@@ -69,9 +69,11 @@
+       }
+     ],
+     "extendedResourceName": "extendedResourceNameValue",
+-    "extendedResourceCapacityRequests": {
+-      "requests": {
+-        "requestsKey": "0"
++    "extendedResourceRequest": {
++      "capacity": {
++        "requests": {
++          "requestsKey": "0"
++        }
+       }
+     }
+   }
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta2.DeviceClass.pb b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta2.DeviceClass.pb
+index 2335925fca7f6..99eae3db55c10 100644
+Binary files a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta2.DeviceClass.pb and b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta2.DeviceClass.pb differ
+diff --git a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta2.DeviceClass.yaml b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta2.DeviceClass.yaml
+index 3786aa6a1d20c..06ed4ed2aabeb 100644
+--- a/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta2.DeviceClass.yaml
++++ b/staging/src/k8s.io/api/testdata/HEAD/resource.k8s.io.v1beta2.DeviceClass.yaml
+@@ -43,10 +43,11 @@ spec:
+           replicas: 1
+         status:
+           available: 1
+-  extendedResourceCapacityRequests:
+-    requests:
+-      requestsKey: "0"
+   extendedResourceName: extendedResourceNameValue
++  extendedResourceRequest:
++    capacity:
++      requests:
++        requestsKey: "0"
+   selectors:
+   - cel:
+       expression: expressionValue
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/internal/internal.go b/staging/src/k8s.io/client-go/applyconfigurations/internal/internal.go
+index 1eb266f50396d..02bd227dd5fc2 100644
+--- a/staging/src/k8s.io/client-go/applyconfigurations/internal/internal.go
++++ b/staging/src/k8s.io/client-go/applyconfigurations/internal/internal.go
+@@ -13192,12 +13192,12 @@ var schemaYAML = typed.YAMLObject(`types:
+           elementType:
+             namedType: io.k8s.api.resource.v1.DeviceClassConfiguration
+           elementRelationship: atomic
+-    - name: extendedResourceCapacityRequests
+-      type:
+-        namedType: io.k8s.api.resource.v1.CapacityRequirements
+     - name: extendedResourceName
+       type:
+         scalar: string
++    - name: extendedResourceRequest
++      type:
++        namedType: io.k8s.api.resource.v1.ExtendedResourceRequest
+     - name: selectors
+       type:
+         list:
+@@ -13492,6 +13492,12 @@ var schemaYAML = typed.YAMLObject(`types:
+           elementType:
+             namedType: io.k8s.api.resource.v1.DeviceToleration
+           elementRelationship: atomic
++- name: io.k8s.api.resource.v1.ExtendedResourceRequest
++  map:
++    fields:
++    - name: capacity
++      type:
++        namedType: io.k8s.api.resource.v1.CapacityRequirements
+ - name: io.k8s.api.resource.v1.NetworkDeviceData
+   map:
+     fields:
+@@ -14257,12 +14263,12 @@ var schemaYAML = typed.YAMLObject(`types:
+           elementType:
+             namedType: io.k8s.api.resource.v1beta1.DeviceClassConfiguration
+           elementRelationship: atomic
+-    - name: extendedResourceCapacityRequests
+-      type:
+-        namedType: io.k8s.api.resource.v1beta1.CapacityRequirements
+     - name: extendedResourceName
+       type:
+         scalar: string
++    - name: extendedResourceRequest
++      type:
++        namedType: io.k8s.api.resource.v1beta1.ExtendedResourceRequest
+     - name: selectors
+       type:
+         list:
+@@ -14494,6 +14500,12 @@ var schemaYAML = typed.YAMLObject(`types:
+     - name: value
+       type:
+         scalar: string
++- name: io.k8s.api.resource.v1beta1.ExtendedResourceRequest
++  map:
++    fields:
++    - name: capacity
++      type:
++        namedType: io.k8s.api.resource.v1beta1.CapacityRequirements
+ - name: io.k8s.api.resource.v1beta1.NetworkDeviceData
+   map:
+     fields:
+@@ -15034,12 +15046,12 @@ var schemaYAML = typed.YAMLObject(`types:
+           elementType:
+             namedType: io.k8s.api.resource.v1beta2.DeviceClassConfiguration
+           elementRelationship: atomic
+-    - name: extendedResourceCapacityRequests
+-      type:
+-        namedType: io.k8s.api.resource.v1beta2.CapacityRequirements
+     - name: extendedResourceName
+       type:
+         scalar: string
++    - name: extendedResourceRequest
++      type:
++        namedType: io.k8s.api.resource.v1beta2.ExtendedResourceRequest
+     - name: selectors
+       type:
+         list:
+@@ -15334,6 +15346,12 @@ var schemaYAML = typed.YAMLObject(`types:
+           elementType:
+             namedType: io.k8s.api.resource.v1beta2.DeviceToleration
+           elementRelationship: atomic
++- name: io.k8s.api.resource.v1beta2.ExtendedResourceRequest
++  map:
++    fields:
++    - name: capacity
++      type:
++        namedType: io.k8s.api.resource.v1beta2.CapacityRequirements
+ - name: io.k8s.api.resource.v1beta2.NetworkDeviceData
+   map:
+     fields:
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/resource/v1/deviceclassspec.go b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1/deviceclassspec.go
+index 2d125fab7fe3c..e8425419c2de1 100644
+--- a/staging/src/k8s.io/client-go/applyconfigurations/resource/v1/deviceclassspec.go
++++ b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1/deviceclassspec.go
+@@ -41,25 +41,14 @@ type DeviceClassSpecApplyConfiguration struct {
+ 	// If two classes are created at the same time, then the name of the class
+ 	// lexicographically sorted first is picked.
+ 	ExtendedResourceName *string `json:"extendedResourceName,omitempty"`
+-	// extendedResourceCapacityRequests defines the fixed capacity
+-	// amounts that the scheduler requests on every ResourceClaim it
+-	// synthesizes to satisfy the extended resource of this class.
+-	//
+-	// The value is copied, unmodified, onto the capacity of each device
+-	// request synthesized for this class, so it has the same
+-	// semantics as DeviceRequest.capacity: it applies to each device
+-	// allocation. A pod requesting more than one device through the
+-	// extended resource gets that capacity once per device, not once
+-	// per pod.
+-	//
+-	// The devices selected by this class must advertise the referenced
+-	// capacities. Otherwise the extended resource requests cannot be
+-	// satisfied, the same way as with a selector that matches no devices.
++	// extendedResourceRequest defines how the scheduler populates the
++	// device request of each ResourceClaim it synthesizes to satisfy
++	// the extended resource of this class.
+ 	//
+ 	// This is an alpha field and requires enabling the
+ 	// DRAExtendedResourceCapacity feature gate, which depends on
+ 	// DRAConsumableCapacity.
+-	ExtendedResourceCapacityRequests *CapacityRequirementsApplyConfiguration `json:"extendedResourceCapacityRequests,omitempty"`
++	ExtendedResourceRequest *ExtendedResourceRequestApplyConfiguration `json:"extendedResourceRequest,omitempty"`
+ }
+ 
+ // DeviceClassSpecApplyConfiguration constructs a declarative configuration of the DeviceClassSpec type for use with
+@@ -102,10 +91,10 @@ func (b *DeviceClassSpecApplyConfiguration) WithExtendedResourceName(value strin
+ 	return b
+ }
+ 
+-// WithExtendedResourceCapacityRequests sets the ExtendedResourceCapacityRequests field in the declarative configuration to the given value
++// WithExtendedResourceRequest sets the ExtendedResourceRequest field in the declarative configuration to the given value
+ // and returns the receiver, so that objects can be built by chaining "With" function invocations.
+-// If called multiple times, the ExtendedResourceCapacityRequests field is set to the value of the last call.
+-func (b *DeviceClassSpecApplyConfiguration) WithExtendedResourceCapacityRequests(value *CapacityRequirementsApplyConfiguration) *DeviceClassSpecApplyConfiguration {
+-	b.ExtendedResourceCapacityRequests = value
++// If called multiple times, the ExtendedResourceRequest field is set to the value of the last call.
++func (b *DeviceClassSpecApplyConfiguration) WithExtendedResourceRequest(value *ExtendedResourceRequestApplyConfiguration) *DeviceClassSpecApplyConfiguration {
++	b.ExtendedResourceRequest = value
+ 	return b
+ }
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/resource/v1/extendedresourcerequest.go b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1/extendedresourcerequest.go
+new file mode 100644
+index 0000000000000..c58c2ffbd42a5
+--- /dev/null
++++ b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1/extendedresourcerequest.go
+@@ -0,0 +1,56 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++// Code generated by applyconfiguration-gen. DO NOT EDIT.
++
++package v1
++
++// ExtendedResourceRequestApplyConfiguration represents a declarative configuration of the ExtendedResourceRequest type for use
++// with apply.
++//
++// ExtendedResourceRequest defines fields which the scheduler copies onto the
++// device request it synthesizes for an extended resource.
++type ExtendedResourceRequestApplyConfiguration struct {
++	// capacity defines the fixed capacity amounts that the scheduler
++	// requests on every ResourceClaim it synthesizes to satisfy the
++	// extended resource of this class.
++	//
++	// The value is copied, unmodified, onto the capacity of each device
++	// request synthesized for this class, so it has the same
++	// semantics as DeviceRequest.capacity: it applies to each device
++	// allocation. A pod requesting more than one device through the
++	// extended resource gets that capacity once per device, not once
++	// per pod.
++	//
++	// The devices selected by this class must advertise the referenced
++	// capacities. Otherwise the extended resource requests cannot be
++	// satisfied, the same way as with a selector that matches no devices.
++	Capacity *CapacityRequirementsApplyConfiguration `json:"capacity,omitempty"`
++}
++
++// ExtendedResourceRequestApplyConfiguration constructs a declarative configuration of the ExtendedResourceRequest type for use with
++// apply.
++func ExtendedResourceRequest() *ExtendedResourceRequestApplyConfiguration {
++	return &ExtendedResourceRequestApplyConfiguration{}
++}
++
++// WithCapacity sets the Capacity field in the declarative configuration to the given value
++// and returns the receiver, so that objects can be built by chaining "With" function invocations.
++// If called multiple times, the Capacity field is set to the value of the last call.
++func (b *ExtendedResourceRequestApplyConfiguration) WithCapacity(value *CapacityRequirementsApplyConfiguration) *ExtendedResourceRequestApplyConfiguration {
++	b.Capacity = value
++	return b
++}
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/resource/v1beta1/deviceclassspec.go b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1beta1/deviceclassspec.go
+index 7192188baee11..e8856dbb6d446 100644
+--- a/staging/src/k8s.io/client-go/applyconfigurations/resource/v1beta1/deviceclassspec.go
++++ b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1beta1/deviceclassspec.go
+@@ -41,25 +41,14 @@ type DeviceClassSpecApplyConfiguration struct {
+ 	// If two classes are created at the same time, then the name of the class
+ 	// lexicographically sorted first is picked.
+ 	ExtendedResourceName *string `json:"extendedResourceName,omitempty"`
+-	// extendedResourceCapacityRequests defines the fixed capacity
+-	// amounts that the scheduler requests on every ResourceClaim it
+-	// synthesizes to satisfy the extended resource of this class.
+-	//
+-	// The value is copied, unmodified, onto the capacity of each device
+-	// request synthesized for this class, so it has the same
+-	// semantics as DeviceRequest.capacity: it applies to each device
+-	// allocation. A pod requesting more than one device through the
+-	// extended resource gets that capacity once per device, not once
+-	// per pod.
+-	//
+-	// The devices selected by this class must advertise the referenced
+-	// capacities. Otherwise the extended resource requests cannot be
+-	// satisfied, the same way as with a selector that matches no devices.
++	// extendedResourceRequest defines how the scheduler populates the
++	// device request of each ResourceClaim it synthesizes to satisfy
++	// the extended resource of this class.
+ 	//
+ 	// This is an alpha field and requires enabling the
+ 	// DRAExtendedResourceCapacity feature gate, which depends on
+ 	// DRAConsumableCapacity.
+-	ExtendedResourceCapacityRequests *CapacityRequirementsApplyConfiguration `json:"extendedResourceCapacityRequests,omitempty"`
++	ExtendedResourceRequest *ExtendedResourceRequestApplyConfiguration `json:"extendedResourceRequest,omitempty"`
+ }
+ 
+ // DeviceClassSpecApplyConfiguration constructs a declarative configuration of the DeviceClassSpec type for use with
+@@ -102,10 +91,10 @@ func (b *DeviceClassSpecApplyConfiguration) WithExtendedResourceName(value strin
+ 	return b
+ }
+ 
+-// WithExtendedResourceCapacityRequests sets the ExtendedResourceCapacityRequests field in the declarative configuration to the given value
++// WithExtendedResourceRequest sets the ExtendedResourceRequest field in the declarative configuration to the given value
+ // and returns the receiver, so that objects can be built by chaining "With" function invocations.
+-// If called multiple times, the ExtendedResourceCapacityRequests field is set to the value of the last call.
+-func (b *DeviceClassSpecApplyConfiguration) WithExtendedResourceCapacityRequests(value *CapacityRequirementsApplyConfiguration) *DeviceClassSpecApplyConfiguration {
+-	b.ExtendedResourceCapacityRequests = value
++// If called multiple times, the ExtendedResourceRequest field is set to the value of the last call.
++func (b *DeviceClassSpecApplyConfiguration) WithExtendedResourceRequest(value *ExtendedResourceRequestApplyConfiguration) *DeviceClassSpecApplyConfiguration {
++	b.ExtendedResourceRequest = value
+ 	return b
+ }
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/resource/v1beta1/extendedresourcerequest.go b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1beta1/extendedresourcerequest.go
+new file mode 100644
+index 0000000000000..9e6c4b7d42224
+--- /dev/null
++++ b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1beta1/extendedresourcerequest.go
+@@ -0,0 +1,56 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++// Code generated by applyconfiguration-gen. DO NOT EDIT.
++
++package v1beta1
++
++// ExtendedResourceRequestApplyConfiguration represents a declarative configuration of the ExtendedResourceRequest type for use
++// with apply.
++//
++// ExtendedResourceRequest defines fields which the scheduler copies onto the
++// device request it synthesizes for an extended resource.
++type ExtendedResourceRequestApplyConfiguration struct {
++	// capacity defines the fixed capacity amounts that the scheduler
++	// requests on every ResourceClaim it synthesizes to satisfy the
++	// extended resource of this class.
++	//
++	// The value is copied, unmodified, onto the capacity of each device
++	// request synthesized for this class, so it has the same
++	// semantics as DeviceRequest.capacity: it applies to each device
++	// allocation. A pod requesting more than one device through the
++	// extended resource gets that capacity once per device, not once
++	// per pod.
++	//
++	// The devices selected by this class must advertise the referenced
++	// capacities. Otherwise the extended resource requests cannot be
++	// satisfied, the same way as with a selector that matches no devices.
++	Capacity *CapacityRequirementsApplyConfiguration `json:"capacity,omitempty"`
++}
++
++// ExtendedResourceRequestApplyConfiguration constructs a declarative configuration of the ExtendedResourceRequest type for use with
++// apply.
++func ExtendedResourceRequest() *ExtendedResourceRequestApplyConfiguration {
++	return &ExtendedResourceRequestApplyConfiguration{}
++}
++
++// WithCapacity sets the Capacity field in the declarative configuration to the given value
++// and returns the receiver, so that objects can be built by chaining "With" function invocations.
++// If called multiple times, the Capacity field is set to the value of the last call.
++func (b *ExtendedResourceRequestApplyConfiguration) WithCapacity(value *CapacityRequirementsApplyConfiguration) *ExtendedResourceRequestApplyConfiguration {
++	b.Capacity = value
++	return b
++}
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/resource/v1beta2/deviceclassspec.go b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1beta2/deviceclassspec.go
+index a011ea74d46d4..5421c23415f33 100644
+--- a/staging/src/k8s.io/client-go/applyconfigurations/resource/v1beta2/deviceclassspec.go
++++ b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1beta2/deviceclassspec.go
+@@ -41,25 +41,14 @@ type DeviceClassSpecApplyConfiguration struct {
+ 	// If two classes are created at the same time, then the name of the class
+ 	// lexicographically sorted first is picked.
+ 	ExtendedResourceName *string `json:"extendedResourceName,omitempty"`
+-	// extendedResourceCapacityRequests defines the fixed capacity
+-	// amounts that the scheduler requests on every ResourceClaim it
+-	// synthesizes to satisfy the extended resource of this class.
+-	//
+-	// The value is copied, unmodified, onto the capacity of each device
+-	// request synthesized for this class, so it has the same
+-	// semantics as DeviceRequest.capacity: it applies to each device
+-	// allocation. A pod requesting more than one device through the
+-	// extended resource gets that capacity once per device, not once
+-	// per pod.
+-	//
+-	// The devices selected by this class must advertise the referenced
+-	// capacities. Otherwise the extended resource requests cannot be
+-	// satisfied, the same way as with a selector that matches no devices.
++	// extendedResourceRequest defines how the scheduler populates the
++	// device request of each ResourceClaim it synthesizes to satisfy
++	// the extended resource of this class.
+ 	//
+ 	// This is an alpha field and requires enabling the
+ 	// DRAExtendedResourceCapacity feature gate, which depends on
+ 	// DRAConsumableCapacity.
+-	ExtendedResourceCapacityRequests *CapacityRequirementsApplyConfiguration `json:"extendedResourceCapacityRequests,omitempty"`
++	ExtendedResourceRequest *ExtendedResourceRequestApplyConfiguration `json:"extendedResourceRequest,omitempty"`
+ }
+ 
+ // DeviceClassSpecApplyConfiguration constructs a declarative configuration of the DeviceClassSpec type for use with
+@@ -102,10 +91,10 @@ func (b *DeviceClassSpecApplyConfiguration) WithExtendedResourceName(value strin
+ 	return b
+ }
+ 
+-// WithExtendedResourceCapacityRequests sets the ExtendedResourceCapacityRequests field in the declarative configuration to the given value
++// WithExtendedResourceRequest sets the ExtendedResourceRequest field in the declarative configuration to the given value
+ // and returns the receiver, so that objects can be built by chaining "With" function invocations.
+-// If called multiple times, the ExtendedResourceCapacityRequests field is set to the value of the last call.
+-func (b *DeviceClassSpecApplyConfiguration) WithExtendedResourceCapacityRequests(value *CapacityRequirementsApplyConfiguration) *DeviceClassSpecApplyConfiguration {
+-	b.ExtendedResourceCapacityRequests = value
++// If called multiple times, the ExtendedResourceRequest field is set to the value of the last call.
++func (b *DeviceClassSpecApplyConfiguration) WithExtendedResourceRequest(value *ExtendedResourceRequestApplyConfiguration) *DeviceClassSpecApplyConfiguration {
++	b.ExtendedResourceRequest = value
+ 	return b
+ }
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/resource/v1beta2/extendedresourcerequest.go b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1beta2/extendedresourcerequest.go
+new file mode 100644
+index 0000000000000..7cf209e6de3a9
+--- /dev/null
++++ b/staging/src/k8s.io/client-go/applyconfigurations/resource/v1beta2/extendedresourcerequest.go
+@@ -0,0 +1,56 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++// Code generated by applyconfiguration-gen. DO NOT EDIT.
++
++package v1beta2
++
++// ExtendedResourceRequestApplyConfiguration represents a declarative configuration of the ExtendedResourceRequest type for use
++// with apply.
++//
++// ExtendedResourceRequest defines fields which the scheduler copies onto the
++// device request it synthesizes for an extended resource.
++type ExtendedResourceRequestApplyConfiguration struct {
++	// capacity defines the fixed capacity amounts that the scheduler
++	// requests on every ResourceClaim it synthesizes to satisfy the
++	// extended resource of this class.
++	//
++	// The value is copied, unmodified, onto the capacity of each device
++	// request synthesized for this class, so it has the same
++	// semantics as DeviceRequest.capacity: it applies to each device
++	// allocation. A pod requesting more than one device through the
++	// extended resource gets that capacity once per device, not once
++	// per pod.
++	//
++	// The devices selected by this class must advertise the referenced
++	// capacities. Otherwise the extended resource requests cannot be
++	// satisfied, the same way as with a selector that matches no devices.
++	Capacity *CapacityRequirementsApplyConfiguration `json:"capacity,omitempty"`
++}
++
++// ExtendedResourceRequestApplyConfiguration constructs a declarative configuration of the ExtendedResourceRequest type for use with
++// apply.
++func ExtendedResourceRequest() *ExtendedResourceRequestApplyConfiguration {
++	return &ExtendedResourceRequestApplyConfiguration{}
++}
++
++// WithCapacity sets the Capacity field in the declarative configuration to the given value
++// and returns the receiver, so that objects can be built by chaining "With" function invocations.
++// If called multiple times, the Capacity field is set to the value of the last call.
++func (b *ExtendedResourceRequestApplyConfiguration) WithCapacity(value *CapacityRequirementsApplyConfiguration) *ExtendedResourceRequestApplyConfiguration {
++	b.Capacity = value
++	return b
++}
+diff --git a/staging/src/k8s.io/client-go/applyconfigurations/utils.go b/staging/src/k8s.io/client-go/applyconfigurations/utils.go
+index 794dd9f38c79c..3c7e9eab266d9 100644
+--- a/staging/src/k8s.io/client-go/applyconfigurations/utils.go
++++ b/staging/src/k8s.io/client-go/applyconfigurations/utils.go
+@@ -1694,6 +1694,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
+ 		return &applyconfigurationsresourcev1.DeviceTolerationApplyConfiguration{}
+ 	case resourcev1.SchemeGroupVersion.WithKind("ExactDeviceRequest"):
+ 		return &applyconfigurationsresourcev1.ExactDeviceRequestApplyConfiguration{}
++	case resourcev1.SchemeGroupVersion.WithKind("ExtendedResourceRequest"):
++		return &applyconfigurationsresourcev1.ExtendedResourceRequestApplyConfiguration{}
+ 	case resourcev1.SchemeGroupVersion.WithKind("NetworkDeviceData"):
+ 		return &applyconfigurationsresourcev1.NetworkDeviceDataApplyConfiguration{}
+ 	case resourcev1.SchemeGroupVersion.WithKind("NodeAllocatableMapping"):
+@@ -1808,6 +1810,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
+ 		return &applyconfigurationsresourcev1beta1.DeviceTaintApplyConfiguration{}
+ 	case resourcev1beta1.SchemeGroupVersion.WithKind("DeviceToleration"):
+ 		return &applyconfigurationsresourcev1beta1.DeviceTolerationApplyConfiguration{}
++	case resourcev1beta1.SchemeGroupVersion.WithKind("ExtendedResourceRequest"):
++		return &applyconfigurationsresourcev1beta1.ExtendedResourceRequestApplyConfiguration{}
+ 	case resourcev1beta1.SchemeGroupVersion.WithKind("NetworkDeviceData"):
+ 		return &applyconfigurationsresourcev1beta1.NetworkDeviceDataApplyConfiguration{}
+ 	case resourcev1beta1.SchemeGroupVersion.WithKind("NodeAllocatableMapping"):
+@@ -1904,6 +1908,8 @@ func ForKind(kind schema.GroupVersionKind) interface{} {
+ 		return &applyconfigurationsresourcev1beta2.DeviceTolerationApplyConfiguration{}
+ 	case resourcev1beta2.SchemeGroupVersion.WithKind("ExactDeviceRequest"):
+ 		return &applyconfigurationsresourcev1beta2.ExactDeviceRequestApplyConfiguration{}
++	case resourcev1beta2.SchemeGroupVersion.WithKind("ExtendedResourceRequest"):
++		return &applyconfigurationsresourcev1beta2.ExtendedResourceRequestApplyConfiguration{}
+ 	case resourcev1beta2.SchemeGroupVersion.WithKind("NetworkDeviceData"):
+ 		return &applyconfigurationsresourcev1beta2.NetworkDeviceDataApplyConfiguration{}
+ 	case resourcev1beta2.SchemeGroupVersion.WithKind("NodeAllocatableMapping"):
+diff --git a/staging/src/k8s.io/dynamic-resource-allocation/api/v1beta1/zz_generated.conversion.go b/staging/src/k8s.io/dynamic-resource-allocation/api/v1beta1/zz_generated.conversion.go
+index d72e173b81345..9ed3296c1e8ec 100644
+--- a/staging/src/k8s.io/dynamic-resource-allocation/api/v1beta1/zz_generated.conversion.go
++++ b/staging/src/k8s.io/dynamic-resource-allocation/api/v1beta1/zz_generated.conversion.go
+@@ -309,6 +309,16 @@ func RegisterConversions(s *runtime.Scheme) error {
+ 	}); err != nil {
+ 		return err
+ 	}
++	if err := s.AddGeneratedConversionFunc((*v1.ExtendedResourceRequest)(nil), (*resourcev1beta1.ExtendedResourceRequest)(nil), func(a, b interface{}, scope conversion.Scope) error {
++		return Convert_v1_ExtendedResourceRequest_To_v1beta1_ExtendedResourceRequest(a.(*v1.ExtendedResourceRequest), b.(*resourcev1beta1.ExtendedResourceRequest), scope)
++	}); err != nil {
++		return err
++	}
++	if err := s.AddGeneratedConversionFunc((*resourcev1beta1.ExtendedResourceRequest)(nil), (*v1.ExtendedResourceRequest)(nil), func(a, b interface{}, scope conversion.Scope) error {
++		return Convert_v1beta1_ExtendedResourceRequest_To_v1_ExtendedResourceRequest(a.(*resourcev1beta1.ExtendedResourceRequest), b.(*v1.ExtendedResourceRequest), scope)
++	}); err != nil {
++		return err
++	}
+ 	if err := s.AddGeneratedConversionFunc((*v1.NetworkDeviceData)(nil), (*resourcev1beta1.NetworkDeviceData)(nil), func(a, b interface{}, scope conversion.Scope) error {
+ 		return Convert_v1_NetworkDeviceData_To_v1beta1_NetworkDeviceData(a.(*v1.NetworkDeviceData), b.(*resourcev1beta1.NetworkDeviceData), scope)
+ 	}); err != nil {
+@@ -1118,6 +1128,26 @@ func Convert_v1beta1_DeviceToleration_To_v1_DeviceToleration(in *resourcev1beta1
+ 	return autoConvert_v1beta1_DeviceToleration_To_v1_DeviceToleration(in, out, s)
+ }
+ 
++func autoConvert_v1_ExtendedResourceRequest_To_v1beta1_ExtendedResourceRequest(in *v1.ExtendedResourceRequest, out *resourcev1beta1.ExtendedResourceRequest, s conversion.Scope) error {
++	*out = *(*resourcev1beta1.ExtendedResourceRequest)(unsafe.Pointer(in))
++	return nil
++}
++
++// Convert_v1_ExtendedResourceRequest_To_v1beta1_ExtendedResourceRequest is an autogenerated conversion function.
++func Convert_v1_ExtendedResourceRequest_To_v1beta1_ExtendedResourceRequest(in *v1.ExtendedResourceRequest, out *resourcev1beta1.ExtendedResourceRequest, s conversion.Scope) error {
++	return autoConvert_v1_ExtendedResourceRequest_To_v1beta1_ExtendedResourceRequest(in, out, s)
++}
++
++func autoConvert_v1beta1_ExtendedResourceRequest_To_v1_ExtendedResourceRequest(in *resourcev1beta1.ExtendedResourceRequest, out *v1.ExtendedResourceRequest, s conversion.Scope) error {
++	*out = *(*v1.ExtendedResourceRequest)(unsafe.Pointer(in))
++	return nil
++}
++
++// Convert_v1beta1_ExtendedResourceRequest_To_v1_ExtendedResourceRequest is an autogenerated conversion function.
++func Convert_v1beta1_ExtendedResourceRequest_To_v1_ExtendedResourceRequest(in *resourcev1beta1.ExtendedResourceRequest, out *v1.ExtendedResourceRequest, s conversion.Scope) error {
++	return autoConvert_v1beta1_ExtendedResourceRequest_To_v1_ExtendedResourceRequest(in, out, s)
++}
++
+ func autoConvert_v1_NetworkDeviceData_To_v1beta1_NetworkDeviceData(in *v1.NetworkDeviceData, out *resourcev1beta1.NetworkDeviceData, s conversion.Scope) error {
+ 	*out = *(*resourcev1beta1.NetworkDeviceData)(unsafe.Pointer(in))
+ 	return nil
+diff --git a/staging/src/k8s.io/dynamic-resource-allocation/api/v1beta2/zz_generated.conversion.go b/staging/src/k8s.io/dynamic-resource-allocation/api/v1beta2/zz_generated.conversion.go
+index d0898e1595bb6..78e41ee1d2517 100644
+--- a/staging/src/k8s.io/dynamic-resource-allocation/api/v1beta2/zz_generated.conversion.go
++++ b/staging/src/k8s.io/dynamic-resource-allocation/api/v1beta2/zz_generated.conversion.go
+@@ -387,6 +387,16 @@ func RegisterConversions(s *runtime.Scheme) error {
+ 	}); err != nil {
+ 		return err
+ 	}
++	if err := s.AddGeneratedConversionFunc((*v1.ExtendedResourceRequest)(nil), (*resourcev1beta2.ExtendedResourceRequest)(nil), func(a, b interface{}, scope conversion.Scope) error {
++		return Convert_v1_ExtendedResourceRequest_To_v1beta2_ExtendedResourceRequest(a.(*v1.ExtendedResourceRequest), b.(*resourcev1beta2.ExtendedResourceRequest), scope)
++	}); err != nil {
++		return err
++	}
++	if err := s.AddGeneratedConversionFunc((*resourcev1beta2.ExtendedResourceRequest)(nil), (*v1.ExtendedResourceRequest)(nil), func(a, b interface{}, scope conversion.Scope) error {
++		return Convert_v1beta2_ExtendedResourceRequest_To_v1_ExtendedResourceRequest(a.(*resourcev1beta2.ExtendedResourceRequest), b.(*v1.ExtendedResourceRequest), scope)
++	}); err != nil {
++		return err
++	}
+ 	if err := s.AddGeneratedConversionFunc((*v1.NetworkDeviceData)(nil), (*resourcev1beta2.NetworkDeviceData)(nil), func(a, b interface{}, scope conversion.Scope) error {
+ 		return Convert_v1_NetworkDeviceData_To_v1beta2_NetworkDeviceData(a.(*v1.NetworkDeviceData), b.(*resourcev1beta2.NetworkDeviceData), scope)
+ 	}); err != nil {
+@@ -1282,6 +1292,26 @@ func Convert_v1beta2_ExactDeviceRequest_To_v1_ExactDeviceRequest(in *resourcev1b
+ 	return autoConvert_v1beta2_ExactDeviceRequest_To_v1_ExactDeviceRequest(in, out, s)
+ }
+ 
++func autoConvert_v1_ExtendedResourceRequest_To_v1beta2_ExtendedResourceRequest(in *v1.ExtendedResourceRequest, out *resourcev1beta2.ExtendedResourceRequest, s conversion.Scope) error {
++	*out = *(*resourcev1beta2.ExtendedResourceRequest)(unsafe.Pointer(in))
++	return nil
++}
++
++// Convert_v1_ExtendedResourceRequest_To_v1beta2_ExtendedResourceRequest is an autogenerated conversion function.
++func Convert_v1_ExtendedResourceRequest_To_v1beta2_ExtendedResourceRequest(in *v1.ExtendedResourceRequest, out *resourcev1beta2.ExtendedResourceRequest, s conversion.Scope) error {
++	return autoConvert_v1_ExtendedResourceRequest_To_v1beta2_ExtendedResourceRequest(in, out, s)
++}
++
++func autoConvert_v1beta2_ExtendedResourceRequest_To_v1_ExtendedResourceRequest(in *resourcev1beta2.ExtendedResourceRequest, out *v1.ExtendedResourceRequest, s conversion.Scope) error {
++	*out = *(*v1.ExtendedResourceRequest)(unsafe.Pointer(in))
++	return nil
++}
++
++// Convert_v1beta2_ExtendedResourceRequest_To_v1_ExtendedResourceRequest is an autogenerated conversion function.
++func Convert_v1beta2_ExtendedResourceRequest_To_v1_ExtendedResourceRequest(in *resourcev1beta2.ExtendedResourceRequest, out *v1.ExtendedResourceRequest, s conversion.Scope) error {
++	return autoConvert_v1beta2_ExtendedResourceRequest_To_v1_ExtendedResourceRequest(in, out, s)
++}
++
+ func autoConvert_v1_NetworkDeviceData_To_v1beta2_NetworkDeviceData(in *v1.NetworkDeviceData, out *resourcev1beta2.NetworkDeviceData, s conversion.Scope) error {
+ 	*out = *(*resourcev1beta2.NetworkDeviceData)(unsafe.Pointer(in))
+ 	return nil
+diff --git a/test/declarative_validation/resource/deviceclass/declarative_validation_test.go b/test/declarative_validation/resource/deviceclass/declarative_validation_test.go
+index a085db9a6cc51..0915afeb97b85 100644
+--- a/test/declarative_validation/resource/deviceclass/declarative_validation_test.go
++++ b/test/declarative_validation/resource/deviceclass/declarative_validation_test.go
+@@ -170,20 +170,20 @@ func TestDeclarativeValidate(t *testing.T) {
+ 						field.Invalid(field.NewPath("spec", "extendedResourceName"), "example.com/"+strings.Repeat("a", 64), "").WithOrigin("format=k8s-extended-resource-name").MarkBeta(),
+ 					},
+ 				},
+-				// spec.extendedResourceCapacityRequests
+-				"extendedResourceCapacityRequests: valid": {
++				// spec.extendedResourceRequest.capacity
++				"extendedResourceRequest-capacity: valid": {
+ 					input: mkDeviceClass(tweakExtendedResourceCapacityRequests(32, "1")),
+ 				},
+-				"extendedResourceCapacityRequests: too many": {
++				"extendedResourceRequest-capacity: too many": {
+ 					input: mkDeviceClass(tweakExtendedResourceCapacityRequests(33, "1")),
+ 					expectedErrs: field.ErrorList{
+-						field.TooMany(field.NewPath("spec", "extendedResourceCapacityRequests", "requests"), 33, 32).WithOrigin("maxProperties"),
++						field.TooMany(field.NewPath("spec", "extendedResourceRequest", "capacity", "requests"), 33, 32).WithOrigin("maxProperties"),
+ 					},
+ 				},
+-				"extendedResourceCapacityRequests: negative": {
++				"extendedResourceRequest-capacity: negative": {
+ 					input: mkDeviceClass(tweakExtendedResourceCapacityRequests(1, "-1")),
+ 					expectedErrs: field.ErrorList{
+-						field.Invalid(field.NewPath("spec", "extendedResourceCapacityRequests", "requests").Key("dra.example.com/cap0"), "-1", "").WithOrigin("minimum"),
++						field.Invalid(field.NewPath("spec", "extendedResourceRequest", "capacity", "requests").Key("dra.example.com/cap0"), "-1", "").WithOrigin("minimum"),
+ 					},
+ 				},
+ 				// TODO: Add more test cases
+@@ -295,18 +295,18 @@ func TestDeclarativeValidateUpdate(t *testing.T) {
+ 						field.Invalid(field.NewPath("spec", "extendedResourceName"), "example.com/"+strings.Repeat("a", 64), "").WithOrigin("format=k8s-extended-resource-name").MarkBeta(),
+ 					},
+ 				},
+-				"extendedResourceCapacityRequests: added, too many": {
++				"extendedResourceRequest-capacity: added, too many": {
+ 					old:    mkDeviceClass(),
+ 					update: mkDeviceClass(tweakExtendedResourceCapacityRequests(33, "1")),
+ 					expectedErrs: field.ErrorList{
+-						field.TooMany(field.NewPath("spec", "extendedResourceCapacityRequests", "requests"), 33, 32).WithOrigin("maxProperties"),
++						field.TooMany(field.NewPath("spec", "extendedResourceRequest", "capacity", "requests"), 33, 32).WithOrigin("maxProperties"),
+ 					},
+ 				},
+-				"extendedResourceCapacityRequests: changed to negative": {
++				"extendedResourceRequest-capacity: changed to negative": {
+ 					old:    mkDeviceClass(tweakExtendedResourceCapacityRequests(1, "1")),
+ 					update: mkDeviceClass(tweakExtendedResourceCapacityRequests(1, "-1")),
+ 					expectedErrs: field.ErrorList{
+-						field.Invalid(field.NewPath("spec", "extendedResourceCapacityRequests", "requests").Key("dra.example.com/cap0"), "-1", "").WithOrigin("minimum"),
++						field.Invalid(field.NewPath("spec", "extendedResourceRequest", "capacity", "requests").Key("dra.example.com/cap0"), "-1", "").WithOrigin("minimum"),
+ 					},
+ 				},
+ 				// TODO: Add more test cases
+@@ -427,6 +427,6 @@ func tweakExtendedResourceCapacityRequests(count int, quantity string) func(*res
+ 		for i := range count {
+ 			requests[resource.QualifiedName(fmt.Sprintf("dra.example.com/cap%d", i))] = apiresource.MustParse(quantity)
+ 		}
+-		dc.Spec.ExtendedResourceCapacityRequests = &resource.CapacityRequirements{Requests: requests}
++		dc.Spec.ExtendedResourceRequest = &resource.ExtendedResourceRequest{Capacity: &resource.CapacityRequirements{Requests: requests}}
+ 	}
+ }
+diff --git a/test/declarative_validation/resource/deviceclass/zz_generated.validations.v1_test.go b/test/declarative_validation/resource/deviceclass/zz_generated.validations.v1_test.go
+index ac25eb20d7dff..430a56dc4b1a5 100644
+--- a/test/declarative_validation/resource/deviceclass/zz_generated.validations.v1_test.go
++++ b/test/declarative_validation/resource/deviceclass/zz_generated.validations.v1_test.go
+@@ -77,15 +77,15 @@ func init() {
+ 				{ErrorType: "FieldValueRequired"},
+ 				{ErrorType: "FieldValueTooLong", Origin: "maxLength"},
+ 			},
+-			"spec.extendedResourceCapacityRequests.requests": {
++			"spec.extendedResourceName": {
++				{ErrorType: "FieldValueInvalid", Origin: "format=k8s-extended-resource-name"},
++			},
++			"spec.extendedResourceRequest.capacity.requests": {
+ 				{ErrorType: "FieldValueTooMany", Origin: "maxProperties"},
+ 			},
+-			"spec.extendedResourceCapacityRequests.requests[*]": {
++			"spec.extendedResourceRequest.capacity.requests[*]": {
+ 				{ErrorType: "FieldValueInvalid", Origin: "minimum"},
+ 			},
+-			"spec.extendedResourceName": {
+-				{ErrorType: "FieldValueInvalid", Origin: "format=k8s-extended-resource-name"},
+-			},
+ 			"spec.selectors": {
+ 				{ErrorType: "FieldValueTooMany", Origin: "maxItems"},
+ 			},
+diff --git a/test/declarative_validation/resource/deviceclass/zz_generated.validations.v1beta1_test.go b/test/declarative_validation/resource/deviceclass/zz_generated.validations.v1beta1_test.go
+index febd7e5d2853c..1fea363d0c928 100644
+--- a/test/declarative_validation/resource/deviceclass/zz_generated.validations.v1beta1_test.go
++++ b/test/declarative_validation/resource/deviceclass/zz_generated.validations.v1beta1_test.go
+@@ -77,15 +77,15 @@ func init() {
+ 				{ErrorType: "FieldValueRequired"},
+ 				{ErrorType: "FieldValueTooLong", Origin: "maxLength"},
+ 			},
+-			"spec.extendedResourceCapacityRequests.requests": {
++			"spec.extendedResourceName": {
++				{ErrorType: "FieldValueInvalid", Origin: "format=k8s-extended-resource-name"},
++			},
++			"spec.extendedResourceRequest.capacity.requests": {
+ 				{ErrorType: "FieldValueTooMany", Origin: "maxProperties"},
+ 			},
+-			"spec.extendedResourceCapacityRequests.requests[*]": {
++			"spec.extendedResourceRequest.capacity.requests[*]": {
+ 				{ErrorType: "FieldValueInvalid", Origin: "minimum"},
+ 			},
+-			"spec.extendedResourceName": {
+-				{ErrorType: "FieldValueInvalid", Origin: "format=k8s-extended-resource-name"},
+-			},
+ 			"spec.selectors": {
+ 				{ErrorType: "FieldValueTooMany", Origin: "maxItems"},
+ 			},
+diff --git a/test/declarative_validation/resource/deviceclass/zz_generated.validations.v1beta2_test.go b/test/declarative_validation/resource/deviceclass/zz_generated.validations.v1beta2_test.go
+index a3d762d097110..710f9c6b8cdcc 100644
+--- a/test/declarative_validation/resource/deviceclass/zz_generated.validations.v1beta2_test.go
++++ b/test/declarative_validation/resource/deviceclass/zz_generated.validations.v1beta2_test.go
+@@ -77,15 +77,15 @@ func init() {
+ 				{ErrorType: "FieldValueRequired"},
+ 				{ErrorType: "FieldValueTooLong", Origin: "maxLength"},
+ 			},
+-			"spec.extendedResourceCapacityRequests.requests": {
++			"spec.extendedResourceName": {
++				{ErrorType: "FieldValueInvalid", Origin: "format=k8s-extended-resource-name"},
++			},
++			"spec.extendedResourceRequest.capacity.requests": {
+ 				{ErrorType: "FieldValueTooMany", Origin: "maxProperties"},
+ 			},
+-			"spec.extendedResourceCapacityRequests.requests[*]": {
++			"spec.extendedResourceRequest.capacity.requests[*]": {
+ 				{ErrorType: "FieldValueInvalid", Origin: "minimum"},
+ 			},
+-			"spec.extendedResourceName": {
+-				{ErrorType: "FieldValueInvalid", Origin: "format=k8s-extended-resource-name"},
+-			},
+ 			"spec.selectors": {
+ 				{ErrorType: "FieldValueTooMany", Origin: "maxItems"},
+ 			},
+diff --git a/test/integration/dra/extendedresource.go b/test/integration/dra/extendedresource.go
+index 5c1ae39a1bd92..032f98b31a4da 100644
+--- a/test/integration/dra/extendedresource.go
++++ b/test/integration/dra/extendedresource.go
+@@ -99,7 +99,7 @@ func testExtendedResourceCapacity(tCtx ktesting.TContext, enabled bool) {
+ 			tCtx.Parallel()
+ 			namespace := createTestNamespace(tCtx, nil)
+ 			class, _ := createTestClassWithSpec(tCtx, namespace, sharesClassSpec("example.com/"+namespace, "shares"))
+-			require.Nil(tCtx, class.Spec.ExtendedResourceCapacityRequests, "should strip ExtendedResourceCapacityRequests")
++			require.Nil(tCtx, class.Spec.ExtendedResourceRequest, "should strip ExtendedResourceRequest")
+ 		})
+ 		return
+ 	}
+@@ -158,9 +158,11 @@ func testExtendedResourceCapacity(tCtx ktesting.TContext, enabled bool) {
+ func sharesClassSpec(resourceName string, capacityName resourceapi.QualifiedName) *resourceapi.DeviceClassSpec {
+ 	return &resourceapi.DeviceClassSpec{
+ 		ExtendedResourceName: &resourceName,
+-		ExtendedResourceCapacityRequests: &resourceapi.CapacityRequirements{
+-			Requests: map[resourceapi.QualifiedName]resource.Quantity{
+-				capacityName: resource.MustParse("1"),
++		ExtendedResourceRequest: &resourceapi.ExtendedResourceRequest{
++			Capacity: &resourceapi.CapacityRequirements{
++				Requests: map[resourceapi.QualifiedName]resource.Quantity{
++					capacityName: resource.MustParse("1"),
++				},
+ 			},
+ 		},
+ 	}

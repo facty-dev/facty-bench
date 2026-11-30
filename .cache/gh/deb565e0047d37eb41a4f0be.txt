@@ -1,0 +1,132 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/generic/policy_source.go b/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/generic/policy_source.go
+index 0b7d8a168ce80..5025910a41b4e 100644
+--- a/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/generic/policy_source.go
++++ b/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/generic/policy_source.go
+@@ -78,7 +78,8 @@ type paramInfo struct {
+ 	mapping meta.RESTMapping
+ 
+ 	// When the param is changed, or the informer is done being used, the cancel
+-	// func should be called to stop/cleanup the original informer
++	// func should be called to stop/cleanup the original informer.
++	// No-op for shared informer factory informers, which cannot be stopped.
+ 	cancelFunc func()
+ 
+ 	// The lister for this param
+@@ -416,19 +417,19 @@ func (s *policySource[P, B, E]) ensureParamsForPolicyLocked(paramSource *schema.
+ 	}
+ 
+ 	// We are not watching this param. Start an informer for it.
+-	instanceContext, instanceCancel := context.WithCancel(s.ctx)
+-
+ 	var informer informers.GenericInformer
+ 
++	cancelFunc := func() {}
++
+ 	// Try to see if our provided informer factory has an informer for this type.
+ 	// We assume the informer is already started, and starts all types associated
+ 	// with it.
+ 	if genericInformer, err := s.informerFactory.ForResource(mapping.Resource); err == nil {
+ 		informer = genericInformer
+ 
+-		// Start the informer
+-		s.informerFactory.Start(instanceContext.Done())
+-
++		// Shared with the other factory consumers, so it outlives this paramKind.
++		// The factory cannot restart an informer it has already started.
++		s.informerFactory.Start(s.ctx.Done())
+ 	} else {
+ 		// Dynamic JSON informer fallback.
+ 		// Cannot use shared dynamic informer since it would be impossible
+@@ -444,13 +445,17 @@ func (s *policySource[P, B, E]) ensureParamsForPolicyLocked(paramSource *schema.
+ 			cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc},
+ 			nil,
+ 		)
++
++		// Owned by this paramKind alone, so it is safe to stop.
++		instanceContext, instanceCancel := context.WithCancel(s.ctx)
++		cancelFunc = instanceCancel
+ 		go informer.Informer().Run(instanceContext.Done())
+ 	}
+ 
+ 	klog.Infof("informer started for %v", *paramSource)
+ 	ret := &paramInfo{
+ 		mapping:    *mapping,
+-		cancelFunc: instanceCancel,
++		cancelFunc: cancelFunc,
+ 		informer:   informer,
+ 	}
+ 	s.paramsCRDControllers[*paramSource] = ret
+diff --git a/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/generic/policy_source_test.go b/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/generic/policy_source_test.go
+index 712d73d9c4ea5..04405baa46180 100644
+--- a/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/generic/policy_source_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/admission/plugin/policy/generic/policy_source_test.go
+@@ -19,6 +19,7 @@ package generic_test
+ import (
+ 	"context"
+ 	"testing"
++	"time"
+ 
+ 	"github.com/stretchr/testify/require"
+ 
+@@ -193,6 +194,61 @@ func TestPolicySourceBindsToPolicies(t *testing.T) {
+ 
+ }
+ 
++// TestPolicySourceCoreParamKindSurvivesUnbind checks that unbinding a policy
++// does not stop the shared informer backing a built-in paramKind. The factory
++// never restarts an informer it has already started, so stopping one freezes
++// its store for the life of the process.
++// Regression test for https://github.com/kubernetes/kubernetes/issues/130887.
++func TestPolicySourceCoreParamKindSurvivesUnbind(t *testing.T) {
++	t.Cleanup(generic.SetPolicyRefreshIntervalForTests(10 * time.Millisecond))
++
++	policy := &FakePolicy{
++		ObjectMeta: metav1.ObjectMeta{Name: "test-policy"},
++		ParamKind: &v1.ParamKind{
++			APIVersion: "v1",
++			Kind:       "ConfigMap",
++		},
++	}
++	binding := &FakeBinding{
++		ObjectMeta: metav1.ObjectMeta{Name: "test-binding"},
++		PolicyName: "test-policy",
++		ParamRef:   &v1.ParamRef{Name: "param-1", Namespace: "default"},
++	}
++
++	testContext, testCancel, err := generic.NewPolicyTestContext(
++		t,
++		func(fp *FakePolicy) generic.PolicyAccessor { return fp },
++		func(fb *FakeBinding) generic.BindingAccessor { return fb },
++		func(fp *FakePolicy) generic.Evaluator { return nil },
++		makeTestDispatcher,
++		[]runtime.Object{policy, binding},
++		nil,
++	)
++	require.NoError(t, err)
++	defer testCancel()
++	require.NoError(t, testContext.Start())
++
++	// While bound, the param informer observes ConfigMaps created after the policy.
++	require.NoError(t, testContext.UpdateAndWait(&corev1.ConfigMap{
++		ObjectMeta: metav1.ObjectMeta{Name: "param-1", Namespace: "default"},
++		Data:       map[string]string{"limit": "1"},
++	}), "param created while the policy is bound should become visible")
++
++	// Unbinding drops the paramKind and calls its cancel func.
++	require.NoError(t, testContext.DeleteAndWait(binding))
++	require.Empty(t, testContext.Source.Hooks(), "unbound policy should produce no hooks")
++
++	// Re-bind the policy, pointing at a param created after the unbind.
++	binding.ParamRef = &v1.ParamRef{Name: "param-2", Namespace: "default"}
++	require.NoError(t, testContext.UpdateAndWait(binding))
++
++	// The shared informer is still running, so the new param reaches its store.
++	require.NoError(t, testContext.UpdateAndWait(&corev1.ConfigMap{
++		ObjectMeta: metav1.ObjectMeta{Name: "param-2", Namespace: "default"},
++		Data:       map[string]string{"limit": "2"},
++	}), "param created after the policy was re-bound should become visible")
++}
++
+ type FakePolicy struct {
+ 	metav1.TypeMeta
+ 	metav1.ObjectMeta

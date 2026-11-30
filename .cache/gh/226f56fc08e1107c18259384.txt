@@ -1,0 +1,345 @@
+diff --git a/pkg/kubelet/kubelet.go b/pkg/kubelet/kubelet.go
+index 1dc6d8fb272b7..66b4b7b09bfa3 100644
+--- a/pkg/kubelet/kubelet.go
++++ b/pkg/kubelet/kubelet.go
+@@ -786,6 +786,7 @@ func NewMainKubelet(ctx context.Context,
+ 		backOffPeriod,
+ 		klet.podCache,
+ 		klet.allocationManager,
++		klet, // podRelistSuspender; delegates to klet.pleg, which is created below.
+ 	)
+ 
+ 	var singleProcessOOMKill *bool
+@@ -3638,6 +3639,16 @@ func (kl *Kubelet) RequestPodRelist(logger klog.Logger, podUID types.UID) {
+ 	kl.pleg.RequestRelist(logger, podUID)
+ }
+ 
++// SuspendRelist implements podRelistSuspender.
++func (kl *Kubelet) SuspendRelist(podUID types.UID) {
++	kl.pleg.SuspendRelist(podUID)
++}
++
++// ResumeRelist implements podRelistSuspender.
++func (kl *Kubelet) ResumeRelist(podUID types.UID) bool {
++	return kl.pleg.ResumeRelist(podUID)
++}
++
+ var _ allocation.PodProvider = &Kubelet{}
+ 
+ // SyncPodNow triggers an immediate pod sync and on-demand PLEG relist.
+diff --git a/pkg/kubelet/kubelet_test.go b/pkg/kubelet/kubelet_test.go
+index 359f99dc92a60..5d42f79a6faa7 100644
+--- a/pkg/kubelet/kubelet_test.go
++++ b/pkg/kubelet/kubelet_test.go
+@@ -863,6 +863,7 @@ func TestVolumeAttachLimitExceededCleanup(t *testing.T) {
+ 		kl, kl.recorder, kl.workQueue,
+ 		kl.resyncInterval, backOffPeriod,
+ 		kl.podCache, kl.allocationManager,
++		nil,
+ 	)
+ 
+ 	kl.volumeManager = kubeletvolume.NewFakeVolumeManager(nil, 0, nil, true /* volumeAttachLimitExceededError  */)
+diff --git a/pkg/kubelet/pleg/generic.go b/pkg/kubelet/pleg/generic.go
+index 1f3a1924c6c82..5607528faedd7 100644
+--- a/pkg/kubelet/pleg/generic.go
++++ b/pkg/kubelet/pleg/generic.go
+@@ -80,6 +80,12 @@ type GenericPLEG struct {
+ 	relistRequests chan relistRequest
+ 	// globalRelistTimer controls the periodic global relist.
+ 	globalRelistTimer clock.Timer
++	// suspendMu guards suspendedPods.
++	suspendMu sync.Mutex
++	// suspendedPods tracks pods whose relist observations are suspended while they are being
++	// synced. The presence of a key means the pod is suspended; the value records whether a
++	// relist was deferred (pending) during the suspension.
++	suspendedPods map[types.UID]bool
+ }
+ 
+ // Empty placeholder value for podsToReinspect (shared pointer reduces allocations).
+@@ -144,6 +150,7 @@ func NewGenericPLEG(runtime kubecontainer.Runtime, eventChannel chan *PodLifecyc
+ 		cache:          cache,
+ 		clock:          clock,
+ 		relistRequests: make(chan relistRequest, 200),
++		suspendedPods:  make(map[types.UID]bool),
+ 	}
+ }
+ 
+@@ -342,13 +349,22 @@ func (g *GenericPLEG) reconcilePodRecord(ctx context.Context, pid types.UID) {
+ 		events = append(events, containerEvents...)
+ 	}
+ 
+-	_, reinspect := g.podsToReinspect.LoadAndDelete(pid)
++	_, reinspect := g.podsToReinspect.Load(pid)
+ 
+ 	if len(events) == 0 && !reinspect {
+ 		// Nothing else needed for this pod.
+ 		return
+ 	}
+ 
++	// If the pod is being synced, defer observing it until the sync finishes. The pod record
++	// is intentionally not updated (and the reinspect flag is kept), so the deferred changes
++	// are detected again by the next relist of this pod.
++	if g.deferIfSuspended(pid) {
++		logger.V(4).Info("GenericPLEG: Pod relist is suspended, deferring reconciliation", "podUID", pid)
++		return
++	}
++	g.podsToReinspect.Delete(pid)
++
+ 	// updateCache() will inspect the pod and update the cache. If an
+ 	// error occurs during the inspection, we want PLEG to retry again
+ 	// in the next relist. To achieve this, we do not update the
+@@ -411,9 +427,15 @@ func (g *GenericPLEG) reconcilePodRecord(ctx context.Context, pid types.UID) {
+ }
+ 
+ func (g *GenericPLEG) relistPod(ctx context.Context, podUID types.UID) {
++	logger := klog.FromContext(ctx)
++	// Skip the runtime call entirely while the pod is being synced.
++	if g.deferIfSuspended(podUID) {
++		logger.V(4).Info("GenericPLEG: Pod relist is suspended, deferring on-demand relist", "podUID", podUID)
++		return
++	}
++
+ 	g.relistLock.Lock()
+ 	defer g.relistLock.Unlock()
+-	logger := klog.FromContext(ctx)
+ 
+ 	logger.V(5).Info("GenericPLEG: Relisting Pod", "podUID", podUID)
+ 
+@@ -548,6 +570,39 @@ func (g *GenericPLEG) RequestReinspect(podUID types.UID) {
+ 	g.podsToReinspect.Store(podUID, empty)
+ }
+ 
++// SuspendRelist holds back relist observations for the pod until ResumeRelist is called.
++func (g *GenericPLEG) SuspendRelist(podUID types.UID) {
++	g.suspendMu.Lock()
++	defer g.suspendMu.Unlock()
++	if _, ok := g.suspendedPods[podUID]; !ok {
++		// Set the value to false to denote the suspended pod does not have any pending events yet.
++		g.suspendedPods[podUID] = false
++	}
++}
++
++// ResumeRelist ends the suspension for the pod and reports whether a relist was deferred
++// while it was suspended. Requesting the follow-up relist is left to the caller, so that it
++// can do so after recording its sync time.
++func (g *GenericPLEG) ResumeRelist(podUID types.UID) bool {
++	g.suspendMu.Lock()
++	defer g.suspendMu.Unlock()
++	relistDeferred := g.suspendedPods[podUID]
++	delete(g.suspendedPods, podUID)
++	return relistDeferred
++}
++
++// deferIfSuspended returns true if the pod's relist is suspended, recording that a relist
++// was deferred so it can be replayed on resume.
++func (g *GenericPLEG) deferIfSuspended(podUID types.UID) bool {
++	g.suspendMu.Lock()
++	defer g.suspendMu.Unlock()
++	if _, ok := g.suspendedPods[podUID]; !ok {
++		return false
++	}
++	g.suspendedPods[podUID] = true
++	return true
++}
++
+ func (g *GenericPLEG) RequestRelist(logger klog.Logger, podUID types.UID) {
+ 	if !utilfeature.DefaultFeatureGate.Enabled(features.PLEGOnDemandRelist) {
+ 		return
+diff --git a/pkg/kubelet/pleg/generic_test.go b/pkg/kubelet/pleg/generic_test.go
+index d2e33369e0e13..2c15311c07a9e 100644
+--- a/pkg/kubelet/pleg/generic_test.go
++++ b/pkg/kubelet/pleg/generic_test.go
+@@ -1015,3 +1015,72 @@ func requireUnblocked[T any](t *testing.T, ch <-chan T) (received T) {
+ 		return
+ 	}
+ }
++
++func TestSuspendRelist(t *testing.T) {
++	featuregatetesting.SetFeatureGateDuringTest(t, feature.DefaultFeatureGate, features.PLEGOnDemandRelist, true)
++	tCtx := ktesting.Init(t)
++	testPleg := newTestGenericPLEG()
++	pleg, runtime := testPleg.pleg, testPleg.runtime
++	ch := pleg.Watch()
++
++	setPods := func(state1, state2 kubecontainer.State) {
++		runtime.AllPodList = []*containertest.FakePod{
++			{Pod: &kubecontainer.Pod{ID: "1234", Containers: []*kubecontainer.Container{createTestContainer("c1", state1)}}},
++			{Pod: &kubecontainer.Pod{ID: "4567", Containers: []*kubecontainer.Container{createTestContainer("c2", state2)}}},
++		}
++	}
++	drainRelistRequests := func() int {
++		n := 0
++		for len(pleg.relistRequests) > 0 {
++			<-pleg.relistRequests
++			n++
++		}
++		return n
++	}
++
++	setPods(kubecontainer.ContainerStateRunning, kubecontainer.ContainerStateRunning)
++	pleg.Relist(tCtx)
++	getEventsFromChannel(ch)
++
++	t.Log("A global relist skips the suspended pod but still reports other pods.")
++	pleg.SuspendRelist("1234")
++	setPods(kubecontainer.ContainerStateExited, kubecontainer.ContainerStateExited)
++	pleg.Relist(tCtx)
++	verifyEvents(t, []*PodLifecycleEvent{{ID: "4567", Type: ContainerDied, Data: "c2"}}, getEventsFromChannel(ch))
++
++	t.Log("An on-demand relist of the suspended pod is deferred.")
++	pleg.relistPod(tCtx, "1234")
++	assert.Empty(t, getEventsFromChannel(ch))
++
++	t.Log("Resuming reports the deferred relist, and leaves requesting it to the caller.")
++	assert.True(t, pleg.ResumeRelist("1234"))
++	assert.Equal(t, 0, drainRelistRequests())
++	assert.Empty(t, pleg.suspendedPods)
++	pleg.Relist(tCtx)
++	verifyEvents(t, []*PodLifecycleEvent{{ID: "1234", Type: ContainerDied, Data: "c1"}}, getEventsFromChannel(ch))
++
++	t.Log("A deferred change is not lost, even if the caller does not request a relist.")
++	pleg.SuspendRelist("1234")
++	setPods(kubecontainer.ContainerStateRunning, kubecontainer.ContainerStateExited)
++	pleg.Relist(tCtx)
++	assert.Empty(t, getEventsFromChannel(ch))
++	assert.True(t, pleg.ResumeRelist("1234"))
++	pleg.Relist(tCtx)
++	verifyEvents(t, []*PodLifecycleEvent{{ID: "1234", Type: ContainerStarted, Data: "c1"}}, getEventsFromChannel(ch))
++
++	t.Log("Resuming without any deferred relist reports false.")
++	pleg.SuspendRelist("1234")
++	assert.False(t, pleg.ResumeRelist("1234"))
++
++	t.Log("The reinspect flag is preserved while the pod is suspended.")
++	pleg.SuspendRelist("1234")
++	pleg.RequestReinspect("1234")
++	pleg.Relist(tCtx)
++	_, reinspect := pleg.podsToReinspect.Load(types.UID("1234"))
++	assert.True(t, reinspect)
++	assert.True(t, pleg.ResumeRelist("1234"))
++	pleg.Relist(tCtx)
++	verifyEvents(t, []*PodLifecycleEvent{{ID: "1234", Type: PodSync}}, getEventsFromChannel(ch))
++	_, reinspect = pleg.podsToReinspect.Load(types.UID("1234"))
++	assert.False(t, reinspect)
++}
+diff --git a/pkg/kubelet/pleg/pleg.go b/pkg/kubelet/pleg/pleg.go
+index 1fa087fd798fb..8e582e400fc93 100644
+--- a/pkg/kubelet/pleg/pleg.go
++++ b/pkg/kubelet/pleg/pleg.go
+@@ -71,4 +71,13 @@ type PodLifecycleEventGenerator interface {
+ 	RequestReinspect(podUID types.UID)
+ 	// RequestRelist queues up the pod for an on-demand relist.
+ 	RequestRelist(logger klog.Logger, podUID types.UID)
++	// SuspendRelist holds back relist observations for the pod while it is being synced.
++	// Any relist (on-demand or global) that would observe a change for the pod is deferred
++	// until ResumeRelist is called.
++	SuspendRelist(podUID types.UID)
++	// ResumeRelist ends the suspension started by SuspendRelist and reports whether any relist
++	// was deferred during the suspension. It does not request a relist itself: the caller
++	// should request one (after recording its own sync time) if a relist was deferred and it
++	// is not already going to request one.
++	ResumeRelist(podUID types.UID) (relistDeferred bool)
+ }
+diff --git a/pkg/kubelet/pod_workers.go b/pkg/kubelet/pod_workers.go
+index cc6b511999852..6e5deab68f45c 100644
+--- a/pkg/kubelet/pod_workers.go
++++ b/pkg/kubelet/pod_workers.go
+@@ -265,6 +265,15 @@ type PodWorkers interface {
+ 	IsPodForMirrorPodTerminatingByFullName(podFullname string) bool
+ }
+ 
++// podRelistSuspender suspends PLEG relist observations for a pod while the pod worker syncs it.
++// Changes made by the sync itself are then observed once, after the sync, instead of once per
++// intermediate runtime event.
++type podRelistSuspender interface {
++	SuspendRelist(podUID types.UID)
++	ResumeRelist(podUID types.UID) (relistDeferred bool)
++	RequestPodRelist(logger klog.Logger, podUID types.UID)
++}
++
+ // podSyncer describes the core lifecyle operations of the pod state machine. A pod is first
+ // synced until it naturally reaches termination (true is returned) or an external agent decides
+ // the pod should be terminated. Once a pod should be terminating, SyncTerminatingPod is invoked
+@@ -606,6 +615,9 @@ type podWorkers struct {
+ 	// different pods at the same time.
+ 	podSyncer podSyncer
+ 
++	// relistSuspender, if set, suspends PLEG relist observations for a pod while SyncPod runs.
++	relistSuspender podRelistSuspender
++
+ 	// workerChannelFn is exposed for testing to allow unit tests to impose delays
+ 	// in channel communication. The function is invoked once each time a new worker
+ 	// goroutine starts.
+@@ -637,6 +649,7 @@ func newPodWorkers(
+ 	resyncInterval, backOffPeriod time.Duration,
+ 	podCache kubecontainer.ROCache,
+ 	allocationManager allocation.Manager,
++	relistSuspender podRelistSuspender,
+ ) PodWorkers {
+ 	return &podWorkers{
+ 		podSyncStatuses:                    map[types.UID]*podSyncStatus{},
+@@ -650,6 +663,7 @@ func newPodWorkers(
+ 		backOffPeriod:                      backOffPeriod,
+ 		podCache:                           podCache,
+ 		allocationManager:                  allocationManager,
++		relistSuspender:                    relistSuspender,
+ 		clock:                              clock.RealClock{},
+ 	}
+ }
+@@ -1304,6 +1318,7 @@ func (p *podWorkers) podWorkerLoop(parentCtx context.Context, podUID types.UID,
+ 
+ 			// Take the appropriate action (illegal phases are prevented by UpdatePod)
+ 			var postSync func()
++			var relistSuspended bool
+ 			switch {
+ 			case update.WorkType == TerminatedPod:
+ 				err = p.podSyncer.SyncTerminatedPod(ctx, update.Options.Pod, status)
+@@ -1323,12 +1338,28 @@ func (p *podWorkers) podWorkerLoop(parentCtx context.Context, podUID types.UID,
+ 				}
+ 
+ 			default:
++				if p.relistSuspender != nil {
++					p.relistSuspender.SuspendRelist(podUID)
++					relistSuspended = true
++				}
+ 				isTerminal, postSync, err = p.podSyncer.SyncPod(ctx, update.Options.UpdateType, update.Options.Pod, update.Options.MirrorPod, status)
+ 			}
+ 
++			// Resume *before* setting lastSyncTime: any relist that starts after lastSyncTime then
++			// sees the pod as unsuspended and reconciles it, so a relist that skipped the pod can
++			// never advance a cache timestamp past lastSyncTime. Request the follow-up relist
++			// *after* setting lastSyncTime, so its cache update unblocks the next sync. A non-nil
++			// postSync means the sync changed the pod and requests its own relist, which also
++			// observes anything deferred during the suspension.
++			var relistDeferred bool
++			if relistSuspended {
++				relistDeferred = p.relistSuspender.ResumeRelist(podUID)
++			}
+ 			lastSyncTime = p.clock.Now()
+ 			if postSync != nil {
+ 				postSync()
++			} else if relistDeferred {
++				p.relistSuspender.RequestPodRelist(logger, podUID)
+ 			}
+ 
+ 			return err
+diff --git a/pkg/kubelet/pod_workers_test.go b/pkg/kubelet/pod_workers_test.go
+index 3128182f8ef05..f3ad53d9c07a3 100644
+--- a/pkg/kubelet/pod_workers_test.go
++++ b/pkg/kubelet/pod_workers_test.go
+@@ -466,6 +466,7 @@ func createPodWorkersWithLogger(logger klog.Logger) (*podWorkers, *containertest
+ 		time.Millisecond,
+ 		fakeCache,
+ 		allocation.NewInMemoryManager(logger, nil, nil, nil, nil),
++		nil,
+ 	)
+ 	workers := w.(*podWorkers)
+ 	workers.clock = clock
+@@ -2175,6 +2176,7 @@ func TestFakePodWorkers(t *testing.T) {
+ 		time.Second,
+ 		fakeCache,
+ 		allocation.NewInMemoryManager(logger, nil, nil, nil, nil),
++		nil,
+ 	)
+ 	fakePodWorkers := &fakePodWorkers{
+ 		syncPodFn: kubeletForFakeWorkers.SyncPod,

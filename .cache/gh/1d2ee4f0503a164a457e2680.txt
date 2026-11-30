@@ -1,0 +1,1138 @@
+diff --git a/test/integration/controlplane/transformation/compression_ceiling_test.go b/test/integration/controlplane/transformation/compression_ceiling_test.go
+new file mode 100644
+index 0000000000000..56ce4508db392
+--- /dev/null
++++ b/test/integration/controlplane/transformation/compression_ceiling_test.go
+@@ -0,0 +1,256 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package transformation
++
++import (
++	"context"
++	"encoding/binary"
++	"encoding/json"
++	"errors"
++	"testing"
++	"time"
++
++	apiextensionsclientset "k8s.io/apiextensions-api/pkg/client/clientset/clientset"
++	apierrors "k8s.io/apimachinery/pkg/api/errors"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
++	"k8s.io/apimachinery/pkg/util/wait"
++	"k8s.io/client-go/dynamic"
++	"k8s.io/kubernetes/test/integration/etcd"
++	"k8s.io/kubernetes/test/integration/framework"
++)
++
++// etcdDefaultMaxRequestBytes is etcd's default --max-request-bytes. Neither
++// hack/lib/etcd.sh nor framework.RunCustomEtcd sets that flag, so it's the
++// limit the integration etcd enforces.
++const etcdDefaultMaxRequestBytes = 1536 * 1024
++
++const etcdRequestErrorsMetric = "etcd_request_errors_total"
++
++// newFoo returns a Foo whose data field holds n bytes of compressible text.
++// ConfigMaps and Secrets cap their data at 1MiB, so reaching the ceiling would
++// mean padding their metadata, while a Foo gets there with one field.
++func newFoo(name string, n int) *unstructured.Unstructured {
++	return &unstructured.Unstructured{Object: map[string]any{
++		"apiVersion": "cr.bar.com/v1",
++		"kind":       "Foo",
++		"metadata":   map[string]any{"name": name},
++		"data":       compressibleText(n),
++	}}
++}
++
++// declaredLength returns the plaintext length that a deflate frame declares
++// in the uvarint after its header.
++func declaredLength(t *testing.T, frame []byte) uint64 {
++	t.Helper()
++	n, size := binary.Uvarint(frame[frameHeaderSize:])
++	if size <= 0 {
++		t.Fatalf("the frame's declared length doesn't parse: %x", frame[frameHeaderSize:min(len(frame), frameHeaderSize+4)])
++	}
++	return n
++}
++
++// apiFailure is the code and reason of an API error, so that two failures can
++// be compared without their messages.
++type apiFailure struct {
++	code   int32
++	reason metav1.StatusReason
++}
++
++func failureOf(t *testing.T, err error) apiFailure {
++	t.Helper()
++	var status apierrors.APIStatus
++	if !errors.As(err, &status) {
++		t.Fatalf("got %v, want an API status error", err)
++	}
++	return apiFailure{code: status.Status().Code, reason: status.Status().Reason}
++}
++
++func wantFooData(t *testing.T, foos dynamic.ResourceInterface, want *unstructured.Unstructured) {
++	t.Helper()
++	got, err := foos.Get(testContext(t), want.GetName(), metav1.GetOptions{})
++	if err != nil {
++		t.Fatalf("failed to read foo %s: %v", want.GetName(), err)
++	}
++	if got.Object["data"] != want.Object["data"] {
++		t.Errorf("foo %s read back with different data", want.GetName())
++	}
++}
++
++// TestStorageCompressionCeiling stores Foos around the ceiling with foos
++// compressed, then restarts without the policy. A value at the ceiling is
++// compressed and still fits etcd once it's rewritten bare. Anything bigger is
++// stored, or refused, just as it would be with compression off, even when it
++// would compress well.
++func TestStorageCompressionCeiling(t *testing.T) {
++	storageConfig := framework.SharedEtcd()
++	policy := compressionFlags(t, compressionConfig(compressionEntry(fooGVR.GroupResource().String(), "Deflate", "")), "1.38")
++	start := func(t *testing.T, flags []string) (*transformTest, dynamic.ResourceInterface) {
++		t.Helper()
++		test, err := newTransformTest(t, transformTestConfig{storageConfig: storageConfig, extraFlags: flags})
++		if err != nil {
++			t.Fatalf("failed to start kube-apiserver: %v", err)
++		}
++		return test, dynamic.NewForConfigOrDie(test.kubeAPIServer.ClientConfig).Resource(fooGVR).Namespace(testNamespace)
++	}
++	create := func(t *testing.T, foos dynamic.ResourceInterface, foo *unstructured.Unstructured) error {
++		t.Helper()
++		_, err := foos.Create(testContext(t), foo, metav1.CreateOptions{})
++		return err
++	}
++	// The data alone fills etcd's request limit, so etcd refuses it whatever
++	// else is in the request.
++	tooLarge := newFoo("too-large", etcdDefaultMaxRequestBytes)
++	// createTooLarge returns how creating too-large failed. The apiserver turns
++	// etcd's refusal into a generic 500, so only the etcd error counter shows
++	// that etcd refused it. InvalidArgument is etcd's code for a request over
++	// its limit.
++	createTooLarge := func(t *testing.T, test *transformTest, foos dynamic.ResourceInterface) apiFailure {
++		t.Helper()
++		refusals := map[string]string{"operation": "create", "group": fooGVR.Group, "resource": fooGVR.Resource, "reason": "InvalidArgument"}
++		before := counterValue(t, etcdRequestErrorsMetric, refusals)
++		err := create(t, foos, tooLarge)
++		if err == nil {
++			t.Fatalf("foo %s was stored, so etcd isn't at its default %d byte request limit", tooLarge.GetName(), etcdDefaultMaxRequestBytes)
++		}
++		if counterValue(t, etcdRequestErrorsMetric, refusals) == before {
++			t.Errorf("creating foo %s failed, but %s doesn't show etcd refusing it with InvalidArgument", tooLarge.GetName(), etcdRequestErrorsMetric)
++		}
++		if got := test.rawValue(t, fooGVR.GroupResource(), testNamespace, tooLarge.GetName()); got != nil {
++			t.Errorf("foo %s was refused but etcd holds %d bytes for it", tooLarge.GetName(), len(got))
++		}
++		return failureOf(t, err)
++	}
++	// The first run sets these, and the second checks the same Foos after the restart.
++	var atCeiling, overCeiling *unstructured.Unstructured
++	var tooLargeFailure apiFailure
++
++	// The second run checks what the first one stored, so stop if the first fails.
++	if !t.Run("foos compressed", func(t *testing.T) {
++		test, foos := start(t, policy)
++		defer test.cleanUp()
++		// Foo is a custom resource, so its CRD has to exist before any Foo does.
++		crd := etcd.GetCustomResourceDefinitionData()[0]
++		etcd.CreateTestCRDs(t, apiextensionsclientset.NewForConfigOrDie(test.kubeAPIServer.ClientConfig), false, crd)
++
++		// Measure the bytes every Foo shares by storing one with no data. It's
++		// below the 1Ki floor, so etcd holds it bare. Foos differ only in name and
++		// data, so this sizes each later Foo to the exact byte.
++		if err := create(t, foos, newFoo("probe", 0)); err != nil {
++			t.Fatalf("failed to create foo probe: %v", err)
++		}
++		probe := test.rawValue(t, fooGVR.GroupResource(), testNamespace, "probe")
++		if got := formOf(probe); got != formUnframedJSON {
++			t.Fatalf("foo probe is stored as %s, want %s", got, formUnframedJSON)
++		}
++		// A Foo is stored as JSON, where its name and data each appear once and
++		// need no escaping. So it takes overhead + len(name) + len(data) bytes, and
++		// ofSize picks the data length that makes the total exactly size.
++		overhead := len(probe) - len("probe")
++		ofSize := func(name string, size int) *unstructured.Unstructured {
++			return newFoo(name, size-overhead-len(name))
++		}
++		// at-ceiling is the largest value the policy frames, and over-ceiling the
++		// smallest it doesn't.
++		atCeiling = ofSize("at-ceiling", maxPlaintextBytes)
++		overCeiling = ofSize("over-ceiling", maxPlaintextBytes+1)
++
++		// at-ceiling is compressed, and its frame declares the full ceiling.
++		if err := create(t, foos, atCeiling); err != nil {
++			t.Fatalf("failed to create foo %s: %v", atCeiling.GetName(), err)
++		}
++		raw := test.rawValue(t, fooGVR.GroupResource(), testNamespace, atCeiling.GetName())
++		if got := formOf(raw); got != formDeflate {
++			t.Fatalf("foo %s is stored as %s, want %s", atCeiling.GetName(), got, formDeflate)
++		}
++		if got := declaredLength(t, raw); got != maxPlaintextBytes {
++			t.Fatalf("foo %s's frame declares %d bytes, want the ceiling of %d", atCeiling.GetName(), got, maxPlaintextBytes)
++		}
++
++		// The outcome counter says it was the ceiling, not the floor or the
++		// policy, that kept the value bare.
++		aboveMax := map[string]string{"resource": fooGVR.GroupResource().String(), "operation": "to_storage", "outcome": "unframed_above_max"}
++		aboveMaxBefore := counterValue(t, operationsMetric, aboveMax)
++		if err := create(t, foos, overCeiling); err != nil {
++			t.Fatalf("failed to create foo %s: %v", overCeiling.GetName(), err)
++		}
++		if counterValue(t, operationsMetric, aboveMax) == aboveMaxBefore {
++			t.Errorf("%s didn't count foo %s as above the ceiling", operationsMetric, overCeiling.GetName())
++		}
++		// over-ceiling is stored bare, byte for byte, and a no-op update leaves it unchanged.
++		raw = test.rawValue(t, fooGVR.GroupResource(), testNamespace, overCeiling.GetName())
++		if got := formOf(raw); got != formUnframedJSON || len(raw) != maxPlaintextBytes+1 {
++			t.Fatalf("foo %s is stored as %d bytes of %s, want %d bytes of %s", overCeiling.GetName(), len(raw), got, maxPlaintextBytes+1, formUnframedJSON)
++		}
++		if test.noOpUpdate(t, fooGVR, overCeiling.GetName()) {
++			t.Errorf("a no-op update of foo %s changed its resource version, but the policy can't frame it", overCeiling.GetName())
++		}
++
++		// DEFLATE would shrink too-large to a few KiB, but it's above the ceiling,
++		// so etcd gets it bare and refuses it. The body has to fit the apiserver's
++		// own limit, 3MiB by default, or the apiserver would refuse it before etcd
++		// saw it.
++		body, err := json.Marshal(tooLarge.Object)
++		if err != nil {
++			t.Fatal(err)
++		}
++		if limit := test.kubeAPIServer.ServerOpts.GenericServerRunOptions.MaxRequestBodyBytes; int64(len(body)) >= limit {
++			t.Fatalf("foo %s's body is %d bytes, want it under the apiserver's %d byte limit", tooLarge.GetName(), len(body), limit)
++		}
++		tooLargeFailure = createTooLarge(t, test, foos)
++		// Both Foos that were stored read back with the data they were created with.
++		wantFooData(t, foos, atCeiling)
++		wantFooData(t, foos, overCeiling)
++	}) {
++		return
++	}
++
++	t.Run("compression removed", func(t *testing.T) {
++		test, foos := start(t, nil)
++		defer test.cleanUp()
++		// The CRD is already in etcd. Wait for this apiserver to serve it.
++		crd := etcd.GetCustomResourceDefinitionData()[0]
++		crdClient := apiextensionsclientset.NewForConfigOrDie(test.kubeAPIServer.ClientConfig)
++		if err := wait.PollUntilContextTimeout(testContext(t), 100*time.Millisecond, wait.ForeverTestTimeout, true, func(context.Context) (bool, error) {
++			return etcd.CrdExistsInDiscovery(crdClient, crd), nil
++		}); err != nil {
++			t.Fatalf("foos never showed up in discovery: %v", err)
++		}
++
++		test.wantForm(t, fooGVR, atCeiling.GetName(), formDeflate)
++		wantFooData(t, foos, atCeiling)
++		// The rewrite puts the whole value in one etcd request, and noOpUpdate
++		// fails the test if etcd refuses it.
++		test.wantRewriteOnce(t, fooGVR, atCeiling.GetName(), formUnframedJSON)
++		if raw := test.rawValue(t, fooGVR.GroupResource(), testNamespace, atCeiling.GetName()); len(raw) != maxPlaintextBytes {
++			t.Errorf("foo %s is stored as %d bytes, want the ceiling of %d", atCeiling.GetName(), len(raw), maxPlaintextBytes)
++		}
++		wantFooData(t, foos, atCeiling)
++
++		// over-ceiling is stored bare, as compression off would store it, so
++		// there's nothing to rewrite.
++		if test.noOpUpdate(t, fooGVR, overCeiling.GetName()) {
++			t.Errorf("a no-op update of foo %s changed its resource version", overCeiling.GetName())
++		}
++		wantFooData(t, foos, overCeiling)
++		// With compression off, too-large has to fail the same way it did with
++		// compression on.
++		if got := createTooLarge(t, test, foos); got != tooLargeFailure {
++			t.Errorf("creating foo %s failed with %+v, want %+v as with compression on", tooLarge.GetName(), got, tooLargeFailure)
++		}
++	})
++}
+diff --git a/test/integration/controlplane/transformation/compression_config_test.go b/test/integration/controlplane/transformation/compression_config_test.go
+new file mode 100644
+index 0000000000000..c2fee0acad3ed
+--- /dev/null
++++ b/test/integration/controlplane/transformation/compression_config_test.go
+@@ -0,0 +1,111 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package transformation
++
++import (
++	"os"
++	"strconv"
++	"testing"
++
++	genericapiserver "k8s.io/apiserver/pkg/server"
++)
++
++// TestStorageCompressionConfigStartup starts kube-apiserver with files at the edges
++// of what it accepts: Deflate at 1.38 with minSize at both ends of its range, and
++// only None entries below 1.38, which write no frames. The unit tests for
++// compressionconfig and EtcdOptions cover the files it refuses.
++func TestStorageCompressionConfigStartup(t *testing.T) {
++	// minSize can be as low as 64 and as high as one byte under the ceiling.
++	deflate := compressionConfig(
++		compressionEntry("configmaps", "Deflate", "64"),
++		compressionEntry("podtemplates", "Deflate", strconv.Itoa(maxPlaintextBytes-1)),
++	)
++	noneOnly := compressionConfig(
++		compressionEntry("configmaps", "None", ""),
++		compressionEntry("podtemplates", "None", ""),
++	)
++	tests := []struct {
++		name             string
++		config           string
++		minCompatibility string
++		// wantForm is how etcd stores a compressible configmap once the server is up.
++		wantForm storedForm
++	}{
++		{name: "Deflate at 1.38", config: deflate, minCompatibility: "1.38", wantForm: formDeflate},
++		{name: "only None at 1.37", config: noneOnly, minCompatibility: "1.37", wantForm: formUnframed},
++	}
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			test, err := newTransformTest(t, transformTestConfig{extraFlags: compressionFlags(t, tc.config, tc.minCompatibility)})
++			if err != nil {
++				t.Fatalf("failed to start kube-apiserver: %v", err)
++			}
++			defer test.cleanUp()
++			cm := compressibleConfigMap("compressible")
++			test.mustCreateConfigMap(t, cm)
++			test.wantForm(t, configMapsGVR, cm.Name, tc.wantForm)
++		})
++	}
++}
++
++// TestStorageCompressionConfigHashAcrossFleet checks that apiservers loading
++// identical files report the same hash, and one with a different file doesn't.
++func TestStorageCompressionConfigHashAcrossFleet(t *testing.T) {
++	hostname, err := os.Hostname()
++	if err != nil {
++		t.Fatal(err)
++	}
++	// The apiserver ID is derived from the hostname, which every apiserver in
++	// this process shares. Set it per replica, and put the real one back after.
++	t.Cleanup(func() { genericapiserver.SetHostnameFuncForTests(hostname) })
++
++	// last_config_info only shows the apiserver that started last, because one
++	// provider serves the whole process. So the replicas run one at a time, and
++	// each one's series is read while it's up.
++	report := func(t *testing.T, host, config string) metricSample {
++		t.Helper()
++		genericapiserver.SetHostnameFuncForTests(host)
++		test, err := newTransformTest(t, transformTestConfig{extraFlags: compressionFlags(t, config, "1.38")})
++		if err != nil {
++			t.Fatalf("failed to start kube-apiserver: %v", err)
++		}
++		defer test.cleanUp()
++		samples := gatherSamples(t, lastConfigInfoMetric)
++		if len(samples) != 1 {
++			t.Fatalf("%s has %d series after %s started, want 1", lastConfigInfoMetric, len(samples), host)
++		}
++		if samples[0].labels["apiserver_id_hash"] == "" || samples[0].labels["hash"] == "" {
++			t.Fatalf("%s series %v is missing a label", lastConfigInfoMetric, samples[0].labels)
++		}
++		return samples[0]
++	}
++	policy := compressionConfig(compressionEntry("configmaps", "Deflate", ""))
++	first := report(t, "compression-replica-1", policy)
++	other := report(t, "compression-replica-2", compressionConfig(compressionEntry("configmaps", "Deflate", "2Ki")))
++	same := report(t, "compression-replica-3", policy)
++
++	ids := map[string]bool{first.labels["apiserver_id_hash"]: true, other.labels["apiserver_id_hash"]: true, same.labels["apiserver_id_hash"]: true}
++	if len(ids) != 3 {
++		t.Errorf("three replicas reported %d apiserver_id_hash values, want 3", len(ids))
++	}
++	if first.labels["hash"] == other.labels["hash"] {
++		t.Errorf("replicas with different policies both reported hash %s", first.labels["hash"])
++	}
++	if first.labels["hash"] != same.labels["hash"] {
++		t.Errorf("replicas with identical files reported hashes %s and %s, want them equal", first.labels["hash"], same.labels["hash"])
++	}
++}
+diff --git a/test/integration/controlplane/transformation/compression_encryption_test.go b/test/integration/controlplane/transformation/compression_encryption_test.go
+new file mode 100644
+index 0000000000000..3deb949e14c88
+--- /dev/null
++++ b/test/integration/controlplane/transformation/compression_encryption_test.go
+@@ -0,0 +1,251 @@
++//go:build !windows
++
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package transformation
++
++import (
++	"bytes"
++	"context"
++	"testing"
++
++	corev1 "k8s.io/api/core/v1"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/runtime/schema"
++	"k8s.io/apimachinery/pkg/util/uuid"
++	apiserverv1 "k8s.io/apiserver/pkg/apis/apiserver/v1"
++	"k8s.io/apiserver/pkg/server/options/encryptionconfig"
++	"k8s.io/apiserver/pkg/storage/value"
++	kmsv2mock "k8s.io/apiserver/pkg/storage/value/encrypt/envelope/testing/v2"
++	kmsv2api "k8s.io/kms/apis/v2"
++	"k8s.io/kubernetes/test/integration/framework"
++)
++
++const (
++	aesGCMKey2Prefix = "k8s:enc:aesgcm:v1:key2:"
++	compressionKMS   = "compression-kms"
++
++	aesGCMKey1Provider = `    - aesgcm:
++        keys:
++        - name: key1
++          secret: c2VjcmV0IGlzIHNlY3VyZQ==
++`
++	aesCBCKey1Provider = `    - aescbc:
++        keys:
++        - name: key1
++          secret: c2VjcmV0IGlzIHNlY3VyZQ==
++`
++	// key2 writes and key1 still reads, the state of a cluster partway
++	// through rotating its aesgcm key.
++	aesGCMKey2PrimaryProvider = `    - aesgcm:
++        keys:
++        - name: key2
++          secret: cm90YXRlZCBrZXkgMTZiIQ==
++        - name: key1
++          secret: c2VjcmV0IGlzIHNlY3VyZQ==
++`
++	kmsv2Provider = `    - kms:
++        apiVersion: v2
++        name: ` + compressionKMS + `
++        endpoint: unix:///@` + compressionKMS + `.sock
++`
++)
++
++// encryptAtRest returns an EncryptionConfiguration that encrypts configmaps
++// and secrets with providers.
++func encryptAtRest(providers string) string {
++	return `
++kind: EncryptionConfiguration
++apiVersion: apiserver.config.k8s.io/v1
++resources:
++  - resources:
++    - configmaps
++    - secrets
++    providers:
++` + providers
++}
++
++// kmsv2Unsealer opens envelopes from the KMS v2 provider name. plugin unwraps
++// the DEK source that each envelope carries, and that opens the payload.
++func kmsv2Unsealer(plugin *kmsv2mock.Base64Plugin, name string) unSealSecret {
++	return func(ctx context.Context, cipherText []byte, dataCtx value.Context, _ apiserverv1.ProviderConfiguration) ([]byte, error) {
++		envelope := envelopekmsv2{providerName: name, useSeed: encryptionconfig.GetKDF(name)}
++		envelope.rawEnvelope = append([]byte(envelope.prefix()), cipherText...)
++		wrapped, err := envelope.cipherTextDEKSource()
++		if err != nil {
++			return nil, err
++		}
++		resp, err := plugin.Decrypt(ctx, &kmsv2api.DecryptRequest{Uid: string(uuid.NewUUID()), Ciphertext: wrapped})
++		if err != nil {
++			return nil, err
++		}
++		envelope.plainTextDEKSource = resp.Plaintext
++		return envelope.plainTextPayload(string(dataCtx.AuthenticatedData()))
++	}
++}
++
++// unsealRaw reads an object's value in testNamespace straight from etcd,
++// checks that it's encrypted under prefix, and returns what unseal decrypts
++// it to. unseal gets the first provider of the test's encryption config.
++func (e *transformTest) unsealRaw(t *testing.T, gr schema.GroupResource, name, prefix string, unseal unSealSecret) []byte {
++	t.Helper()
++	raw := e.rawValue(t, gr, testNamespace, name)
++	if !bytes.HasPrefix(raw, []byte(prefix)) {
++		t.Fatalf("%s %s is stored starting %q, want it encrypted under %q", gr.Resource, name, raw[:min(len(raw), len(prefix))], prefix)
++	}
++	config, err := e.getEncryptionConfig()
++	if err != nil {
++		t.Fatal(err)
++	}
++	dataCtx := value.DefaultContext(e.getETCDPathForResource(e.storageConfig.Prefix, gr.Group, gr.Resource, name, testNamespace))
++	plaintext, err := unseal(testContext(t), raw[len(prefix):], dataCtx, *config)
++	if err != nil {
++		t.Fatalf("failed to decrypt %s %s: %v", gr.Resource, name, err)
++	}
++	return plaintext
++}
++
++// TestStorageCompressionUnderEncryption checks that compression runs before
++// encryption: a configmap decrypts to a frame, while a secret, which '*.'
++// doesn't select, decrypts to bare protobuf.
++func TestStorageCompressionUnderEncryption(t *testing.T) {
++	policy := compressionConfig(compressionEntry("*.", "Deflate", ""))
++	tests := []struct {
++		name     string
++		provider string
++		prefix   string
++		unseal   unSealSecret
++		// kms, if set, names the mock KMS v2 plugin to start. Its unsealer
++		// replaces unseal.
++		kms string
++	}{
++		{name: "aesgcm", provider: aesGCMKey1Provider, prefix: aesGCMPrefix, unseal: unSealWithGCMTransformer},
++		{name: "aescbc", provider: aesCBCKey1Provider, prefix: aesCBCPrefix, unseal: unSealWithCBCTransformer},
++		{name: "kms v2", provider: kmsv2Provider, prefix: envelopekmsv2{providerName: compressionKMS}.prefix(), kms: compressionKMS},
++	}
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			unseal := tc.unseal
++			if tc.kms != "" {
++				unseal = kmsv2Unsealer(kmsv2mock.NewBase64Plugin(t, "@"+tc.kms+".sock"), tc.kms)
++			}
++			test, err := newTransformTest(t, transformTestConfig{
++				transformerConfigYAML: encryptAtRest(tc.provider),
++				extraFlags:            compressionFlags(t, policy, "1.38"),
++			})
++			if err != nil {
++				t.Fatalf("failed to start kube-apiserver: %v", err)
++			}
++			defer test.cleanUp()
++
++			cm := compressibleConfigMap("compressible")
++			test.mustCreateConfigMap(t, cm)
++			if got := formOf(test.unsealRaw(t, configMapsGVR.GroupResource(), cm.Name, tc.prefix, unseal)); got != formDeflate {
++				t.Errorf("configmap %s decrypts to %s, want %s", cm.Name, got, formDeflate)
++			}
++			test.wantConfigMapContent(t, cm)
++
++			ctx := testContext(t)
++			secrets := test.restClient.CoreV1().Secrets(testNamespace)
++			secret := &corev1.Secret{
++				ObjectMeta: metav1.ObjectMeta{Name: "compressible"},
++				Data:       map[string][]byte{"data": []byte(compressibleText(2400))},
++			}
++			if _, err := secrets.Create(ctx, secret, metav1.CreateOptions{}); err != nil {
++				t.Fatalf("failed to create secret %s: %v", secret.Name, err)
++			}
++			if got := formOf(test.unsealRaw(t, secretsGR, secret.Name, tc.prefix, unseal)); got != formUnframed {
++				t.Errorf("secret %s decrypts to %s, want %s", secret.Name, got, formUnframed)
++			}
++			got, err := secrets.Get(ctx, secret.Name, metav1.GetOptions{})
++			if err != nil {
++				t.Fatalf("failed to read secret %s: %v", secret.Name, err)
++			}
++			if !bytes.Equal(got.Data["data"], secret.Data["data"]) {
++				t.Errorf("secret %s read back with different data", secret.Name)
++			}
++		})
++	}
++}
++
++// TestStorageCompressionKeyRotation writes a compressed configmap under one
++// aesgcm key, then restarts with a second key in front of it and the same
++// compression policy. Only the encryption provider finds the old value stale,
++// and the update that rewrites it has to put the same kind of frame under the
++// new key.
++func TestStorageCompressionKeyRotation(t *testing.T) {
++	storageConfig := framework.SharedEtcd()
++	policy := compressionConfig(compressionEntry("configmaps", "Deflate", ""))
++	cm := compressibleConfigMap("rotated")
++	start := func(t *testing.T, providers string) *transformTest {
++		t.Helper()
++		test, err := newTransformTest(t, transformTestConfig{
++			transformerConfigYAML: encryptAtRest(providers),
++			storageConfig:         storageConfig,
++			extraFlags:            compressionFlags(t, policy, "1.38"),
++		})
++		if err != nil {
++			t.Fatalf("failed to start kube-apiserver: %v", err)
++		}
++		return test
++	}
++
++	if !t.Run("written under key1", func(t *testing.T) {
++		test := start(t, aesGCMKey1Provider)
++		defer test.cleanUp()
++		test.mustCreateConfigMap(t, cm)
++		if got := formOf(test.unsealRaw(t, configMapsGVR.GroupResource(), cm.Name, aesGCMPrefix, unSealWithGCMTransformer)); got != formDeflate {
++			t.Errorf("configmap %s decrypts to %s, want %s", cm.Name, got, formDeflate)
++		}
++	}) {
++		return
++	}
++
++	t.Run("key2 made primary", func(t *testing.T) {
++		test := start(t, aesGCMKey2PrimaryProvider)
++		defer test.cleanUp()
++		// The policy hasn't changed, so the framing half of the read never
++		// reports stale. Any rewrite here is the encryption provider's.
++		configMapRewrites := map[string]string{"resource": "configmaps"}
++		rewritesBefore := counterValue(t, rewritesNeededMetric, configMapRewrites)
++
++		// key1 still decrypts it, and a read alone doesn't write it back.
++		test.wantConfigMapContent(t, cm)
++		if raw := test.rawValue(t, configMapsGVR.GroupResource(), testNamespace, cm.Name); !bytes.HasPrefix(raw, []byte(aesGCMPrefix)) {
++			t.Errorf("reading configmap %s re-encrypted it, want it left under key1 until something writes it", cm.Name)
++		}
++		// The read reported key1's value stale, so the first no-op update rewrites
++		// it under key2. The compression layer frames it again on the way.
++		if !test.noOpUpdate(t, configMapsGVR, cm.Name) {
++			t.Errorf("the first no-op update of configmap %s kept its resource version, want key1's stale value rewritten", cm.Name)
++		}
++		// key2 is listed first, so unsealRaw decrypts with it.
++		if got := formOf(test.unsealRaw(t, configMapsGVR.GroupResource(), cm.Name, aesGCMKey2Prefix, unSealWithGCMTransformer)); got != formDeflate {
++			t.Errorf("configmap %s decrypts under key2 to %s, want %s", cm.Name, got, formDeflate)
++		}
++		// Now it's under the primary key and framed as the policy wants, so nothing
++		// is stale and the second no-op update writes nothing.
++		if test.noOpUpdate(t, configMapsGVR, cm.Name) {
++			t.Errorf("the second no-op update of configmap %s changed its resource version again", cm.Name)
++		}
++		test.wantConfigMapContent(t, cm)
++		// A flat counter shows the framing never asked for the rewrite.
++		if got := counterValue(t, rewritesNeededMetric, configMapRewrites); got != rewritesBefore {
++			t.Errorf("%s for configmaps went from %v to %v, want no framing rewrites", rewritesNeededMetric, rewritesBefore, got)
++		}
++	})
++}
+diff --git a/test/integration/controlplane/transformation/compression_transformation_test.go b/test/integration/controlplane/transformation/compression_transformation_test.go
+index 0d09e04b0eaa9..701c082eb96b5 100644
+--- a/test/integration/controlplane/transformation/compression_transformation_test.go
++++ b/test/integration/controlplane/transformation/compression_transformation_test.go
+@@ -47,6 +47,9 @@ const (
+ 
+ 	formatErrorsMetric         = "apiserver_storage_compression_format_errors_total"
+ 	unsupportedAlgorithmMetric = "apiserver_storage_compression_unsupported_algorithm_total"
++	operationsMetric           = "apiserver_storage_compression_operations_total"
++	rewritesNeededMetric       = "apiserver_storage_compression_rewrites_needed_total"
++	lastConfigInfoMetric       = "apiserver_storage_compression_last_config_info"
+ 
+ 	pinnedSecretNamespace = "storage-compression"
+ 	pinnedSecretName      = "pinned-deflate-frame"
+@@ -69,11 +72,28 @@ var (
+ 	castagnoli  = crc32.MakeTable(crc32.Castagnoli)
+ )
+ 
++// These mirror unexported constants in compression's format.go. A frame opens
++// with 0x00 "k8s", names its algorithm in byte 4 and keeps its CRC32C in bytes
++// 5-8, while a bare protobuf value opens with "k8s" 0x00.
++const (
++	frameMagic      = "\x00k8s"
++	protobufPrefix  = "k8s\x00"
++	crcOffset       = 5
++	frameHeaderSize = 9
++	algStored       = 0x00
++	algDeflate      = 0x01
++
++	// maxPlaintextBytes mirrors storagecompression.MaxPlaintextBytes, which is
++	// internal to k8s.io/apiserver. The policy never frames a value above it, and
++	// minSize has to be below it.
++	maxPlaintextBytes = 1536*1024 - 64*1024
++)
++
+ // sealFrame writes the CRC32C that compression's format.go defines into bytes
+ // 5-8, so a hand-built frame passes its checksum whatever else is wrong with it.
+ func sealFrame(frame []byte) []byte {
+-	crc := crc32.Update(crc32.Checksum(frame[:5], castagnoli), castagnoli, frame[9:])
+-	binary.LittleEndian.PutUint32(frame[5:9], crc)
++	crc := crc32.Update(crc32.Checksum(frame[:crcOffset], castagnoli), castagnoli, frame[frameHeaderSize:])
++	binary.LittleEndian.PutUint32(frame[crcOffset:frameHeaderSize], crc)
+ 	return frame
+ }
+ 
+@@ -92,7 +112,7 @@ func lyingLengthFrame(t *testing.T, plaintext []byte) []byte {
+ 	if err := zw.Close(); err != nil {
+ 		t.Fatal(err)
+ 	}
+-	frame := binary.AppendUvarint([]byte{0x00, 'k', '8', 's', 0x01, 0, 0, 0, 0}, uint64(len(plaintext)+1))
++	frame := binary.AppendUvarint(append([]byte(frameMagic), algDeflate, 0, 0, 0, 0), uint64(len(plaintext)+1))
+ 	return sealFrame(append(frame, stream.Bytes()...))
+ }
+ 
+@@ -111,17 +131,28 @@ func (e *transformTest) aesCBCTransformer(t *testing.T) value.Transformer {
+ 	return value.NewPrefixTransformers(nil, value.PrefixTransformer{Prefix: []byte(aesCBCPrefix), Transformer: aestransformer.NewCBCTransformer(block)})
+ }
+ 
+-// rawSecret returns the value etcd holds for a secret, or nil if there's none.
+-func (e *transformTest) rawSecret(t *testing.T, namespace, name string) []byte {
++// rawValue returns the value etcd holds at exactly this object's key, or nil if
++// there's none. readRawRecordFromETCD matches by prefix, so it also returns any
++// object whose name starts with this one's.
++func (e *transformTest) rawValue(t *testing.T, gr schema.GroupResource, namespace, name string) []byte {
+ 	t.Helper()
+-	resp, err := e.readRawRecordFromETCD(e.getETCDPathForResource(e.storageConfig.Prefix, "", "secrets", name, namespace))
++	key := e.getETCDPathForResource(e.storageConfig.Prefix, gr.Group, gr.Resource, name, namespace)
++	resp, err := e.readRawRecordFromETCD(key)
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
+-	if len(resp.Kvs) == 0 {
+-		return nil
++	for _, kv := range resp.Kvs {
++		if string(kv.Key) == key {
++			return kv.Value
++		}
+ 	}
+-	return resp.Kvs[0].Value
++	return nil
++}
++
++// rawSecret returns the value etcd holds for a secret, or nil if there's none.
++func (e *transformTest) rawSecret(t *testing.T, namespace, name string) []byte {
++	t.Helper()
++	return e.rawValue(t, secretsGR, namespace, name)
+ }
+ 
+ func (e *transformTest) plantSecret(t *testing.T, namespace, name string, v []byte) {
+@@ -131,28 +162,66 @@ func (e *transformTest) plantSecret(t *testing.T, namespace, name string, v []by
+ 	}
+ }
+ 
+-// secretsCounter returns a storage compression counter's value for secrets, or 0
+-// before its first sample. The test apiserver runs in this process and records
+-// into legacyregistry.
+-func secretsCounter(t *testing.T, name string) float64 {
++// metricSample is one series of a metric family.
++type metricSample struct {
++	labels map[string]string
++	value  float64
++}
++
++// gatherSamples returns all series of the given metric, with their labels.
++// All test apiservers in this process share legacyregistry, so a counter
++// includes what earlier apiservers recorded. Compare values before and after,
++// not absolutes.
++func gatherSamples(t *testing.T, name string) []metricSample {
+ 	t.Helper()
+ 	families, err := legacyregistry.DefaultGatherer.Gather()
+ 	if err != nil {
+ 		t.Fatal(err)
+ 	}
++	var samples []metricSample
+ 	for _, family := range families {
+ 		if family.GetName() != name {
+ 			continue
+ 		}
+ 		for _, m := range family.GetMetric() {
++			s := metricSample{labels: map[string]string{}, value: m.GetCounter().GetValue()}
++			if m.GetGauge() != nil {
++				s.value = m.GetGauge().GetValue()
++			}
+ 			for _, label := range m.GetLabel() {
+-				if label.GetName() == "resource" && label.GetValue() == secretsGR.String() {
+-					return m.GetCounter().GetValue()
+-				}
++				s.labels[label.GetName()] = label.GetValue()
++			}
++			samples = append(samples, s)
++		}
++	}
++	return samples
++}
++
++// counterValue adds up every series of counter name whose labels include all of
++// labels. It returns 0 if no series matches, which is also what a counter reads
++// before its first increment.
++func counterValue(t *testing.T, name string, labels map[string]string) float64 {
++	t.Helper()
++	var sum float64
++	for _, s := range gatherSamples(t, name) {
++		matches := true
++		for k, v := range labels {
++			if s.labels[k] != v {
++				matches = false
++				break
+ 			}
+ 		}
++		if matches {
++			sum += s.value
++		}
+ 	}
+-	return 0
++	return sum
++}
++
++// secretsCounter returns a storage compression counter's value for secrets.
++func secretsCounter(t *testing.T, name string) float64 {
++	t.Helper()
++	return counterValue(t, name, map[string]string{"resource": secretsGR.String()})
+ }
+ 
+ // TestIntactFramesAreNotCorruptObjects plants intact frames that can't be read: an
+@@ -170,7 +239,7 @@ func TestIntactFramesAreNotCorruptObjects(t *testing.T) {
+ 		{
+ 			namespace: "unknown-algorithm",
+ 			frame: func(*testing.T, []byte) []byte {
+-				return sealFrame([]byte{0x00, 'k', '8', 's', 0xfe, 0, 0, 0, 0})
++				return sealFrame(append([]byte(frameMagic), 0xfe, 0, 0, 0, 0))
+ 			},
+ 			wantCounter:  unsupportedAlgorithmMetric,
+ 			quietCounter: formatErrorsMetric,
+diff --git a/test/integration/controlplane/transformation/compression_write_test.go b/test/integration/controlplane/transformation/compression_write_test.go
+new file mode 100644
+index 0000000000000..a784fd95b4547
+--- /dev/null
++++ b/test/integration/controlplane/transformation/compression_write_test.go
+@@ -0,0 +1,323 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package transformation
++
++import (
++	"bytes"
++	"fmt"
++	"math/rand/v2"
++	"os"
++	"path/filepath"
++	"reflect"
++	"strings"
++	"testing"
++
++	corev1 "k8s.io/api/core/v1"
++	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/runtime/schema"
++	"k8s.io/client-go/dynamic"
++	"k8s.io/kubernetes/test/integration/framework"
++)
++
++// configMapsGVR is where the write-path tests store their objects.
++var configMapsGVR = gvr("", "v1", "configmaps")
++
++// storedForm is how a raw etcd value is laid out. It's a string so a failed
++// check says what it found.
++type storedForm string
++
++const (
++	formUnframed     storedForm = "unframed protobuf"
++	formUnframedJSON storedForm = "unframed JSON"
++	formDeflate      storedForm = "deflate frame"
++	formStoredFrame  storedForm = "stored frame"
++)
++
++func formOf(raw []byte) storedForm {
++	switch {
++	case len(raw) >= frameHeaderSize && bytes.HasPrefix(raw, []byte(frameMagic)) && raw[4] == algDeflate:
++		return formDeflate
++	case len(raw) >= frameHeaderSize && bytes.HasPrefix(raw, []byte(frameMagic)) && raw[4] == algStored:
++		return formStoredFrame
++	case bytes.HasPrefix(raw, []byte(protobufPrefix)):
++		return formUnframed
++	case bytes.HasPrefix(raw, []byte("{")):
++		// Custom resources are stored as JSON.
++		return formUnframedJSON
++	}
++	return storedForm(fmt.Sprintf("unrecognized value %q", raw[:min(len(raw), 16)]))
++}
++
++// compressionConfig returns a StorageCompressionConfiguration file made of
++// entries from compressionEntry.
++func compressionConfig(entries ...string) string {
++	return "apiVersion: apiserver.config.k8s.io/v1alpha1\nkind: StorageCompressionConfiguration\ncompressionResources:\n" + strings.Join(entries, "")
++}
++
++// compressionEntry returns one compressionResources entry. An empty minSize
++// leaves the field out, so the 1Ki default applies.
++func compressionEntry(resource, algorithm, minSize string) string {
++	entry := fmt.Sprintf("- resources: [%q]\n  algorithm: %s\n", resource, algorithm)
++	if minSize != "" {
++		entry += "  minSize: " + minSize + "\n"
++	}
++	return entry
++}
++
++// compressionFlags writes config to a file and returns the flags that load it.
++// A file that compresses anything needs a min compatibility version of 1.38 or
++// later to start.
++func compressionFlags(t *testing.T, config, minCompatibilityVersion string) []string {
++	t.Helper()
++	path := filepath.Join(t.TempDir(), "storage-compression.yaml")
++	if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	return []string{"--storage-compression-config=" + path, "--min-compatibility-version=" + minCompatibilityVersion}
++}
++
++// compressibleText returns n bytes of repeated text, which DEFLATE squeezes
++// almost all of the way out.
++func compressibleText(n int) string {
++	const unit = "compress me "
++	return strings.Repeat(unit, n/len(unit)+1)[:n]
++}
++
++// compressibleConfigMap holds 2400 bytes of repeated text, well above the
++// default 1Ki floor.
++func compressibleConfigMap(name string) *corev1.ConfigMap {
++	return &corev1.ConfigMap{
++		ObjectMeta: metav1.ObjectMeta{Name: name},
++		Data:       map[string]string{"data": compressibleText(2400)},
++	}
++}
++
++// incompressibleConfigMap holds 4KiB of random bytes, which DEFLATE can't
++// shrink. The seed is fixed so a failure reproduces.
++func incompressibleConfigMap(name string) *corev1.ConfigMap {
++	blob := make([]byte, 4096)
++	_, _ = rand.NewChaCha8([32]byte{}).Read(blob) // ChaCha8's Read never fails.
++	return &corev1.ConfigMap{
++		ObjectMeta: metav1.ObjectMeta{Name: name},
++		BinaryData: map[string][]byte{"blob": blob},
++	}
++}
++
++func (e *transformTest) mustCreateConfigMap(t *testing.T, cm *corev1.ConfigMap) {
++	t.Helper()
++	if _, err := e.restClient.CoreV1().ConfigMaps(testNamespace).Create(testContext(t), cm, metav1.CreateOptions{}); err != nil {
++		t.Fatalf("failed to create configmap %s: %v", cm.Name, err)
++	}
++}
++
++// wantForm reads the raw etcd value of object name in testNamespace and checks
++// that it's stored as want.
++func (e *transformTest) wantForm(t *testing.T, gvr schema.GroupVersionResource, name string, want storedForm) {
++	t.Helper()
++	if got := formOf(e.rawValue(t, gvr.GroupResource(), testNamespace, name)); got != want {
++		t.Errorf("%s %s is stored as %s, want %s", gvr.Resource, name, got, want)
++	}
++}
++
++// wantConfigMapContent reads want back through the apiserver and checks that it
++// still holds what the client sent.
++func (e *transformTest) wantConfigMapContent(t *testing.T, want *corev1.ConfigMap) {
++	t.Helper()
++	got, err := e.restClient.CoreV1().ConfigMaps(testNamespace).Get(testContext(t), want.Name, metav1.GetOptions{})
++	if err != nil {
++		t.Fatalf("failed to read configmap %s: %v", want.Name, err)
++	}
++	if !reflect.DeepEqual(got.Data, want.Data) || !reflect.DeepEqual(got.BinaryData, want.BinaryData) {
++		t.Errorf("configmap %s read back with different data", want.Name)
++	}
++}
++
++// noOpUpdate puts object name in testNamespace back unchanged and reports
++// whether its resource version moved. The store skips writing an unchanged
++// object unless its read reported the stored value stale.
++func (e *transformTest) noOpUpdate(t *testing.T, gvr schema.GroupVersionResource, name string) bool {
++	t.Helper()
++	ctx := testContext(t)
++	objects := dynamic.NewForConfigOrDie(e.kubeAPIServer.ClientConfig).Resource(gvr).Namespace(testNamespace)
++	obj, err := objects.Get(ctx, name, metav1.GetOptions{})
++	if err != nil {
++		t.Fatalf("failed to read %s %s: %v", gvr.Resource, name, err)
++	}
++	updated, err := objects.Update(ctx, obj, metav1.UpdateOptions{})
++	if err != nil {
++		t.Fatalf("failed to update %s %s: %v", gvr.Resource, name, err)
++	}
++	return updated.GetResourceVersion() != obj.GetResourceVersion()
++}
++
++// wantRewriteOnce makes two no-op updates of object name. The first has to
++// rewrite it as want and the second has to leave it alone, since a migration
++// that doesn't converge rewrites the value on every update.
++func (e *transformTest) wantRewriteOnce(t *testing.T, gvr schema.GroupVersionResource, name string, want storedForm) {
++	t.Helper()
++	if !e.noOpUpdate(t, gvr, name) {
++		t.Errorf("the first no-op update of %s %s kept its resource version, want a rewrite", gvr.Resource, name)
++	}
++	e.wantForm(t, gvr, name, want)
++	if e.noOpUpdate(t, gvr, name) {
++		t.Errorf("the second no-op update of %s %s changed its resource version again", gvr.Resource, name)
++	}
++}
++
++// TestStorageCompressionWritePath stores configmaps under a policy that
++// compresses them from the default 1Ki up, then checks each raw etcd value and
++// reads the object back through the apiserver.
++func TestStorageCompressionWritePath(t *testing.T) {
++	config := compressionConfig(compressionEntry("configmaps", "Deflate", ""))
++	tests := []struct {
++		name      string
++		configMap *corev1.ConfigMap
++		want      storedForm
++	}{
++		{
++			name:      "compressible value above the floor",
++			configMap: compressibleConfigMap("compressible"),
++			want:      formDeflate,
++		},
++		{
++			name:      "incompressible value above the floor",
++			configMap: incompressibleConfigMap("incompressible"),
++			want:      formStoredFrame,
++		},
++		{
++			name:      "value below the floor",
++			configMap: &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: "small"}, Data: map[string]string{configMapKey: configMapVal}},
++			want:      formUnframed,
++		},
++	}
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			test, err := newTransformTest(t, transformTestConfig{extraFlags: compressionFlags(t, config, "1.38")})
++			if err != nil {
++				t.Fatalf("failed to start kube-apiserver: %v", err)
++			}
++			defer test.cleanUp()
++			test.mustCreateConfigMap(t, tc.configMap)
++			raw := test.rawValue(t, configMapsGVR.GroupResource(), testNamespace, tc.configMap.Name)
++			if got := formOf(raw); got != tc.want {
++				t.Fatalf("stored as %s, want %s", got, tc.want)
++			}
++			switch tc.want {
++			case formDeflate:
++				// A frame smaller than the data it holds shows DEFLATE ran, not just the framing.
++				if size := len(tc.configMap.Data["data"]); len(raw) >= size {
++					t.Errorf("the frame is %d bytes, want fewer than the %d bytes of data in it", len(raw), size)
++				}
++			case formStoredFrame:
++				// A stored frame's body is the serialized object, unchanged.
++				if !bytes.HasPrefix(raw[frameHeaderSize:], []byte(protobufPrefix)) {
++					t.Errorf("the stored frame's body starts %q, want the protobuf prefix", raw[frameHeaderSize:min(len(raw), frameHeaderSize+8)])
++				}
++			}
++			test.wantConfigMapContent(t, tc.configMap)
++		})
++	}
++}
++
++// TestStorageCompressionPolicyChanges runs four apiservers in turn against the
++// same etcd data: no configuration file, configmaps compressed, the file
++// removed, and configmaps compressed again. A read never needs the policy that
++// wrote the value, and a value changes form only when something rewrites it.
++func TestStorageCompressionPolicyChanges(t *testing.T) {
++	storageConfig := framework.SharedEtcd()
++	compress := compressionConfig(compressionEntry("configmaps", "Deflate", ""))
++	legacy := compressibleConfigMap("legacy")
++	fresh := compressibleConfigMap("fresh")
++	random := incompressibleConfigMap("random")
++	all := []*corev1.ConfigMap{legacy, fresh, random}
++
++	start := func(t *testing.T, flags []string) *transformTest {
++		t.Helper()
++		test, err := newTransformTest(t, transformTestConfig{storageConfig: storageConfig, extraFlags: flags})
++		if err != nil {
++			t.Fatalf("failed to start kube-apiserver: %v", err)
++		}
++		return test
++	}
++
++	// Each run checks what the one before it stored, so stop at the first failure.
++	if !t.Run("no configuration file", func(t *testing.T) {
++		test := start(t, nil)
++		defer test.cleanUp()
++		// A policy would frame legacy, so plain protobuf here means the write path is off.
++		test.mustCreateConfigMap(t, legacy)
++		test.wantForm(t, configMapsGVR, legacy.Name, formUnframed)
++	}) {
++		return
++	}
++
++	if !t.Run("compression enabled", func(t *testing.T) {
++		test := start(t, compressionFlags(t, compress, "1.38"))
++		defer test.cleanUp()
++		// Turning the policy on doesn't touch legacy until something writes it.
++		test.wantConfigMapContent(t, legacy)
++		test.wantForm(t, configMapsGVR, legacy.Name, formUnframed)
++		test.mustCreateConfigMap(t, fresh)
++		test.mustCreateConfigMap(t, random)
++		test.wantForm(t, configMapsGVR, fresh.Name, formDeflate)
++		test.wantForm(t, configMapsGVR, random.Name, formStoredFrame)
++		test.wantRewriteOnce(t, configMapsGVR, legacy.Name, formDeflate)
++		test.wantConfigMapContent(t, legacy)
++	}) {
++		return
++	}
++
++	if !t.Run("configuration file removed", func(t *testing.T) {
++		test := start(t, nil)
++		defer test.cleanUp()
++		// Frames still read with no policy at all, and reading them rewrites nothing.
++		for _, cm := range all {
++			test.wantConfigMapContent(t, cm)
++		}
++		test.wantForm(t, configMapsGVR, legacy.Name, formDeflate)
++		test.wantForm(t, configMapsGVR, fresh.Name, formDeflate)
++		test.wantForm(t, configMapsGVR, random.Name, formStoredFrame)
++		test.wantRewriteOnce(t, configMapsGVR, fresh.Name, formUnframed)
++		test.wantRewriteOnce(t, configMapsGVR, random.Name, formUnframed)
++		for _, cm := range all {
++			test.wantConfigMapContent(t, cm)
++		}
++		// Nothing has written legacy since the policy went away, so it's still a frame.
++		test.wantForm(t, configMapsGVR, legacy.Name, formDeflate)
++	}) {
++		return
++	}
++
++	t.Run("compression enabled again", func(t *testing.T) {
++		test := start(t, compressionFlags(t, compress, "1.38"))
++		defer test.cleanUp()
++		// legacy is already stored the way the policy writes it, so there's nothing to rewrite.
++		test.wantForm(t, configMapsGVR, legacy.Name, formDeflate)
++		if test.noOpUpdate(t, configMapsGVR, legacy.Name) {
++			t.Errorf("a no-op update of configmap %s changed its resource version, but it was already a frame", legacy.Name)
++		}
++		test.wantForm(t, configMapsGVR, fresh.Name, formUnframed)
++		test.wantRewriteOnce(t, configMapsGVR, fresh.Name, formDeflate)
++		// DEFLATE can't shrink random, so it settles in a stored frame rather than
++		// being rewritten on every update.
++		test.wantForm(t, configMapsGVR, random.Name, formUnframed)
++		test.wantRewriteOnce(t, configMapsGVR, random.Name, formStoredFrame)
++		for _, cm := range all {
++			test.wantConfigMapContent(t, cm)
++		}
++	})
++}

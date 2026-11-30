@@ -1,0 +1,1228 @@
+diff --git a/hack/tools/instrumentation/documentation/documentation-list.yaml b/hack/tools/instrumentation/documentation/documentation-list.yaml
+index a0400ecc57cc8..7971e15cc6c23 100644
+--- a/hack/tools/instrumentation/documentation/documentation-list.yaml
++++ b/hack/tools/instrumentation/documentation/documentation-list.yaml
+@@ -4324,10 +4324,14 @@
+     endpoint: /metrics
+ - name: pod_infeasible_resizes_total
+   subsystem: kubelet
+-  help: Number of infeasible resizes for pods.
++  help: Number of infeasible resizes for pods. Labels 'container_resources' and 'pod_resources'
++    report whether the resize changes container-level and pod-level spec resources,
++    respectively.
+   type: Counter
+   stabilityLevel: ALPHA
+   labels:
++  - container_resources
++  - pod_resources
+   - reason_detail
+   componentEndpoints:
+   - component: kubelet
+@@ -4359,6 +4363,21 @@
+   componentEndpoints:
+   - component: kubelet
+     endpoint: /metrics
++- name: pod_requested_resizes_total
++  subsystem: kubelet
++  help: Number of requested resizes, counted at the pod level. Different resources
++    on the same pod are counted separately. The 'requirement' label refers to 'requests'
++    or 'limits'; the 'operation' label can be one of 'add', 'remove', 'increase' or
++    'decrease'.
++  type: Counter
++  stabilityLevel: ALPHA
++  labels:
++  - operation
++  - requirement
++  - resource
++  componentEndpoints:
++  - component: kubelet
++    endpoint: /metrics
+ - name: pod_requests_get_total
+   subsystem: kubelet
+   help: Number of requests to the PodsAPI Get endpoint. Broken down by server api
+@@ -4409,10 +4428,14 @@
+     endpoint: /metrics
+ - name: pod_resize_duration_milliseconds
+   subsystem: kubelet
+-  help: Duration in milliseconds to actuate a pod resize
++  help: Duration in milliseconds to actuate a pod resize. Label 'container_resources'
++    reports whether container resources were updated in-place; label 'pod_resources'
++    reports whether effective pod cgroup resources were updated.
+   type: Histogram
+   stabilityLevel: ALPHA
+   labels:
++  - container_resources
++  - pod_resources
+   - success
+   buckets:
+   - 10
+diff --git a/pkg/kubelet/allocation/allocation_manager.go b/pkg/kubelet/allocation/allocation_manager.go
+index 6ebb9db6ede0f..994e1c0c8d09c 100644
+--- a/pkg/kubelet/allocation/allocation_manager.go
++++ b/pkg/kubelet/allocation/allocation_manager.go
+@@ -627,7 +627,9 @@ func (m *manager) handlePendingAllocation(ctx context.Context, pod *v1.Pod) (lif
+ 		return lifecycle.PodAdmitResult{Admit: true}, false, nil
+ 	}
+ 
+-	resizeRequested := isResizeRequested(pod, allocatedPod)
++	containerResizeRequested := isContainerResizeRequested(pod, allocatedPod)
++	podResizeRequested := isPodResizeRequested(pod, allocatedPod)
++	resizeRequested := containerResizeRequested || podResizeRequested || IsMemoryBackedVolumeResizeRequested(pod, allocatedPod)
+ 	dynamicContainers := utilfeature.DefaultFeatureGate.Enabled(features.DynamicContainers)
+ 	dynamicVolumes := utilfeature.DefaultFeatureGate.Enabled(features.DynamicNodeLocalEphemeralVolumes)
+ 	if !resizeRequested && !dynamicContainers && !dynamicVolumes {
+@@ -691,7 +693,7 @@ func (m *manager) handlePendingAllocation(ctx context.Context, pod *v1.Pod) (lif
+ 			reason = v1.PodReasonInfeasible
+ 			// podResizesAdmitHandler counts its own rejections with a more specific reason.
+ 			if resizeRequested && result.Reason != v1.PodReasonInfeasible {
+-				metrics.PodInfeasibleResizes.WithLabelValues(result.Reason).Inc()
++				recordInfeasibleResize(result.Reason, containerResizeRequested, podResizeRequested)
+ 			}
+ 		}
+ 		if m.statusManager.SetPodResizePendingCondition(pod.UID, reason, result.Message, pod.Generation) {
+@@ -714,14 +716,15 @@ func containerHasResources(c *v1.Container) bool {
+ 	return len(c.Resources.Requests) > 0 || len(c.Resources.Limits) > 0
+ }
+ 
+-// isResizeRequested returns whether the desired pod asks for a change to the resources of its
+-// containers, to its pod-level resources, or to the size limit of one of its memory-backed emptyDir
+-// volumes. With DynamicContainers, adding or removing a main container that has resources is a
+-// resize too. Any other field that is gated on allocation can differ too, but that is not a resize.
+-func isResizeRequested(desired, allocated *v1.Pod) bool {
+-	if !apiequality.Semantic.DeepEqual(desired.Spec.Resources, allocated.Spec.Resources) {
+-		return true
+-	}
++// isPodResizeRequested returns whether the desired pod asks for a change to its pod-level resources.
++func isPodResizeRequested(desired, allocated *v1.Pod) bool {
++	return !apiequality.Semantic.DeepEqual(desired.Spec.Resources, allocated.Spec.Resources)
++}
++
++// isContainerResizeRequested returns whether the desired pod asks for a change to the resources of
++// its containers. With DynamicContainers, adding or removing a main container that has resources is
++// a container resize too.
++func isContainerResizeRequested(desired, allocated *v1.Pod) bool {
+ 	// TODO(KEP-5972): Report rejected container additions and removals (e.g. by NodeDeclaredFeatures
+ 	// when DynamicContainers is disabled) as PodResizePending, and consider classifying them as
+ 	// resizes only when the effective pod-level resources change. The add/remove constraints (swap,
+@@ -737,7 +740,7 @@ func isResizeRequested(desired, allocated *v1.Pod) bool {
+ 			return true
+ 		}
+ 	}
+-	return IsMemoryBackedVolumeResizeRequested(desired, allocated)
++	return false
+ }
+ 
+ // canAdmitPod determines if a pod can be admitted, and gives a reason if it
+diff --git a/pkg/kubelet/allocation/allocation_manager_test.go b/pkg/kubelet/allocation/allocation_manager_test.go
+index 8358e38fe6943..e632cc794bbd5 100644
+--- a/pkg/kubelet/allocation/allocation_manager_test.go
++++ b/pkg/kubelet/allocation/allocation_manager_test.go
+@@ -660,41 +660,45 @@ func TestUpdatePodFromAllocationPending(t *testing.T) {
+ 		// pending is whether the change is pending for a pod that is stored as a whole, whichever the
+ 		// feature gates.
+ 		pending bool
+-		// resize is whether the change is a resize of a container, of the pod or of a memory-backed
+-		// volume, whichever the feature gates.
+-		resize bool
++		// containerResize, podResize, and volumeResize report which kind of resize the change is,
++		// whichever the feature gates.
++		containerResize, podResize, volumeResize bool
+ 	}{
+-		{"no change", func(pod, allocated *v1.Pod) {}, never, false, false},
+-		{"container resources", func(pod, allocated *v1.Pod) { pod.Spec.Containers[0].Resources = cpu("400m") }, always, true, true},
+-		{"init container resources", func(pod, allocated *v1.Pod) { pod.Spec.InitContainers[0].Resources = cpu("400m") }, always, true, true},
+-		{"sidecar resources", func(pod, allocated *v1.Pod) { pod.Spec.InitContainers[1].Resources = cpu("400m") }, always, true, true},
+-		{"container missing from the allocated pod", func(pod, allocated *v1.Pod) { allocated.Spec.Containers = nil }, never, true, false},
+-		{"pod-level resources", func(pod, allocated *v1.Pod) { pod.Spec.Resources = new(cpu("2")) }, withPodLevelGate, true, true},
+-		{"pod-level resources removed", func(pod, allocated *v1.Pod) { pod.Spec.Resources = nil }, withPodLevelGate, true, true},
++		{"no change", func(pod, allocated *v1.Pod) {}, never, false, false, false, false},
++		{"container resources", func(pod, allocated *v1.Pod) { pod.Spec.Containers[0].Resources = cpu("400m") }, always, true, true, false, false},
++		{"init container resources", func(pod, allocated *v1.Pod) { pod.Spec.InitContainers[0].Resources = cpu("400m") }, always, true, true, false, false},
++		{"sidecar resources", func(pod, allocated *v1.Pod) { pod.Spec.InitContainers[1].Resources = cpu("400m") }, always, true, true, false, false},
++		{"container missing from the allocated pod", func(pod, allocated *v1.Pod) { allocated.Spec.Containers = nil }, never, true, false, false, false},
++		{"pod-level resources", func(pod, allocated *v1.Pod) { pod.Spec.Resources = new(cpu("2")) }, withPodLevelGate, true, false, true, false},
++		{"pod-level resources removed", func(pod, allocated *v1.Pod) { pod.Spec.Resources = nil }, withPodLevelGate, true, false, true, false},
++		{"pod-level and container resources", func(pod, allocated *v1.Pod) {
++			pod.Spec.Resources = new(cpu("2"))
++			pod.Spec.Containers[0].Resources = cpu("400m")
++		}, always, true, true, true, false},
+ 		{"memory-backed emptyDir limit", func(pod, allocated *v1.Pod) {
+ 			pod.Spec.Volumes[0].EmptyDir.SizeLimit = new(resource.MustParse("128Mi"))
+-		}, withMemoryBackedGate, true, true},
++		}, withMemoryBackedGate, true, false, false, true},
+ 		{"memory-backed emptyDir limit in another unit", func(pod, allocated *v1.Pod) {
+ 			pod.Spec.Volumes[0].EmptyDir.SizeLimit = new(resource.MustParse("65536Ki"))
+-		}, never, false, false},
++		}, never, false, false, false, false},
+ 		{"disk-backed emptyDir limit", func(pod, allocated *v1.Pod) {
+ 			pod.Spec.Volumes[1].EmptyDir.SizeLimit = new(resource.MustParse("128Mi"))
+-		}, never, true, false},
+-		{"emptyDir limit removed", func(pod, allocated *v1.Pod) { pod.Spec.Volumes[0].EmptyDir.SizeLimit = nil }, withMemoryBackedGate, true, true},
++		}, never, true, false, false, false},
++		{"emptyDir limit removed", func(pod, allocated *v1.Pod) { pod.Spec.Volumes[0].EmptyDir.SizeLimit = nil }, withMemoryBackedGate, true, false, false, true},
+ 		{"emptyDir limit added", func(pod, allocated *v1.Pod) {
+ 			pod.Spec.Volumes[2].EmptyDir.SizeLimit = new(resource.MustParse("64Mi"))
+-		}, never, true, true},
+-		{"volume missing from the allocated pod", func(pod, allocated *v1.Pod) { allocated.Spec.Volumes = nil }, never, true, false},
++		}, never, true, false, false, true},
++		{"volume missing from the allocated pod", func(pod, allocated *v1.Pod) { allocated.Spec.Volumes = nil }, never, true, false, false, false},
+ 		{"memory-backed emptyDir limit with added volume", func(pod, allocated *v1.Pod) {
+ 			pod.Spec.Volumes[0].EmptyDir.SizeLimit = new(resource.MustParse("128Mi"))
+ 			pod.Spec.Volumes = append([]v1.Volume{{Name: "added-vol", VolumeSource: v1.VolumeSource{EmptyDir: &v1.EmptyDirVolumeSource{}}}}, pod.Spec.Volumes...)
+-		}, withMemoryBackedGate, true, true},
+-		{"pod field that is not a resource", func(pod, allocated *v1.Pod) { pod.Spec.HostUsers = new(false) }, never, true, false},
+-		{"container field that is not a resource", func(pod, allocated *v1.Pod) { pod.Spec.Containers[0].Command = []string{"new"} }, never, true, false},
++		}, withMemoryBackedGate, true, false, false, true},
++		{"pod field that is not a resource", func(pod, allocated *v1.Pod) { pod.Spec.HostUsers = new(false) }, never, true, false, false, false},
++		{"container field that is not a resource", func(pod, allocated *v1.Pod) { pod.Spec.Containers[0].Command = []string{"new"} }, never, true, false, false, false},
+ 		{"passthrough fields", func(pod, allocated *v1.Pod) {
+ 			pod.Spec.Tolerations = []v1.Toleration{{Key: "key", Operator: v1.TolerationOpExists}}
+ 			pod.Spec.Containers[0].Image = "new"
+-		}, never, false, false},
++		}, never, false, false, false, false},
+ 	}
+ 
+ 	for _, test := range tests {
+@@ -714,7 +718,9 @@ func TestUpdatePodFromAllocationPending(t *testing.T) {
+ 					require.NoError(t, m.allocated.SetPod(logger, allocated))
+ 					allocatedPod, pending := m.UpdatePodFromAllocation(pod)
+ 					assert.Equal(t, test.pending, pending, "pending")
+-					assert.Equal(t, test.resize, isResizeRequested(pod, allocatedPod), "resize")
++					assert.Equal(t, test.containerResize, isContainerResizeRequested(pod, allocatedPod), "container resize")
++					assert.Equal(t, test.podResize, isPodResizeRequested(pod, allocatedPod), "pod resize")
++					assert.Equal(t, test.volumeResize, IsMemoryBackedVolumeResizeRequested(pod, allocatedPod), "volume resize")
+ 				})
+ 			}
+ 		}
+@@ -827,7 +833,9 @@ func TestUpdatePodFromAllocationDynamicContainers(t *testing.T) {
+ 				test.change(pod)
+ 				allocatedPod, pending := m.UpdatePodFromAllocation(pod)
+ 				assert.Equal(t, test.pending[gate], pending, "pending")
+-				assert.Equal(t, test.resize[gate], isResizeRequested(pod, allocatedPod), "resize")
++				assert.Equal(t, test.resize[gate], isContainerResizeRequested(pod, allocatedPod), "container resize")
++				assert.False(t, isPodResizeRequested(pod, allocatedPod), "pod resize")
++				assert.False(t, IsMemoryBackedVolumeResizeRequested(pod, allocatedPod), "volume resize")
+ 				if pending {
+ 					assert.Equal(t, newPod().Spec, allocatedPod.Spec, "allocated spec")
+ 				}
+@@ -1925,9 +1933,9 @@ func TestRetryPendingResizesWithSwap(t *testing.T) {
+ 				},
+ 			},
+ 			expectedMetrics: `
+-			    # HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods.
++				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods. Labels 'container_resources' and 'pod_resources' report whether the resize changes container-level and pod-level spec resources, respectively.
+ 				# TYPE kubelet_pod_infeasible_resizes_total counter
+-				kubelet_pod_infeasible_resizes_total{reason_detail="swap_limitation"} 1
++				kubelet_pod_infeasible_resizes_total{container_resources="true",pod_resources="false",reason_detail="swap_limitation"} 1
+ 			`,
+ 		},
+ 	}
+@@ -2077,9 +2085,9 @@ func TestRetryPendingPodLevelResizesWithSwap(t *testing.T) {
+ 				},
+ 			},
+ 			expectedMetrics: `
+-				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods.
++				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods. Labels 'container_resources' and 'pod_resources' report whether the resize changes container-level and pod-level spec resources, respectively.
+ 				# TYPE kubelet_pod_infeasible_resizes_total counter
+-				kubelet_pod_infeasible_resizes_total{reason_detail="swap_limitation"} 1
++				kubelet_pod_infeasible_resizes_total{container_resources="false",pod_resources="true",reason_detail="swap_limitation"} 1
+ 			`,
+ 		},
+ 		{
+@@ -2118,9 +2126,9 @@ func TestRetryPendingPodLevelResizesWithSwap(t *testing.T) {
+ 				},
+ 			},
+ 			expectedMetrics: `
+-				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods.
++				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods. Labels 'container_resources' and 'pod_resources' report whether the resize changes container-level and pod-level spec resources, respectively.
+ 				# TYPE kubelet_pod_infeasible_resizes_total counter
+-				kubelet_pod_infeasible_resizes_total{reason_detail="swap_limitation"} 1
++				kubelet_pod_infeasible_resizes_total{container_resources="false",pod_resources="true",reason_detail="swap_limitation"} 1
+ 			`,
+ 		},
+ 		{
+@@ -2144,9 +2152,9 @@ func TestRetryPendingPodLevelResizesWithSwap(t *testing.T) {
+ 				},
+ 			},
+ 			expectedMetrics: `
+-				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods.
++				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods. Labels 'container_resources' and 'pod_resources' report whether the resize changes container-level and pod-level spec resources, respectively.
+ 				# TYPE kubelet_pod_infeasible_resizes_total counter
+-				kubelet_pod_infeasible_resizes_total{reason_detail="swap_limitation"} 1
++				kubelet_pod_infeasible_resizes_total{container_resources="false",pod_resources="true",reason_detail="swap_limitation"} 1
+ 			`,
+ 		},
+ 		{
+@@ -2170,9 +2178,9 @@ func TestRetryPendingPodLevelResizesWithSwap(t *testing.T) {
+ 				},
+ 			},
+ 			expectedMetrics: `
+-				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods.
++				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods. Labels 'container_resources' and 'pod_resources' report whether the resize changes container-level and pod-level spec resources, respectively.
+ 				# TYPE kubelet_pod_infeasible_resizes_total counter
+-				kubelet_pod_infeasible_resizes_total{reason_detail="swap_limitation"} 1
++				kubelet_pod_infeasible_resizes_total{container_resources="false",pod_resources="true",reason_detail="swap_limitation"} 1
+ 			`,
+ 		},
+ 		{
+@@ -2263,9 +2271,9 @@ func TestRetryPendingPodLevelResizesWithSwap(t *testing.T) {
+ 				},
+ 			},
+ 			expectedMetrics: `
+-				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods.
++				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods. Labels 'container_resources' and 'pod_resources' report whether the resize changes container-level and pod-level spec resources, respectively.
+ 				# TYPE kubelet_pod_infeasible_resizes_total counter
+-				kubelet_pod_infeasible_resizes_total{reason_detail="plr_feature_gate_off"} 1
++				kubelet_pod_infeasible_resizes_total{container_resources="false",pod_resources="true",reason_detail="plr_feature_gate_off"} 1
+ 			`,
+ 		},
+ 		{
+@@ -2290,9 +2298,9 @@ func TestRetryPendingPodLevelResizesWithSwap(t *testing.T) {
+ 				},
+ 			},
+ 			expectedMetrics: `
+-				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods.
++				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods. Labels 'container_resources' and 'pod_resources' report whether the resize changes container-level and pod-level spec resources, respectively.
+ 				# TYPE kubelet_pod_infeasible_resizes_total counter
+-				kubelet_pod_infeasible_resizes_total{reason_detail="swap_limitation"} 1
++				kubelet_pod_infeasible_resizes_total{container_resources="false",pod_resources="true",reason_detail="swap_limitation"} 1
+ 			`,
+ 		},
+ 	}
+@@ -3066,9 +3074,9 @@ func TestRetryPendingResizesDynamicContainersPodLevelExclusiveResources(t *testi
+ 			expectedMetrics := ""
+ 			if tc.expectMetric {
+ 				expectedMetrics = `
+-				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods.
++				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods. Labels 'container_resources' and 'pod_resources' report whether the resize changes container-level and pod-level spec resources, respectively.
+ 				# TYPE kubelet_pod_infeasible_resizes_total counter
+-				kubelet_pod_infeasible_resizes_total{reason_detail="guaranteed_pod_level_resources_exclusive_allocation"} 1
++				kubelet_pod_infeasible_resizes_total{container_resources="true",pod_resources="false",reason_detail="guaranteed_pod_level_resources_exclusive_allocation"} 1
+ 				`
+ 			}
+ 			assert.NoError(t, testutil.GatherAndCompare(
+@@ -3120,29 +3128,36 @@ func TestRetryPendingResizesPodLevelResourcesExclusiveCPUs(t *testing.T) {
+ 		podLevelResourceManagersDisabled bool
+ 		cpuManagerPolicyNone             bool
+ 		expectInfeasible                 bool
++		expectContainerResources         bool
++		expectPodResources               bool
+ 	}{{
+-		name:             "container with exclusive CPUs scaled up",
+-		change:           func(pod *v1.Pod) { setCPU(&pod.Spec.Containers[exclusive].Resources, "2", "2") },
+-		expectInfeasible: true,
++		name:                     "container with exclusive CPUs scaled up",
++		change:                   func(pod *v1.Pod) { setCPU(&pod.Spec.Containers[exclusive].Resources, "2", "2") },
++		expectInfeasible:         true,
++		expectContainerResources: true,
+ 	}, {
+-		name:             "container with exclusive CPUs resized to a non-integral CPU request",
+-		change:           func(pod *v1.Pod) { setCPU(&pod.Spec.Containers[exclusive].Resources, "1500m", "1500m") },
+-		expectInfeasible: true,
++		name:                     "container with exclusive CPUs resized to a non-integral CPU request",
++		change:                   func(pod *v1.Pod) { setCPU(&pod.Spec.Containers[exclusive].Resources, "1500m", "1500m") },
++		expectInfeasible:         true,
++		expectContainerResources: true,
+ 	}, {
+-		name:             "CPU limit of a container with exclusive CPUs raised above its request",
+-		change:           func(pod *v1.Pod) { setCPU(&pod.Spec.Containers[exclusive].Resources, "1", "2") },
+-		expectInfeasible: true,
++		name:                     "CPU limit of a container with exclusive CPUs raised above its request",
++		change:                   func(pod *v1.Pod) { setCPU(&pod.Spec.Containers[exclusive].Resources, "1", "2") },
++		expectInfeasible:         true,
++		expectContainerResources: true,
+ 	}, {
+-		name:             "memory limit of a container with exclusive CPUs raised above its request",
+-		change:           func(pod *v1.Pod) { setMemory(&pod.Spec.Containers[exclusive].Resources, "1Gi", "2Gi") },
+-		expectInfeasible: true,
++		name:                     "memory limit of a container with exclusive CPUs raised above its request",
++		change:                   func(pod *v1.Pod) { setMemory(&pod.Spec.Containers[exclusive].Resources, "1Gi", "2Gi") },
++		expectInfeasible:         true,
++		expectContainerResources: true,
+ 	}, {
+ 		name:   "memory request and limit of a container with exclusive CPUs resized",
+ 		change: func(pod *v1.Pod) { setMemory(&pod.Spec.Containers[exclusive].Resources, "2Gi", "2Gi") },
+ 	}, {
+-		name:             "container with shared CPUs resized to an integral CPU request",
+-		change:           func(pod *v1.Pod) { setCPU(&pod.Spec.Containers[shared].Resources, "1", "1") },
+-		expectInfeasible: true,
++		name:                     "container with shared CPUs resized to an integral CPU request",
++		change:                   func(pod *v1.Pod) { setCPU(&pod.Spec.Containers[shared].Resources, "1", "1") },
++		expectInfeasible:         true,
++		expectContainerResources: true,
+ 	}, {
+ 		name:   "container with shared CPUs resized to a non-integral CPU request",
+ 		change: func(pod *v1.Pod) { setCPU(&pod.Spec.Containers[shared].Resources, "700m", "700m") },
+@@ -3156,14 +3171,16 @@ func TestRetryPendingResizesPodLevelResourcesExclusiveCPUs(t *testing.T) {
+ 		name:   "container with different CPU request and limit resized to another integral CPU request",
+ 		change: func(pod *v1.Pod) { setCPU(&pod.Spec.Containers[ineligible].Resources, "2", "3") },
+ 	}, {
+-		name:             "CPU limit of a container lowered to its integral request",
+-		change:           func(pod *v1.Pod) { setCPU(&pod.Spec.Containers[ineligible].Resources, "1", "1") },
+-		expectInfeasible: true,
++		name:                     "CPU limit of a container lowered to its integral request",
++		change:                   func(pod *v1.Pod) { setCPU(&pod.Spec.Containers[ineligible].Resources, "1", "1") },
++		expectInfeasible:         true,
++		expectContainerResources: true,
+ 	}, {
+-		name:             "memory limit of a container with an integral CPU request lowered to its request",
+-		prepare:          func(pod *v1.Pod) { setMemory(&pod.Spec.Containers[exclusive].Resources, "1Gi", "2Gi") },
+-		change:           func(pod *v1.Pod) { setMemory(&pod.Spec.Containers[exclusive].Resources, "1Gi", "1Gi") },
+-		expectInfeasible: true,
++		name:                     "memory limit of a container with an integral CPU request lowered to its request",
++		prepare:                  func(pod *v1.Pod) { setMemory(&pod.Spec.Containers[exclusive].Resources, "1Gi", "2Gi") },
++		change:                   func(pod *v1.Pod) { setMemory(&pod.Spec.Containers[exclusive].Resources, "1Gi", "1Gi") },
++		expectInfeasible:         true,
++		expectContainerResources: true,
+ 	}, {
+ 		name: "restartable init container with exclusive CPUs scaled up",
+ 		prepare: func(pod *v1.Pod) {
+@@ -3173,31 +3190,36 @@ func TestRetryPendingResizesPodLevelResourcesExclusiveCPUs(t *testing.T) {
+ 			}}
+ 			pod.Spec.Containers = pod.Spec.Containers[:ineligible]
+ 		},
+-		change:           func(pod *v1.Pod) { setCPU(&pod.Spec.InitContainers[0].Resources, "2", "2") },
+-		expectInfeasible: true,
++		change:                   func(pod *v1.Pod) { setCPU(&pod.Spec.InitContainers[0].Resources, "2", "2") },
++		expectInfeasible:         true,
++		expectContainerResources: true,
+ 	}, {
+-		name:             "integral pod-level CPU request scaled down",
+-		change:           func(pod *v1.Pod) { setCPU(pod.Spec.Resources, "3", "3") },
+-		expectInfeasible: true,
++		name:               "integral pod-level CPU request scaled down",
++		change:             func(pod *v1.Pod) { setCPU(pod.Spec.Resources, "3", "3") },
++		expectInfeasible:   true,
++		expectPodResources: true,
+ 	}, {
+-		name:             "integral pod-level CPU request resized to a non-integral one",
+-		change:           func(pod *v1.Pod) { setCPU(pod.Spec.Resources, "3500m", "3500m") },
+-		expectInfeasible: true,
++		name:               "integral pod-level CPU request resized to a non-integral one",
++		change:             func(pod *v1.Pod) { setCPU(pod.Spec.Resources, "3500m", "3500m") },
++		expectInfeasible:   true,
++		expectPodResources: true,
+ 	}, {
+-		name:             "non-integral pod-level CPU request resized to an integral one",
+-		prepare:          func(pod *v1.Pod) { setCPU(pod.Spec.Resources, "3500m", "3500m") },
+-		change:           func(pod *v1.Pod) { setCPU(pod.Spec.Resources, "4", "4") },
+-		expectInfeasible: true,
++		name:               "non-integral pod-level CPU request resized to an integral one",
++		prepare:            func(pod *v1.Pod) { setCPU(pod.Spec.Resources, "3500m", "3500m") },
++		change:             func(pod *v1.Pod) { setCPU(pod.Spec.Resources, "4", "4") },
++		expectInfeasible:   true,
++		expectPodResources: true,
+ 	}, {
+ 		name:    "non-integral pod-level CPU request resized to another non-integral one",
+ 		prepare: func(pod *v1.Pod) { setCPU(pod.Spec.Resources, "3500m", "3500m") },
+ 		change:  func(pod *v1.Pod) { setCPU(pod.Spec.Resources, "3700m", "3700m") },
+ 	}, {
+ 		// The container has exclusive CPUs unless the topology manager uses the pod scope.
+-		name:             "container with exclusive CPUs scaled up with a non-integral pod-level CPU request",
+-		prepare:          func(pod *v1.Pod) { setCPU(pod.Spec.Resources, "3500m", "3500m") },
+-		change:           func(pod *v1.Pod) { setCPU(&pod.Spec.Containers[exclusive].Resources, "2", "2") },
+-		expectInfeasible: true,
++		name:                     "container with exclusive CPUs scaled up with a non-integral pod-level CPU request",
++		prepare:                  func(pod *v1.Pod) { setCPU(pod.Spec.Resources, "3500m", "3500m") },
++		change:                   func(pod *v1.Pod) { setCPU(&pod.Spec.Containers[exclusive].Resources, "2", "2") },
++		expectInfeasible:         true,
++		expectContainerResources: true,
+ 	}, {
+ 		name:    "container of a Burstable pod resized to an integral CPU request",
+ 		prepare: func(pod *v1.Pod) { setCPU(pod.Spec.Resources, "3", "4") },
+@@ -3221,6 +3243,7 @@ func TestRetryPendingResizesPodLevelResourcesExclusiveCPUs(t *testing.T) {
+ 		},
+ 		podLevelResourceManagersDisabled: true,
+ 		expectInfeasible:                 true,
++		expectPodResources:               true,
+ 	}, {
+ 		name: "pod-level resources with a non-integral CPU request added with exclusive CPUs",
+ 		prepare: func(pod *v1.Pod) {
+@@ -3231,7 +3254,8 @@ func TestRetryPendingResizesPodLevelResourcesExclusiveCPUs(t *testing.T) {
+ 			podLevelResources := resources("3500m", "3500m", "4Gi", "4Gi")
+ 			pod.Spec.Resources = &podLevelResources
+ 		},
+-		expectInfeasible: true,
++		expectInfeasible:   true,
++		expectPodResources: true,
+ 	}, {
+ 		name: "pod-level resources added without exclusive CPUs and without PodLevelResourceManagers",
+ 		prepare: func(pod *v1.Pod) {
+@@ -3301,11 +3325,11 @@ func TestRetryPendingResizesPodLevelResourcesExclusiveCPUs(t *testing.T) {
+ 					assert.Equal(t, v1.PodReasonInfeasible, conditions[0].Reason)
+ 					assert.Equal(t, "Resize of exclusive CPUs is infeasible for Guaranteed Pods with pod-level resources when CPU allocation mode is exclusive", conditions[0].Message)
+ 				}
+-				expectedMetrics = `
+-				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods.
++				expectedMetrics = fmt.Sprintf(`
++				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods. Labels 'container_resources' and 'pod_resources' report whether the resize changes container-level and pod-level spec resources, respectively.
+ 				# TYPE kubelet_pod_infeasible_resizes_total counter
+-				kubelet_pod_infeasible_resizes_total{reason_detail="guaranteed_pod_level_resources_exclusive_cpus"} 1
+-				`
++				kubelet_pod_infeasible_resizes_total{container_resources="%t",pod_resources="%t",reason_detail="guaranteed_pod_level_resources_exclusive_cpus"} 1
++				`, tc.expectContainerResources, tc.expectPodResources)
+ 			}
+ 			assert.NoError(t, testutil.GatherAndCompare(
+ 				legacyregistry.DefaultGatherer, strings.NewReader(expectedMetrics), "kubelet_pod_infeasible_resizes_total",
+@@ -3314,16 +3338,30 @@ func TestRetryPendingResizesPodLevelResourcesExclusiveCPUs(t *testing.T) {
+ 	}
+ }
+ 
+-// TestRetryPendingAllocationsInfeasibleMetric checks that an infeasible rejection by another admit
+-// handler is only counted as an infeasible resize if the change is a resize.
++// TestRetryPendingAllocationsInfeasibleMetric checks that infeasible rejections are counted only
++// for resizes and report container_resources and pod_resources across all combinations.
+ func TestRetryPendingAllocationsInfeasibleMetric(t *testing.T) {
+ 	cpu := func(quantity string) v1.ResourceRequirements {
+ 		return v1.ResourceRequirements{Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse(quantity)}}
+ 	}
++	memVolume := func(limit string) v1.Volume {
++		size := resource.MustParse(limit)
++		return v1.Volume{
++			Name: "mem-vol",
++			VolumeSource: v1.VolumeSource{
++				EmptyDir: &v1.EmptyDirVolumeSource{
++					Medium:    v1.StorageMediumMemory,
++					SizeLimit: &size,
++				},
++			},
++		}
++	}
+ 	tests := []struct {
+-		name         string
+-		change       func(pod *v1.Pod)
+-		expectMetric bool
++		name               string
++		change             func(pod *v1.Pod)
++		disableVolumeGate  bool
++		skipCustomRejector bool
++		expectedSeries     string
+ 	}{{
+ 		name:   "image update",
+ 		change: func(pod *v1.Pod) { pod.Spec.Containers[0].Image = "new" },
+@@ -3333,21 +3371,59 @@ func TestRetryPendingAllocationsInfeasibleMetric(t *testing.T) {
+ 			pod.Spec.Containers = append(pod.Spec.Containers, v1.Container{Name: "c2", Image: "i2"})
+ 		},
+ 	}, {
+-		name:         "resize",
+-		change:       func(pod *v1.Pod) { pod.Spec.Containers[0].Resources = cpu("2") },
+-		expectMetric: true,
++		name:           "container-only resize",
++		change:         func(pod *v1.Pod) { pod.Spec.Containers[0].Resources = cpu("2") },
++		expectedSeries: `kubelet_pod_infeasible_resizes_total{container_resources="true",pod_resources="false",reason_detail="TestInfeasible"} 1`,
++	}, {
++		name:           "init container resize",
++		change:         func(pod *v1.Pod) { pod.Spec.InitContainers[0].Resources = cpu("2") },
++		expectedSeries: `kubelet_pod_infeasible_resizes_total{container_resources="true",pod_resources="false",reason_detail="TestInfeasible"} 1`,
++	}, {
++		name: "container with resources added",
++		change: func(pod *v1.Pod) {
++			pod.Spec.Containers = append(pod.Spec.Containers, v1.Container{Name: "c2", Image: "i2", Resources: cpu("1")})
++		},
++		expectedSeries: `kubelet_pod_infeasible_resizes_total{container_resources="true",pod_resources="false",reason_detail="TestInfeasible"} 1`,
++	}, {
++		name:           "pod-only resize",
++		change:         func(pod *v1.Pod) { pod.Spec.Resources = new(cpu("4")) },
++		expectedSeries: `kubelet_pod_infeasible_resizes_total{container_resources="false",pod_resources="true",reason_detail="TestInfeasible"} 1`,
++	}, {
++		name: "container and pod resize",
++		change: func(pod *v1.Pod) {
++			pod.Spec.Containers[0].Resources = cpu("2")
++			pod.Spec.Resources = new(cpu("4"))
++		},
++		expectedSeries: `kubelet_pod_infeasible_resizes_total{container_resources="true",pod_resources="true",reason_detail="TestInfeasible"} 1`,
++	}, {
++		name:           "volume-only resize rejected by external handler",
++		change:         func(pod *v1.Pod) { pod.Spec.Volumes[0] = memVolume("200Mi") },
++		expectedSeries: `kubelet_pod_infeasible_resizes_total{container_resources="false",pod_resources="false",reason_detail="TestInfeasible"} 1`,
++	}, {
++		name:               "volume-only resize rejected when memory volume gate is off",
++		change:             func(pod *v1.Pod) { pod.Spec.Volumes[0] = memVolume("200Mi") },
++		disableVolumeGate:  true,
++		skipCustomRejector: true,
++		expectedSeries:     `kubelet_pod_infeasible_resizes_total{container_resources="false",pod_resources="false",reason_detail="memory_volume_resize_gate_off"} 1`,
+ 	}}
+ 
+ 	for _, tc := range tests {
+ 		t.Run(tc.name, func(t *testing.T) {
++			if tc.skipCustomRejector && goruntime.GOOS == "windows" {
++				t.Skip("InPlacePodVerticalScaling is not currently supported for Windows")
++			}
+ 			setDynamicContainersGate(t, true)
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodLevelResourcesVerticalScaling, true)
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodVerticalScalingMemoryBackedVolumes, !tc.disableVolumeGate)
+ 			logger, tCtx := ktesting.NewTestContext(t)
+ 			metrics.Register()
+ 			metrics.PodInfeasibleResizes.Reset()
+ 			pod := &v1.Pod{
+ 				ObjectMeta: metav1.ObjectMeta{UID: "1111", Name: "pod", Namespace: "ns", Generation: 1},
+ 				Spec: v1.PodSpec{
+-					Containers: []v1.Container{{Name: "c1", Image: "i1", Resources: cpu("1")}},
++					InitContainers: []v1.Container{{Name: "init1", Image: "i0", Resources: cpu("1")}},
++					Containers:     []v1.Container{{Name: "c1", Image: "i1", Resources: cpu("1")}},
++					Volumes:        []v1.Volume{memVolume("100Mi")},
+ 				},
+ 			}
+ 			allocatedPod := pod.DeepCopy()
+@@ -3355,22 +3431,24 @@ func TestRetryPendingAllocationsInfeasibleMetric(t *testing.T) {
+ 
+ 			allocationManager := makeAllocationManager(t, &containertest.FakeRuntime{}, []*v1.Pod{pod}, nil)
+ 			require.NoError(t, allocationManager.SetAllocatedPod(logger, allocatedPod))
+-			allocationManager.AddPodAdmitHandlers(lifecycle.PodAdmitHandlers{&testPodAdmitHandler{
+-				admitFunc: func(*lifecycle.PodAdmitAttributes) lifecycle.PodAdmitResult {
+-					return lifecycle.PodAdmitResult{Reason: "TestInfeasible", RejectionType: lifecycle.RejectionInfeasible}
+-				},
+-			}})
++			if !tc.skipCustomRejector {
++				allocationManager.AddPodAdmitHandlers(lifecycle.PodAdmitHandlers{&testPodAdmitHandler{
++					admitFunc: func(*lifecycle.PodAdmitAttributes) lifecycle.PodAdmitResult {
++						return lifecycle.PodAdmitResult{Reason: "TestInfeasible", RejectionType: lifecycle.RejectionInfeasible}
++					},
++				}})
++			}
+ 			allocationManager.PushPendingAllocation(logger, pod.UID)
+ 			allocationManager.RetryPendingAllocations(tCtx, TriggerReasonPodUpdated)
+ 
+ 			require.True(t, allocationManager.(*manager).statusManager.IsPodResizeInfeasible(pod.UID), "infeasible")
+ 			expectedMetrics := ""
+-			if tc.expectMetric {
+-				expectedMetrics = `
+-				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods.
++			if tc.expectedSeries != "" {
++				expectedMetrics = fmt.Sprintf(`
++				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods. Labels 'container_resources' and 'pod_resources' report whether the resize changes container-level and pod-level spec resources, respectively.
+ 				# TYPE kubelet_pod_infeasible_resizes_total counter
+-				kubelet_pod_infeasible_resizes_total{reason_detail="TestInfeasible"} 1
+-				`
++				%s
++				`, tc.expectedSeries)
+ 			}
+ 			assert.NoError(t, testutil.GatherAndCompare(
+ 				legacyregistry.DefaultGatherer, strings.NewReader(expectedMetrics), "kubelet_pod_infeasible_resizes_total",
+@@ -6972,9 +7050,9 @@ func TestDynamicVolumeUpdateAllocation(t *testing.T) {
+ 			expectedMetrics := ""
+ 			if tc.expectInfeasibleMetric {
+ 				expectedMetrics = `
+-				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods.
++				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods. Labels 'container_resources' and 'pod_resources' report whether the resize changes container-level and pod-level spec resources, respectively.
+ 				# TYPE kubelet_pod_infeasible_resizes_total counter
+-				kubelet_pod_infeasible_resizes_total{reason_detail="PodFeatureUnsupported"} 1
++				kubelet_pod_infeasible_resizes_total{container_resources="true",pod_resources="false",reason_detail="PodFeatureUnsupported"} 1
+ 				`
+ 			}
+ 			assert.NoError(t, testutil.GatherAndCompare(
+diff --git a/pkg/kubelet/allocation/handlers.go b/pkg/kubelet/allocation/handlers.go
+index e5aeb90b9fe0d..61fabe1c9cea9 100644
+--- a/pkg/kubelet/allocation/handlers.go
++++ b/pkg/kubelet/allocation/handlers.go
+@@ -20,9 +20,9 @@ import (
+ 	"cmp"
+ 	"context"
+ 	"fmt"
++	"strconv"
+ 
+ 	v1 "k8s.io/api/core/v1"
+-	apiequality "k8s.io/apimachinery/pkg/api/equality"
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	resourcehelper "k8s.io/component-helpers/resource"
+@@ -71,34 +71,36 @@ func (h *podResizesAdmitHandler) Admit(ctx context.Context, attrs *lifecycle.Pod
+ 	if disallowed, msg := h.disallowContainerChangesForPodLevelExclusiveResources(pod, allocatedPod); disallowed {
+ 		logger.V(3).Info(msg, "pod", format.Pod(pod))
+ 		if attrs.Update.Resize {
+-			metrics.PodInfeasibleResizes.WithLabelValues("guaranteed_pod_level_resources_exclusive_allocation").Inc()
++			recordInfeasibleResize("guaranteed_pod_level_resources_exclusive_allocation", isContainerResizeRequested(pod, allocatedPod), isPodResizeRequested(pod, allocatedPod))
+ 		}
+ 		return lifecycle.PodAdmitResult{Admit: false, Reason: v1.PodReasonInfeasible, Message: msg, RejectionType: lifecycle.RejectionInfeasible}
+ 	}
+ 	if !attrs.Update.Resize {
+ 		return lifecycle.PodAdmitResult{Admit: true}
+ 	}
++	containerResizeRequested := isContainerResizeRequested(pod, allocatedPod)
++	podResizeRequested := isPodResizeRequested(pod, allocatedPod)
+ 	if resizable, msg, reason := IsInPlacePodVerticalScalingAllowed(pod); !resizable {
+ 		// If there is a pending resize but the resize is not allowed, always use the allocated resources.
+-		metrics.PodInfeasibleResizes.WithLabelValues(reason).Inc()
++		recordInfeasibleResize(reason, containerResizeRequested, podResizeRequested)
+ 		return lifecycle.PodAdmitResult{Admit: false, Reason: v1.PodReasonInfeasible, Message: msg, RejectionType: lifecycle.RejectionInfeasible}
+ 	}
+ 	if resizeNotAllowed, msg := disallowResizeForSwappableContainers(h.containerRuntime, pod, allocatedPod); resizeNotAllowed {
+ 		// If this resize involve swap recalculation, set as infeasible, as IPPR with swap is not supported for beta.
+-		metrics.PodInfeasibleResizes.WithLabelValues("swap_limitation").Inc()
++		recordInfeasibleResize("swap_limitation", containerResizeRequested, podResizeRequested)
+ 		return lifecycle.PodAdmitResult{Admit: false, Reason: v1.PodReasonInfeasible, Message: msg, RejectionType: lifecycle.RejectionInfeasible}
+ 	}
+-	if !apiequality.Semantic.DeepEqual(pod.Spec.Resources, allocatedPod.Spec.Resources) {
++	if podResizeRequested {
+ 		if resizable, msg, reason := IsInPlacePodLevelResourcesVerticalScalingAllowed(pod); !resizable {
+ 			// If there is a pending pod-level resources resize but the resize is not allowed, always use the allocated resources.
+-			metrics.PodInfeasibleResizes.WithLabelValues(reason).Inc()
++			recordInfeasibleResize(reason, containerResizeRequested, podResizeRequested)
+ 			return lifecycle.PodAdmitResult{Admit: false, Reason: v1.PodReasonInfeasible, Message: msg, RejectionType: lifecycle.RejectionInfeasible}
+ 		}
+ 	}
+ 
+ 	if disallowed, msg, reason := disallowResizeForMemoryBackedVolumes(pod, allocatedPod, h.containerManager.GetNodeConfig().CgroupVersion); disallowed {
+ 		logger.V(3).Info(msg, "pod", format.Pod(pod))
+-		metrics.PodInfeasibleResizes.WithLabelValues(reason).Inc()
++		recordInfeasibleResize(reason, containerResizeRequested, podResizeRequested)
+ 		return lifecycle.PodAdmitResult{Admit: false, Reason: v1.PodReasonInfeasible, Message: msg, RejectionType: lifecycle.RejectionInfeasible}
+ 	}
+ 
+@@ -108,18 +110,18 @@ func (h *podResizesAdmitHandler) Admit(ctx context.Context, attrs *lifecycle.Pod
+ 			if cpuMode == cm.ResourceAllocationModeExclusive && h.guaranteedPodResourceResizeRequired(pod, allocatedPod, v1.ResourceCPU) {
+ 				msg := fmt.Sprintf("Resize is infeasible for Guaranteed Pods when CPU allocation mode is %s", cpuMode)
+ 				logger.V(3).Info(msg, "pod", format.Pod(pod))
+-				metrics.PodInfeasibleResizes.WithLabelValues("guaranteed_pod_cpu_manager_static_policy").Inc()
++				recordInfeasibleResize("guaranteed_pod_cpu_manager_static_policy", containerResizeRequested, podResizeRequested)
+ 				return lifecycle.PodAdmitResult{Admit: false, Reason: v1.PodReasonInfeasible, Message: msg, RejectionType: lifecycle.RejectionInfeasible}
+ 			}
+ 		} else if cpuMode := h.resourceManager.AllocationMode(v1.ResourceCPU); cpuMode == cm.ResourceAllocationModeExclusive && exclusiveCPUsResizeRequiredForPodLevelResources(pod, allocatedPod) {
+ 			msg := fmt.Sprintf("Resize of exclusive CPUs is infeasible for Guaranteed Pods with pod-level resources when CPU allocation mode is %s", cpuMode)
+ 			logger.V(3).Info(msg, "pod", format.Pod(pod))
+-			metrics.PodInfeasibleResizes.WithLabelValues("guaranteed_pod_level_resources_exclusive_cpus").Inc()
++			recordInfeasibleResize("guaranteed_pod_level_resources_exclusive_cpus", containerResizeRequested, podResizeRequested)
+ 			return lifecycle.PodAdmitResult{Admit: false, Reason: v1.PodReasonInfeasible, Message: msg, RejectionType: lifecycle.RejectionInfeasible}
+ 		} else if cpuMode == cm.ResourceAllocationModeExclusive && exclusiveCPUsContainerAddedOrRemoved(pod, allocatedPod) {
+ 			msg := fmt.Sprintf("Adding or removing containers with exclusive CPUs is infeasible for Guaranteed Pods when CPU allocation mode is %s", cpuMode)
+ 			logger.V(3).Info(msg, "pod", format.Pod(pod))
+-			metrics.PodInfeasibleResizes.WithLabelValues("guaranteed_pod_exclusive_cpus_container_change").Inc()
++			recordInfeasibleResize("guaranteed_pod_exclusive_cpus_container_change", containerResizeRequested, podResizeRequested)
+ 			return lifecycle.PodAdmitResult{Admit: false, Reason: v1.PodReasonInfeasible, Message: msg, RejectionType: lifecycle.RejectionInfeasible}
+ 		}
+ 		if !utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodVerticalScalingExclusiveMemory) {
+@@ -127,7 +129,7 @@ func (h *podResizesAdmitHandler) Admit(ctx context.Context, attrs *lifecycle.Pod
+ 			if memMode == cm.ResourceAllocationModeExclusive && h.guaranteedPodResourceResizeRequired(pod, allocatedPod, v1.ResourceMemory) {
+ 				msg := fmt.Sprintf("Resize is infeasible for Guaranteed Pods when memory allocation mode is %s", memMode)
+ 				logger.V(3).Info(msg, "pod", format.Pod(pod))
+-				metrics.PodInfeasibleResizes.WithLabelValues("guaranteed_pod_memory_manager_static_policy").Inc()
++				recordInfeasibleResize("guaranteed_pod_memory_manager_static_policy", containerResizeRequested, podResizeRequested)
+ 				return lifecycle.PodAdmitResult{Admit: false, Reason: v1.PodReasonInfeasible, Message: msg, RejectionType: lifecycle.RejectionInfeasible}
+ 			}
+ 		}
+@@ -136,6 +138,14 @@ func (h *podResizesAdmitHandler) Admit(ctx context.Context, attrs *lifecycle.Pod
+ 	return lifecycle.PodAdmitResult{Admit: true}
+ }
+ 
++func recordInfeasibleResize(reason string, containerResources, podResources bool) {
++	metrics.PodInfeasibleResizes.WithLabelValues(
++		reason,
++		strconv.FormatBool(containerResources),
++		strconv.FormatBool(podResources),
++	).Inc()
++}
++
+ func disallowResizeForMemoryBackedVolumes(desiredPod, allocatedPod *v1.Pod, cgroupVersion int) (bool, string, string) {
+ 	if desiredPod == nil || allocatedPod == nil {
+ 		return false, "", ""
+diff --git a/pkg/kubelet/kubelet.go b/pkg/kubelet/kubelet.go
+index 20ad2d532da4f..52da0e90ae730 100644
+--- a/pkg/kubelet/kubelet.go
++++ b/pkg/kubelet/kubelet.go
+@@ -78,6 +78,7 @@ import (
+ 	"k8s.io/client-go/util/certificate"
+ 	"k8s.io/client-go/util/flowcontrol"
+ 	cloudprovider "k8s.io/cloud-provider"
++	compbasemetrics "k8s.io/component-base/metrics"
+ 	"k8s.io/component-base/version"
+ 	"k8s.io/component-helpers/apimachinery/lease"
+ 	resourcehelper "k8s.io/component-helpers/resource"
+@@ -3351,9 +3352,17 @@ func recordResizeOperations(oldPod, newPod *v1.Pod) {
+ 	recordVolumeResizeOperations(oldPod, newPod)
+ }
+ 
+-// recordPodLevelResourceResizeOperations records if any of the pod level resources need to be resized.
++// recordPodLevelResourceResizeOperations records the resizes that an update of a pod requests for its
++// pod-level resources.
+ func recordPodLevelResourceResizeOperations(oldPod, newPod *v1.Pod) {
+-	// TODO(ndixita): add metrics for pod-level resources resize.
++	oldResources, newResources := oldPod.Spec.Resources, newPod.Spec.Resources
++	if oldResources == nil {
++		oldResources = &v1.ResourceRequirements{}
++	}
++	if newResources == nil {
++		newResources = &v1.ResourceRequirements{}
++	}
++	recordResourceResizeOperations(metrics.PodRequestedResizes, newResources, oldResources)
+ }
+ 
+ // recordContainerResizeOperations records the resizes that an update of a pod requests for its
+@@ -3367,21 +3376,24 @@ func recordContainerResizeOperations(oldPod, newPod *v1.Pod) {
+ 			continue
+ 		}
+ 
+-		newResources := newContainer.Resources
+-		oldResources := oldContainer.Resources
++		recordResourceResizeOperations(metrics.ContainerRequestedResizes, &newContainer.Resources, &oldContainer.Resources)
++	}
++}
+ 
+-		if op := resizeOperationForResources(newResources.Requests.Memory(), oldResources.Requests.Memory()); op != "" {
+-			metrics.ContainerRequestedResizes.WithLabelValues("memory", "requests", op).Inc()
+-		}
+-		if op := resizeOperationForResources(newResources.Limits.Memory(), oldResources.Limits.Memory()); op != "" {
+-			metrics.ContainerRequestedResizes.WithLabelValues("memory", "limits", op).Inc()
+-		}
+-		if op := resizeOperationForResources(newResources.Requests.Cpu(), oldResources.Requests.Cpu()); op != "" {
+-			metrics.ContainerRequestedResizes.WithLabelValues("cpu", "requests", op).Inc()
+-		}
+-		if op := resizeOperationForResources(newResources.Limits.Cpu(), oldResources.Limits.Cpu()); op != "" {
+-			metrics.ContainerRequestedResizes.WithLabelValues("cpu", "limits", op).Inc()
+-		}
++// recordResourceResizeOperations records each CPU and memory request and limit change from
++// oldResources to newResources in counter.
++func recordResourceResizeOperations(counter *compbasemetrics.CounterVec, newResources, oldResources *v1.ResourceRequirements) {
++	if op := resizeOperationForResources(newResources.Requests.Memory(), oldResources.Requests.Memory()); op != "" {
++		counter.WithLabelValues("memory", "requests", op).Inc()
++	}
++	if op := resizeOperationForResources(newResources.Limits.Memory(), oldResources.Limits.Memory()); op != "" {
++		counter.WithLabelValues("memory", "limits", op).Inc()
++	}
++	if op := resizeOperationForResources(newResources.Requests.Cpu(), oldResources.Requests.Cpu()); op != "" {
++		counter.WithLabelValues("cpu", "requests", op).Inc()
++	}
++	if op := resizeOperationForResources(newResources.Limits.Cpu(), oldResources.Limits.Cpu()); op != "" {
++		counter.WithLabelValues("cpu", "limits", op).Inc()
+ 	}
+ }
+ 
+diff --git a/pkg/kubelet/kubelet_test.go b/pkg/kubelet/kubelet_test.go
+index af32e37d63cf1..ceeb7f85aa889 100644
+--- a/pkg/kubelet/kubelet_test.go
++++ b/pkg/kubelet/kubelet_test.go
+@@ -5345,10 +5345,209 @@ func TestHandlePodAdditionsBackfillsResizeConditionsBeforeSync(t *testing.T) {
+ 	assert.Equal(t, int64(1), synced[0].ObservedGeneration)
+ }
+ 
++func assertRequestedResizes(t *testing.T, containerSeries, podSeries string) {
++	t.Helper()
++	for _, m := range []struct {
++		name, help, series string
++	}{{
++		name: "kubelet_container_requested_resizes_total",
++		help: `
++			# HELP kubelet_container_requested_resizes_total [ALPHA] Number of requested resizes, counted at the container level. Different resources on the same container are counted separately. The 'requirement' label refers to 'memory' or 'limits'; the 'operation' label can be one of 'add', 'remove', 'increase' or 'decrease'.
++			# TYPE kubelet_container_requested_resizes_total counter
++		`,
++		series: containerSeries,
++	}, {
++		name: "kubelet_pod_requested_resizes_total",
++		help: `
++			# HELP kubelet_pod_requested_resizes_total [ALPHA] Number of requested resizes, counted at the pod level. Different resources on the same pod are counted separately. The 'requirement' label refers to 'requests' or 'limits'; the 'operation' label can be one of 'add', 'remove', 'increase' or 'decrease'.
++			# TYPE kubelet_pod_requested_resizes_total counter
++		`,
++		series: podSeries,
++	}} {
++		expected := ""
++		if m.series != "" {
++			expected = m.help + m.series
++		}
++		require.NoError(t, testutil.GatherAndCompare(legacyregistry.DefaultGatherer, strings.NewReader(expected), m.name), m.name)
++	}
++}
++
++func TestHandlePodUpdates_RecordPodRequestedResizes(t *testing.T) {
++	logger, tCtx := ktesting.NewTestContext(t)
++	metrics.Register()
++
++	resources := func(requests, limits v1.ResourceList) *v1.ResourceRequirements {
++		return &v1.ResourceRequirements{Requests: requests, Limits: limits}
++	}
++	cpuMemory := func(cpu, memory string) v1.ResourceList {
++		list := v1.ResourceList{}
++		if cpu != "" {
++			list[v1.ResourceCPU] = resource.MustParse(cpu)
++		}
++		if memory != "" {
++			list[v1.ResourceMemory] = resource.MustParse(memory)
++		}
++		return list
++	}
++	restartAlways := v1.ContainerRestartPolicyAlways
++
++	for _, tc := range []struct {
++		name       string
++		oldSpec    v1.PodSpec
++		newSpec    v1.PodSpec
++		newLabels  map[string]string
++		addOldPod  bool
++		podSeries  string
++		ctrsSeries string
++	}{{
++		name:      "pod-level resources added",
++		oldSpec:   v1.PodSpec{Containers: []v1.Container{{Name: "c1"}}},
++		newSpec:   v1.PodSpec{Resources: resources(cpuMemory("1", "1Gi"), cpuMemory("2", "")), Containers: []v1.Container{{Name: "c1"}}},
++		addOldPod: true,
++		podSeries: `
++			kubelet_pod_requested_resizes_total{operation="add",requirement="requests",resource="cpu"} 1
++			kubelet_pod_requested_resizes_total{operation="add",requirement="requests",resource="memory"} 1
++			kubelet_pod_requested_resizes_total{operation="add",requirement="limits",resource="cpu"} 1
++		`,
++	}, {
++		name:      "pod-level resources increased and decreased",
++		oldSpec:   v1.PodSpec{Resources: resources(cpuMemory("1", "1Gi"), cpuMemory("2", "2Gi")), Containers: []v1.Container{{Name: "c1"}}},
++		newSpec:   v1.PodSpec{Resources: resources(cpuMemory("2", "512Mi"), cpuMemory("2", "4Gi")), Containers: []v1.Container{{Name: "c1"}}},
++		addOldPod: true,
++		podSeries: `
++			kubelet_pod_requested_resizes_total{operation="increase",requirement="requests",resource="cpu"} 1
++			kubelet_pod_requested_resizes_total{operation="decrease",requirement="requests",resource="memory"} 1
++			kubelet_pod_requested_resizes_total{operation="increase",requirement="limits",resource="memory"} 1
++		`,
++	}, {
++		name:      "pod-level resources removed",
++		oldSpec:   v1.PodSpec{Resources: resources(cpuMemory("1", ""), cpuMemory("", "1Gi")), Containers: []v1.Container{{Name: "c1"}}},
++		newSpec:   v1.PodSpec{Containers: []v1.Container{{Name: "c1"}}},
++		addOldPod: true,
++		podSeries: `
++			kubelet_pod_requested_resizes_total{operation="remove",requirement="requests",resource="cpu"} 1
++			kubelet_pod_requested_resizes_total{operation="remove",requirement="limits",resource="memory"} 1
++		`,
++	}, {
++		name: "pod-level and container resources resized together",
++		oldSpec: v1.PodSpec{
++			Resources:  resources(cpuMemory("1", ""), nil),
++			Containers: []v1.Container{{Name: "c1", Resources: *resources(cpuMemory("500m", ""), nil)}},
++		},
++		newSpec: v1.PodSpec{
++			Resources:  resources(cpuMemory("2", ""), nil),
++			Containers: []v1.Container{{Name: "c1", Resources: *resources(cpuMemory("700m", ""), nil)}},
++		},
++		addOldPod: true,
++		podSeries: `
++			kubelet_pod_requested_resizes_total{operation="increase",requirement="requests",resource="cpu"} 1
++		`,
++		ctrsSeries: `
++			kubelet_container_requested_resizes_total{operation="increase",requirement="requests",resource="cpu"} 1
++		`,
++	}, {
++		name: "sidecar resized",
++		oldSpec: v1.PodSpec{
++			InitContainers: []v1.Container{{Name: "sidecar", RestartPolicy: &restartAlways, Resources: *resources(nil, cpuMemory("", "100Mi"))}},
++			Containers:     []v1.Container{{Name: "c1"}},
++		},
++		newSpec: v1.PodSpec{
++			InitContainers: []v1.Container{{Name: "sidecar", RestartPolicy: &restartAlways, Resources: *resources(nil, cpuMemory("", "50Mi"))}},
++			Containers:     []v1.Container{{Name: "c1"}},
++		},
++		addOldPod: true,
++		ctrsSeries: `
++			kubelet_container_requested_resizes_total{operation="decrease",requirement="limits",resource="memory"} 1
++		`,
++	}, {
++		name: "non-sidecar init container resized",
++		oldSpec: v1.PodSpec{
++			InitContainers: []v1.Container{{Name: "init", Resources: *resources(cpuMemory("100m", ""), nil)}},
++			Containers:     []v1.Container{{Name: "c1"}},
++		},
++		newSpec: v1.PodSpec{
++			InitContainers: []v1.Container{{Name: "init", Resources: *resources(cpuMemory("200m", ""), nil)}},
++			Containers:     []v1.Container{{Name: "c1"}},
++		},
++		addOldPod: true,
++		ctrsSeries: `
++			kubelet_container_requested_resizes_total{operation="increase",requirement="requests",resource="cpu"} 1
++		`,
++	}, {
++		name:      "pod-level resources in another unit",
++		oldSpec:   v1.PodSpec{Resources: resources(cpuMemory("1", "1Gi"), nil), Containers: []v1.Container{{Name: "c1"}}},
++		newSpec:   v1.PodSpec{Resources: resources(cpuMemory("1000m", "1024Mi"), nil), Containers: []v1.Container{{Name: "c1"}}},
++		addOldPod: true,
++	}, {
++		name:      "pod-level resources that aren't resizable",
++		oldSpec:   v1.PodSpec{Resources: resources(v1.ResourceList{v1.ResourceEphemeralStorage: resource.MustParse("1Gi")}, nil), Containers: []v1.Container{{Name: "c1"}}},
++		newSpec:   v1.PodSpec{Resources: resources(v1.ResourceList{v1.ResourceEphemeralStorage: resource.MustParse("2Gi")}, nil), Containers: []v1.Container{{Name: "c1"}}},
++		addOldPod: true,
++	}, {
++		name:      "update that isn't a resize",
++		oldSpec:   v1.PodSpec{Resources: resources(cpuMemory("1", "1Gi"), nil), Containers: []v1.Container{{Name: "c1", Resources: *resources(cpuMemory("500m", ""), nil)}}},
++		newSpec:   v1.PodSpec{Resources: resources(cpuMemory("1", "1Gi"), nil), Containers: []v1.Container{{Name: "c1", Resources: *resources(cpuMemory("500m", ""), nil)}}},
++		newLabels: map[string]string{"updated": "true"},
++		addOldPod: true,
++	}, {
++		// Without a previous version of the pod, there is nothing to compare the resources with.
++		name:    "pod not seen before",
++		oldSpec: v1.PodSpec{Resources: resources(cpuMemory("1", ""), nil), Containers: []v1.Container{{Name: "c1"}}},
++		newSpec: v1.PodSpec{Resources: resources(cpuMemory("2", ""), nil), Containers: []v1.Container{{Name: "c1"}}},
++	}} {
++		t.Run(tc.name, func(t *testing.T) {
++			metrics.ContainerRequestedResizes.Reset()
++			metrics.PodRequestedResizes.Reset()
++
++			testKubelet := newTestKubelet(t, false /* controllerAttachDetachEnabled */)
++			t.Cleanup(func() { testKubelet.Cleanup() })
++			kubelet := testKubelet.kubelet
++
++			oldPod := &v1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "test-pod", UID: "12345"}, Spec: tc.oldSpec}
++			newPod := oldPod.DeepCopy()
++			newPod.Labels = tc.newLabels
++			newPod.Spec = tc.newSpec
++			if tc.addOldPod {
++				kubelet.podManager.AddPod(oldPod)
++			}
++			require.NoError(t, kubelet.allocationManager.SetAllocatedPod(logger, oldPod))
++			kubelet.HandlePodUpdates(tCtx, []*v1.Pod{newPod})
++
++			assertRequestedResizes(t, strings.TrimLeft(tc.ctrsSeries, "\n"), strings.TrimLeft(tc.podSeries, "\n"))
++		})
++	}
++}
++
++func TestHandlePodAdditions_NoRequestedResizes(t *testing.T) {
++	_, tCtx := ktesting.NewTestContext(t)
++	metrics.Register()
++	metrics.ContainerRequestedResizes.Reset()
++	metrics.PodRequestedResizes.Reset()
++
++	testKubelet := newTestKubelet(t, false /* controllerAttachDetachEnabled */)
++	t.Cleanup(func() { testKubelet.Cleanup() })
++	kubelet := testKubelet.kubelet
++
++	requests := v1.ResourceList{v1.ResourceCPU: resource.MustParse("100m"), v1.ResourceMemory: resource.MustParse("100Mi")}
++	pod := &v1.Pod{
++		ObjectMeta: metav1.ObjectMeta{Name: "test-pod", Namespace: "default", UID: "12345"},
++		Spec: v1.PodSpec{
++			Resources:  &v1.ResourceRequirements{Requests: requests, Limits: requests},
++			Containers: []v1.Container{{Name: "c1", Resources: v1.ResourceRequirements{Requests: requests, Limits: requests}}},
++		},
++	}
++	kubelet.HandlePodAdditions(tCtx, []*v1.Pod{pod})
++	// The update that follows the creation of the pod doesn't change its resources.
++	kubelet.HandlePodUpdates(tCtx, []*v1.Pod{pod.DeepCopy()})
++
++	assertRequestedResizes(t, "", "")
++}
++
+ func TestHandlePodUpdates_RecordContainerRequestedResizes(t *testing.T) {
+ 	logger, tCtx := ktesting.NewTestContext(t)
+ 	metrics.Register()
+ 	metrics.ContainerRequestedResizes.Reset()
++	metrics.PodRequestedResizes.Reset()
+ 
+ 	type expectedMetricsStruct struct {
+ 		memoryLimitsCounter   map[string]int
+@@ -5964,56 +6163,24 @@ func TestHandlePodUpdates_RecordContainerRequestedResizes(t *testing.T) {
+ 
+ 			tc.updateExpectedFunc(&expectedMetrics)
+ 
+-			expectedFormat := `
+-				# HELP kubelet_container_requested_resizes_total [ALPHA] Number of requested resizes, counted at the container level. Different resources on the same container are counted separately. The 'requirement' label refers to 'memory' or 'limits'; the 'operation' label can be one of 'add', 'remove', 'increase' or 'decrease'.
+-				# TYPE kubelet_container_requested_resizes_total counter
+-				kubelet_container_requested_resizes_total{operation="add",requirement="requests",resource="memory"} %d
+-				kubelet_container_requested_resizes_total{operation="add",requirement="requests",resource="cpu"} %d
+-				kubelet_container_requested_resizes_total{operation="add",requirement="limits",resource="memory"} %d
+-				kubelet_container_requested_resizes_total{operation="add",requirement="limits",resource="cpu"} %d
+-				kubelet_container_requested_resizes_total{operation="decrease",requirement="requests",resource="memory"} %d
+-				kubelet_container_requested_resizes_total{operation="decrease",requirement="requests",resource="cpu"} %d
+-				kubelet_container_requested_resizes_total{operation="decrease",requirement="limits",resource="memory"} %d
+-				kubelet_container_requested_resizes_total{operation="decrease",requirement="limits",resource="cpu"} %d
+-				kubelet_container_requested_resizes_total{operation="increase",requirement="requests",resource="memory"} %d
+-				kubelet_container_requested_resizes_total{operation="increase",requirement="requests",resource="cpu"} %d
+-				kubelet_container_requested_resizes_total{operation="increase",requirement="limits",resource="memory"} %d
+-				kubelet_container_requested_resizes_total{operation="increase",requirement="limits",resource="cpu"} %d
+-				kubelet_container_requested_resizes_total{operation="remove",requirement="requests",resource="memory"} %d
+-				kubelet_container_requested_resizes_total{operation="remove",requirement="requests",resource="cpu"} %d
+-				kubelet_container_requested_resizes_total{operation="remove",requirement="limits",resource="memory"} %d
+-				kubelet_container_requested_resizes_total{operation="remove",requirement="limits",resource="cpu"} %d
+-			`
+-
+-			expected := fmt.Sprintf(expectedFormat,
+-				expectedMetrics.memoryRequestsCounter["add"],
+-				expectedMetrics.cpuRequestsCounter["add"],
+-				expectedMetrics.memoryLimitsCounter["add"],
+-				expectedMetrics.cpuLimitsCounter["add"],
+-
+-				expectedMetrics.memoryRequestsCounter["decrease"],
+-				expectedMetrics.cpuRequestsCounter["decrease"],
+-				expectedMetrics.memoryLimitsCounter["decrease"],
+-				expectedMetrics.cpuLimitsCounter["decrease"],
+-
+-				expectedMetrics.memoryRequestsCounter["increase"],
+-				expectedMetrics.cpuRequestsCounter["increase"],
+-				expectedMetrics.memoryLimitsCounter["increase"],
+-				expectedMetrics.cpuLimitsCounter["increase"],
+-
+-				expectedMetrics.memoryRequestsCounter["remove"],
+-				expectedMetrics.cpuRequestsCounter["remove"],
+-				expectedMetrics.memoryLimitsCounter["remove"],
+-				expectedMetrics.cpuLimitsCounter["remove"],
+-			)
+-
+-			// Omit lines from the expected metrics string where the count is "0"
+-			re := regexp.MustCompile("(?m)[\r\n]+^.*} 0.*$")
+-			expected = re.ReplaceAllString(expected, "")
+-
+-			require.NoError(t, testutil.GatherAndCompare(
+-				legacyregistry.DefaultGatherer, strings.NewReader(expected), "kubelet_container_requested_resizes_total",
+-			))
++			// Container resizes increment only the container metric, leaving the pod-level metric empty.
++			var containerSeries strings.Builder
++			for _, op := range []string{"add", "decrease", "increase", "remove"} {
++				for _, c := range []struct {
++					resource, requirement string
++					counter               map[string]int
++				}{
++					{"memory", "requests", expectedMetrics.memoryRequestsCounter},
++					{"cpu", "requests", expectedMetrics.cpuRequestsCounter},
++					{"memory", "limits", expectedMetrics.memoryLimitsCounter},
++					{"cpu", "limits", expectedMetrics.cpuLimitsCounter},
++				} {
++					if count := c.counter[op]; count > 0 {
++						fmt.Fprintf(&containerSeries, "kubelet_container_requested_resizes_total{operation=%q,requirement=%q,resource=%q} %d\n", op, c.requirement, c.resource, count)
++					}
++				}
++			}
++			assertRequestedResizes(t, containerSeries.String(), "")
+ 		})
+ 	}
+ }
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_manager.go b/pkg/kubelet/kuberuntime/kuberuntime_manager.go
+index 6d0589ab555d5..12f3ce52e1845 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_manager.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_manager.go
+@@ -1116,8 +1116,14 @@ func (m *kubeGenericRuntimeManager) doPodResizeAction(ctx context.Context, pod *
+ 	logger := klog.FromContext(ctx)
+ 	start := time.Now()
+ 	success := false
++	containerResized := len(podContainerChanges.ContainersToUpdate) > 0
++	podResized := len(podContainerChanges.PodCgroupResourcesToUpdate) > 0
+ 	defer func() {
+-		metrics.PodResizeDurationMilliseconds.WithLabelValues(strconv.FormatBool(success)).Observe(float64(time.Since(start).Milliseconds()))
++		metrics.PodResizeDurationMilliseconds.WithLabelValues(
++			strconv.FormatBool(success),
++			strconv.FormatBool(containerResized),
++			strconv.FormatBool(podResized),
++		).Observe(float64(time.Since(start).Milliseconds()))
+ 	}()
+ 
+ 	resizeResult := kubecontainer.NewSyncResult(kubecontainer.ResizePodInPlace, format.Pod(pod))
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go b/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go
+index 471cb4f0ba1a6..66cee4431f55b 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go
+@@ -24,6 +24,7 @@ import (
+ 	"reflect"
+ 	goruntime "runtime"
+ 	"sort"
++	"strconv"
+ 	"strings"
+ 	"testing"
+ 	"time"
+@@ -5042,6 +5043,11 @@ func TestDoPodResizeAction(t *testing.T) {
+ 	metrics.Register()
+ 	metrics.PodResizeDurationMilliseconds.Reset()
+ 
++	type resizeSeries struct {
++		success, containerResources, podResources bool
++	}
++	expectedResizes := map[resizeSeries]int{}
++
+ 	for i, tc := range []struct {
+ 		// Metadata
+ 		testName string
+@@ -5716,6 +5722,18 @@ func TestDoPodResizeAction(t *testing.T) {
+ 			mock.AssertExpectationsForObjects(t, mockPCM)
+ 
+ 			testutil.AssertHistogramTotalCount(t, "kubelet_pod_resize_duration_milliseconds", map[string]string{}, i+1)
++			expectedResizes[resizeSeries{
++				success:            tc.expectedError == "",
++				containerResources: len(tc.updatedResources) > 0,
++				podResources:       len(tc.podCgroupResourcesToUpdate) > 0,
++			}]++
++			for series, count := range expectedResizes {
++				testutil.AssertHistogramTotalCount(t, "kubelet_pod_resize_duration_milliseconds", map[string]string{
++					"success":             strconv.FormatBool(series.success),
++					"container_resources": strconv.FormatBool(series.containerResources),
++					"pod_resources":       strconv.FormatBool(series.podResources),
++				}, count)
++			}
+ 		})
+ 	}
+ 	metrics.PodResizeDurationMilliseconds.Reset()
+@@ -6195,6 +6213,10 @@ func TestDoPodResizeAction_Volumes(t *testing.T) {
+ 				SandboxID:         "sandbox-id",
+ 			}
+ 
++			metrics.Register()
++			metrics.PodResizeDurationMilliseconds.Reset()
++			t.Cleanup(metrics.PodResizeDurationMilliseconds.Reset)
++
+ 			result := m.doPodResizeAction(tCtx, pod, podStatus, actions)
+ 
+ 			if tc.expectedResultErr {
+@@ -6202,6 +6224,11 @@ func TestDoPodResizeAction_Volumes(t *testing.T) {
+ 			} else {
+ 				require.NoError(t, result.Error)
+ 			}
++			testutil.AssertHistogramTotalCount(t, "kubelet_pod_resize_duration_milliseconds", map[string]string{
++				"success":             strconv.FormatBool(!tc.expectedResultErr),
++				"container_resources": "false",
++				"pod_resources":       "false",
++			}, 1)
+ 
+ 			require.Len(t, helper.resizeCalls, len(tc.expectedCalls), "number of ResizeEphemeralVolume calls")
+ 			for idx, expectedCall := range tc.expectedCalls {
+diff --git a/pkg/kubelet/metrics/metrics.go b/pkg/kubelet/metrics/metrics.go
+index d71314d338b86..f82da6cbf5d06 100644
+--- a/pkg/kubelet/metrics/metrics.go
++++ b/pkg/kubelet/metrics/metrics.go
+@@ -208,6 +208,7 @@ const (
+ 
+ 	// Metric keys for in-place pod resize operations.
+ 	ContainerRequestedResizesKey        = "container_requested_resizes_total"
++	PodRequestedResizesKey              = "pod_requested_resizes_total"
+ 	VolumeRequestedResizesKey           = "volume_requested_resizes_total"
+ 	PodResizeDurationMillisecondsKey    = "pod_resize_duration_milliseconds"
+ 	PodPendingResizesKey                = "pod_pending_resizes"
+@@ -1354,6 +1355,17 @@ var (
+ 		[]string{"resource", "requirement", "operation"},
+ 	)
+ 
++	// PodRequestedResizes tracks the cumulative number of requested resizes at the pod level.
++	PodRequestedResizes = metrics.NewCounterVec(
++		&metrics.CounterOpts{
++			Subsystem:      KubeletSubsystem,
++			Name:           PodRequestedResizesKey,
++			Help:           "Number of requested resizes, counted at the pod level. Different resources on the same pod are counted separately. The 'requirement' label refers to 'requests' or 'limits'; the 'operation' label can be one of 'add', 'remove', 'increase' or 'decrease'.",
++			StabilityLevel: metrics.ALPHA,
++		},
++		[]string{"resource", "requirement", "operation"},
++	)
++
+ 	// VolumeRequestedResizes tracks the cumulative number of requested resizes at the volume level.
+ 	VolumeRequestedResizes = metrics.NewCounterVec(
+ 		&metrics.CounterOpts{
+@@ -1370,11 +1382,11 @@ var (
+ 		&metrics.HistogramOpts{
+ 			Subsystem:      KubeletSubsystem,
+ 			Name:           PodResizeDurationMillisecondsKey,
+-			Help:           "Duration in milliseconds to actuate a pod resize",
++			Help:           "Duration in milliseconds to actuate a pod resize. Label 'container_resources' reports whether container resources were updated in-place; label 'pod_resources' reports whether effective pod cgroup resources were updated.",
+ 			Buckets:        podResizeDurationBuckets,
+ 			StabilityLevel: metrics.ALPHA,
+ 		},
+-		[]string{"success"},
++		[]string{"success", "container_resources", "pod_resources"},
+ 	)
+ 
+ 	// PodPendingResizes tracks the number of pending resizes for pods.
+@@ -1393,10 +1405,10 @@ var (
+ 		&metrics.CounterOpts{
+ 			Subsystem:      KubeletSubsystem,
+ 			Name:           PodInfeasibleResizesKey,
+-			Help:           "Number of infeasible resizes for pods.",
++			Help:           "Number of infeasible resizes for pods. Labels 'container_resources' and 'pod_resources' report whether the resize changes container-level and pod-level spec resources, respectively.",
+ 			StabilityLevel: metrics.ALPHA,
+ 		},
+-		[]string{"reason_detail"},
++		[]string{"reason_detail", "container_resources", "pod_resources"},
+ 	)
+ 
+ 	// PodInProgressResizes tracks the number of in-progress resizes for pods.
+@@ -1666,6 +1678,7 @@ func Register() {
+ 		}
+ 
+ 		legacyregistry.MustRegister(ContainerRequestedResizes)
++		legacyregistry.MustRegister(PodRequestedResizes)
+ 		legacyregistry.MustRegister(PodResizeDurationMilliseconds)
+ 		legacyregistry.MustRegister(PodPendingResizes)
+ 		legacyregistry.MustRegister(PodInfeasibleResizes)

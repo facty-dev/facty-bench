@@ -1,0 +1,1185 @@
+diff --git a/pkg/api/pod/util_test.go b/pkg/api/pod/util_test.go
+index d7a37518dbce0..1e3fdce7d95d4 100644
+--- a/pkg/api/pod/util_test.go
++++ b/pkg/api/pod/util_test.go
+@@ -2331,6 +2331,9 @@ func TestDropPodLevelResources(t *testing.T) {
+ 				}
+ 
+ 				t.Run(fmt.Sprintf("feature enabled=%v, old pod %v, new pod %v", enabled, oldPodInfo.description, newPodInfo.description), func(t *testing.T) {
++					if !enabled {
++						featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++					}
+ 					featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, enabled)
+ 
+ 					var oldPodSpec *api.PodSpec
+diff --git a/pkg/api/v1/resource/helpers_test.go b/pkg/api/v1/resource/helpers_test.go
+index ec9cd9ecbe366..d8722456e0a3c 100644
+--- a/pkg/api/v1/resource/helpers_test.go
++++ b/pkg/api/v1/resource/helpers_test.go
+@@ -24,6 +24,7 @@ import (
+ 
+ 	v1 "k8s.io/api/core/v1"
+ 	"k8s.io/apimachinery/pkg/api/resource"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+ 	"k8s.io/kubernetes/pkg/features"
+@@ -258,13 +259,17 @@ func TestGetResourceRequest(t *testing.T) {
+ 			draNodeAllocatableResourcesEnabled: true,
+ 		},
+ 	}
+-	as := assert.New(t)
+ 	for idx, tc := range cases {
+-		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, tc.podLevelResourcesEnabled)
+-		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.DRANodeAllocatableResources, tc.draNodeAllocatableResourcesEnabled)
++		t.Run(tc.cName, func(t *testing.T) {
++			if !tc.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, tc.podLevelResourcesEnabled)
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.DRANodeAllocatableResources, tc.draNodeAllocatableResourcesEnabled)
+ 
+-		actual := GetResourceRequest(tc.pod, tc.resourceName)
+-		as.Equal(tc.expectedValue, actual, "expected test case [%d] %v: to return %q; got %q instead", idx, tc.cName, tc.expectedValue, actual)
++			actual := GetResourceRequest(tc.pod, tc.resourceName)
++			assert.Equal(t, tc.expectedValue, actual, "expected test case [%d] %v: to return %q; got %q instead", idx, tc.cName, tc.expectedValue, actual)
++		})
+ 	}
+ }
+ 
+diff --git a/pkg/apis/core/v1/helper/qos/qos_test.go b/pkg/apis/core/v1/helper/qos/qos_test.go
+index 4796f493149ee..e6894b2db4bfe 100644
+--- a/pkg/apis/core/v1/helper/qos/qos_test.go
++++ b/pkg/apis/core/v1/helper/qos/qos_test.go
+@@ -26,6 +26,7 @@ import (
+ 	v1 "k8s.io/api/core/v1"
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+ 	resourcehelper "k8s.io/component-helpers/resource"
+@@ -378,8 +379,15 @@ func TestComputePodQOS(t *testing.T) {
+ 
+ 	for _, testCase := range tests {
+ 		t.Run(testCase.pod.Name, func(t *testing.T) {
+-			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, testCase.podLevelResourcesEnabled)
+-			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResourcesFixKubeletQOSClass, testCase.podLevelResourcesFixKubeletQOSClassEnabled)
++			if !testCase.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++				featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, false)
++			} else {
++				if !testCase.podLevelResourcesFixKubeletQOSClassEnabled {
++					featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++				}
++				featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResourcesFixKubeletQOSClass, testCase.podLevelResourcesFixKubeletQOSClassEnabled)
++			}
+ 			if actual := ComputePodQOS(testCase.pod); testCase.expected != actual {
+ 				t.Errorf("ComputePodQOS error: expected: %s, actual: %s;\npod = %s", testCase.expected, actual, prettyPrintPod(testCase.pod))
+ 			}
+diff --git a/pkg/controller/podautoscaler/replica_calculator_test.go b/pkg/controller/podautoscaler/replica_calculator_test.go
+index 33e38dcca6597..68d3eb4963142 100644
+--- a/pkg/controller/podautoscaler/replica_calculator_test.go
++++ b/pkg/controller/podautoscaler/replica_calculator_test.go
+@@ -32,6 +32,7 @@ import (
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/runtime/schema"
+ 	"k8s.io/apimachinery/pkg/util/sets"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	"k8s.io/client-go/informers"
+ 	"k8s.io/client-go/kubernetes/fake"
+@@ -3050,6 +3051,9 @@ func TestCalculateRequests(t *testing.T) {
+ 
+ 	for _, tc := range tests {
+ 		t.Run(tc.name, func(t *testing.T) {
++			if !tc.enablePodLevelResources {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, tc.enablePodLevelResources)
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.DRANodeAllocatableResources, tc.enableDRANodeAllocatableResources)
+ 
+diff --git a/pkg/features/kube_features.go b/pkg/features/kube_features.go
+index bc1ca4e7aa0dc..c5d96ff4c8b11 100644
+--- a/pkg/features/kube_features.go
++++ b/pkg/features/kube_features.go
+@@ -1936,10 +1936,12 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 	PodLevelResources: {
+ 		{Version: version.MustParse("1.32"), Default: false, PreRelease: featuregate.Alpha},
+ 		{Version: version.MustParse("1.34"), Default: true, PreRelease: featuregate.Beta},
++		{Version: version.MustParse("1.38"), Default: true, PreRelease: featuregate.GA, LockToDefault: true}, // remove in 1.41
+ 	},
+ 
+ 	PodLevelResourcesFixDefaulting: {
+ 		{Version: version.MustParse("1.37"), Default: true, PreRelease: featuregate.Beta},
++		{Version: version.MustParse("1.38"), Default: true, PreRelease: featuregate.GA, LockToDefault: true}, // remove in 1.41
+ 	},
+ 
+ 	PodLevelResourcesFixInitContainerLimits: {
+@@ -1948,6 +1950,7 @@ var defaultVersionedKubernetesFeatureGates = map[featuregate.Feature]featuregate
+ 
+ 	PodLevelResourcesFixKubeletQOSClass: {
+ 		{Version: version.MustParse("1.37"), Default: true, PreRelease: featuregate.Beta},
++		{Version: version.MustParse("1.38"), Default: true, PreRelease: featuregate.GA, LockToDefault: true}, // remove in 1.41
+ 	},
+ 
+ 	PodLogsQuerySplitStreams: {
+diff --git a/pkg/kubelet/cm/container_manager_linux_test.go b/pkg/kubelet/cm/container_manager_linux_test.go
+index bff948fcbe366..e8eb58adf374a 100644
+--- a/pkg/kubelet/cm/container_manager_linux_test.go
++++ b/pkg/kubelet/cm/container_manager_linux_test.go
+@@ -32,6 +32,7 @@ import (
+ 	v1 "k8s.io/api/core/v1"
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+ 	"k8s.io/klog/v2/ktesting"
+@@ -554,6 +555,9 @@ func TestContainerHasExclusiveCPUs(t *testing.T) {
+ 
+ 	for _, tc := range testCases {
+ 		t.Run(tc.name, func(t *testing.T) {
++			if !tc.podLevelResourceManagersEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, kubefeatures.PodLevelResources, tc.podLevelResourceManagersEnabled)
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, kubefeatures.PodLevelResourceManagers, tc.podLevelResourceManagersEnabled)
+ 
+@@ -723,6 +727,9 @@ func TestPodHasExclusiveCPUs(t *testing.T) {
+ 
+ 	for _, tc := range testCases {
+ 		t.Run(tc.name, func(t *testing.T) {
++			if !tc.podLevelResourceManagersEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, kubefeatures.PodLevelResources, tc.podLevelResourceManagersEnabled)
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, kubefeatures.PodLevelResourceManagers, tc.podLevelResourceManagersEnabled)
+ 
+diff --git a/pkg/kubelet/cm/cpumanager/policy_static_restore_test.go b/pkg/kubelet/cm/cpumanager/policy_static_restore_test.go
+index 71424f537e911..19c92e7fb1219 100644
+--- a/pkg/kubelet/cm/cpumanager/policy_static_restore_test.go
++++ b/pkg/kubelet/cm/cpumanager/policy_static_restore_test.go
+@@ -27,6 +27,7 @@ import (
+ 	v1 "k8s.io/api/core/v1"
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	"k8s.io/apimachinery/pkg/types"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+ 	resourcehelper "k8s.io/component-helpers/resource"
+@@ -102,6 +103,9 @@ func TestCPUManagerRestoreState(t *testing.T) {
+ 
+ 	for _, tc := range testCases {
+ 		t.Run(tc.description, func(t *testing.T) {
++			if !tc.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.PodLevelResources, tc.podLevelResourcesEnabled)
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.PodLevelResourceManagers, tc.podLevelResourceManagersEnabled)
+ 
+diff --git a/pkg/kubelet/cm/cpumanager/policy_static_test.go b/pkg/kubelet/cm/cpumanager/policy_static_test.go
+index ced7e4e3db8b9..8c03dcfa1407e 100644
+--- a/pkg/kubelet/cm/cpumanager/policy_static_test.go
++++ b/pkg/kubelet/cm/cpumanager/policy_static_test.go
+@@ -28,6 +28,7 @@ import (
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/types"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	"k8s.io/component-base/featuregate"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+@@ -2794,6 +2795,9 @@ func TestStaticPolicyAllocatePod(t *testing.T) {
+ 
+ 	for _, testCase := range testCases {
+ 		t.Run(testCase.description, func(t *testing.T) {
++			if !testCase.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.PodLevelResources, testCase.podLevelResourcesEnabled)
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.PodLevelResourceManagers, testCase.podLevelResourceManagersEnabled)
+ 
+diff --git a/pkg/kubelet/cm/cpumanager/topology_hints_test.go b/pkg/kubelet/cm/cpumanager/topology_hints_test.go
+index 55bc0cce8523d..88a54211bd76e 100644
+--- a/pkg/kubelet/cm/cpumanager/topology_hints_test.go
++++ b/pkg/kubelet/cm/cpumanager/topology_hints_test.go
+@@ -24,6 +24,7 @@ import (
+ 	cadvisorapi "github.com/google/cadvisor/lib/model"
+ 	v1 "k8s.io/api/core/v1"
+ 	"k8s.io/apimachinery/pkg/types"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+ 	"k8s.io/ktesting"
+@@ -216,6 +217,9 @@ func TestPodGuaranteedCPUs(t *testing.T) {
+ 	}
+ 	for _, tc := range tcases {
+ 		t.Run(tc.name, func(t *testing.T) {
++			if !tc.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, tc.podLevelResourcesEnabled)
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResourceManagers, tc.podLevelResourceManagersEnabled)
+ 
+@@ -233,52 +237,57 @@ func TestGetTopologyHints(t *testing.T) {
+ 	machineInfo := returnMachineInfo()
+ 
+ 	for _, tc := range returnTestCases() {
+-		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, tc.podLevelResourcesEnabled)
+-		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResourceManagers, tc.podLevelResourceManagersEnabled)
+-
+-		topology, _ := topology.Discover(logger, &machineInfo)
+-
+-		var activePods []*v1.Pod
+-		for p := range tc.assignments {
+-			pod := v1.Pod{}
+-			pod.UID = types.UID(p)
+-			for c := range tc.assignments[p] {
+-				container := v1.Container{}
+-				container.Name = c
+-				pod.Spec.Containers = append(pod.Spec.Containers, container)
++		t.Run(tc.name, func(t *testing.T) {
++			if !tc.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, tc.podLevelResourcesEnabled)
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResourceManagers, tc.podLevelResourceManagersEnabled)
++
++			topology, _ := topology.Discover(logger, &machineInfo)
++
++			var activePods []*v1.Pod
++			for p := range tc.assignments {
++				pod := v1.Pod{}
++				pod.UID = types.UID(p)
++				for c := range tc.assignments[p] {
++					container := v1.Container{}
++					container.Name = c
++					pod.Spec.Containers = append(pod.Spec.Containers, container)
++				}
++				activePods = append(activePods, &pod)
++			}
++
++			m := manager{
++				policy: &staticPolicy{
++					topology:  topology,
++					numaNodes: topology.CPUDetails.NUMANodes().List(),
++					affinity:  scoringTopologyStore(logger),
++				},
++				state: &mockState{
++					assignments:   tc.assignments,
++					defaultCPUSet: tc.defaultCPUSet,
++				},
++				topology:          topology,
++				activePods:        func() []*v1.Pod { return activePods },
++				podStatusProvider: mockPodStatusProvider{},
++				sourcesReady:      &sourcesReadyStub{},
++			}
++
++			hints := m.GetTopologyHints(logger, &tc.pod, &tc.container, lifecycle.AddOperation)[string(v1.ResourceCPU)]
++			if len(tc.expectedHints) == 0 && len(hints) == 0 {
++				return
++			}
++			sort.SliceStable(hints, func(i, j int) bool {
++				return hints[i].LessThan(hints[j])
++			})
++			sort.SliceStable(tc.expectedHints, func(i, j int) bool {
++				return tc.expectedHints[i].LessThan(tc.expectedHints[j])
++			})
++			if !reflect.DeepEqual(tc.expectedHints, hints) {
++				t.Errorf("Test case %q: Expected in result to be %v , got %v", tc.name, tc.expectedHints, hints)
+ 			}
+-			activePods = append(activePods, &pod)
+-		}
+-
+-		m := manager{
+-			policy: &staticPolicy{
+-				topology:  topology,
+-				numaNodes: topology.CPUDetails.NUMANodes().List(),
+-				affinity:  scoringTopologyStore(logger),
+-			},
+-			state: &mockState{
+-				assignments:   tc.assignments,
+-				defaultCPUSet: tc.defaultCPUSet,
+-			},
+-			topology:          topology,
+-			activePods:        func() []*v1.Pod { return activePods },
+-			podStatusProvider: mockPodStatusProvider{},
+-			sourcesReady:      &sourcesReadyStub{},
+-		}
+-
+-		hints := m.GetTopologyHints(logger, &tc.pod, &tc.container, lifecycle.AddOperation)[string(v1.ResourceCPU)]
+-		if len(tc.expectedHints) == 0 && len(hints) == 0 {
+-			continue
+-		}
+-		sort.SliceStable(hints, func(i, j int) bool {
+-			return hints[i].LessThan(hints[j])
+-		})
+-		sort.SliceStable(tc.expectedHints, func(i, j int) bool {
+-			return tc.expectedHints[i].LessThan(tc.expectedHints[j])
+ 		})
+-		if !reflect.DeepEqual(tc.expectedHints, hints) {
+-			t.Errorf("Test case %q: Expected in result to be %v , got %v", tc.name, tc.expectedHints, hints)
+-		}
+ 	}
+ }
+ 
+@@ -287,52 +296,57 @@ func TestGetPodTopologyHints(t *testing.T) {
+ 	machineInfo := returnMachineInfo()
+ 
+ 	for _, tc := range returnTestCases() {
+-		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, tc.podLevelResourcesEnabled)
+-		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResourceManagers, tc.podLevelResourceManagersEnabled)
+-
+-		topology, _ := topology.Discover(logger, &machineInfo)
+-
+-		var activePods []*v1.Pod
+-		for p := range tc.assignments {
+-			pod := v1.Pod{}
+-			pod.UID = types.UID(p)
+-			for c := range tc.assignments[p] {
+-				container := v1.Container{}
+-				container.Name = c
+-				pod.Spec.Containers = append(pod.Spec.Containers, container)
++		t.Run(tc.name, func(t *testing.T) {
++			if !tc.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, tc.podLevelResourcesEnabled)
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResourceManagers, tc.podLevelResourceManagersEnabled)
++
++			topology, _ := topology.Discover(logger, &machineInfo)
++
++			var activePods []*v1.Pod
++			for p := range tc.assignments {
++				pod := v1.Pod{}
++				pod.UID = types.UID(p)
++				for c := range tc.assignments[p] {
++					container := v1.Container{}
++					container.Name = c
++					pod.Spec.Containers = append(pod.Spec.Containers, container)
++				}
++				activePods = append(activePods, &pod)
++			}
++
++			m := manager{
++				policy: &staticPolicy{
++					topology:  topology,
++					numaNodes: topology.CPUDetails.NUMANodes().List(),
++					affinity:  scoringTopologyStore(logger),
++				},
++				state: &mockState{
++					assignments:   tc.assignments,
++					defaultCPUSet: tc.defaultCPUSet,
++				},
++				topology:          topology,
++				activePods:        func() []*v1.Pod { return activePods },
++				podStatusProvider: mockPodStatusProvider{},
++				sourcesReady:      &sourcesReadyStub{},
++			}
++
++			podHints := m.GetPodTopologyHints(logger, &tc.pod, lifecycle.AddOperation)[string(v1.ResourceCPU)]
++			if len(tc.expectedHints) == 0 && len(podHints) == 0 {
++				return
++			}
++			sort.SliceStable(podHints, func(i, j int) bool {
++				return podHints[i].LessThan(podHints[j])
++			})
++			sort.SliceStable(tc.expectedHints, func(i, j int) bool {
++				return tc.expectedHints[i].LessThan(tc.expectedHints[j])
++			})
++			if !reflect.DeepEqual(tc.expectedHints, podHints) {
++				t.Errorf("Test case %q: Expected in result to be %v , got %v", tc.name, tc.expectedHints, podHints)
+ 			}
+-			activePods = append(activePods, &pod)
+-		}
+-
+-		m := manager{
+-			policy: &staticPolicy{
+-				topology:  topology,
+-				numaNodes: topology.CPUDetails.NUMANodes().List(),
+-				affinity:  scoringTopologyStore(logger),
+-			},
+-			state: &mockState{
+-				assignments:   tc.assignments,
+-				defaultCPUSet: tc.defaultCPUSet,
+-			},
+-			topology:          topology,
+-			activePods:        func() []*v1.Pod { return activePods },
+-			podStatusProvider: mockPodStatusProvider{},
+-			sourcesReady:      &sourcesReadyStub{},
+-		}
+-
+-		podHints := m.GetPodTopologyHints(logger, &tc.pod, lifecycle.AddOperation)[string(v1.ResourceCPU)]
+-		if len(tc.expectedHints) == 0 && len(podHints) == 0 {
+-			continue
+-		}
+-		sort.SliceStable(podHints, func(i, j int) bool {
+-			return podHints[i].LessThan(podHints[j])
+-		})
+-		sort.SliceStable(tc.expectedHints, func(i, j int) bool {
+-			return tc.expectedHints[i].LessThan(tc.expectedHints[j])
+ 		})
+-		if !reflect.DeepEqual(tc.expectedHints, podHints) {
+-			t.Errorf("Test case %q: Expected in result to be %v , got %v", tc.name, tc.expectedHints, podHints)
+-		}
+ 	}
+ }
+ 
+diff --git a/pkg/kubelet/cm/helpers_linux_test.go b/pkg/kubelet/cm/helpers_linux_test.go
+index 8da932ef6d86c..322acc6caea43 100644
+--- a/pkg/kubelet/cm/helpers_linux_test.go
++++ b/pkg/kubelet/cm/helpers_linux_test.go
+@@ -28,6 +28,7 @@ import (
+ 
+ 	v1 "k8s.io/api/core/v1"
+ 	"k8s.io/apimachinery/pkg/api/resource"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+ 	"k8s.io/klog/v2/ktesting"
+@@ -968,6 +969,9 @@ func TestResourceConfigForPod(t *testing.T) {
+ 
+ 	for _, testCase := range testCases {
+ 		t.Run(testCase.description, func(t *testing.T) {
++			if !testCase.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.PodLevelResources, testCase.podLevelResourcesEnabled)
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.DRANodeAllocatableResources, testCase.draNodeAllocatableResourcesEnabled)
+ 			actual := ResourceConfigForPod(testCase.pod, testCase.enforceCPULimits, testCase.quotaPeriod, false, kubeletconfig.NoneMemoryReservationPolicy)
+@@ -1725,6 +1729,9 @@ func TestIsPodEligibleForSwap(t *testing.T) {
+ 	for _, tc := range testCases {
+ 		t.Run(tc.name, func(t *testing.T) {
+ 			if tc.plrEnabled != nil {
++				if !*tc.plrEnabled {
++					featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++				}
+ 				featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.PodLevelResources, *tc.plrEnabled)
+ 			}
+ 			elig, req := IsPodEligibleForSwap(tc.pod)
+@@ -2080,6 +2087,9 @@ func TestApplyPodLevelSwapConfig(t *testing.T) {
+ 
+ 	for _, tc := range testCases {
+ 		t.Run(tc.name, func(t *testing.T) {
++			if !tc.plrEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.PodLevelResources, tc.plrEnabled)
+ 			rc := &ResourceConfig{Unified: tc.initialUnified}
+ 			ApplyPodLevelSwapConfig(logger, tc.pod, rc, tc.swapBehavior, tc.nodeTotalMemory, tc.totalPodsSwapAvailable, tc.isCgroup2, tc.swapControllerAvailable)
+@@ -2297,6 +2307,9 @@ func TestIsContainerEligibleForSwap(t *testing.T) {
+ 
+ 	for _, tc := range testCases {
+ 		t.Run(tc.name, func(t *testing.T) {
++			if !tc.plrEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.PodLevelResources, tc.plrEnabled)
+ 			if got := IsContainerEligibleForSwap(tc.pod, tc.container); got != tc.expected {
+ 				t.Fatalf("IsContainerEligibleForSwap() = %t, want %t", got, tc.expected)
+diff --git a/pkg/kubelet/cm/helpers_test.go b/pkg/kubelet/cm/helpers_test.go
+index 72f0ae627bcd7..0a6a9d0b27de8 100644
+--- a/pkg/kubelet/cm/helpers_test.go
++++ b/pkg/kubelet/cm/helpers_test.go
+@@ -22,6 +22,7 @@ import (
+ 	v1 "k8s.io/api/core/v1"
+ 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+ 	"k8s.io/apimachinery/pkg/api/resource"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+ 	pkgfeatures "k8s.io/kubernetes/pkg/features"
+@@ -227,6 +228,9 @@ func TestEffectivePodResources(t *testing.T) {
+ 
+ 	for _, tc := range testCases {
+ 		t.Run(tc.name, func(t *testing.T) {
++			if !tc.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGatesDuringTest(t, utilfeature.DefaultFeatureGate, featuregatetesting.FeatureOverrides{
+ 				pkgfeatures.PodLevelResources:           tc.podLevelResourcesEnabled,
+ 				pkgfeatures.DRANodeAllocatableResources: tc.draEnabled,
+diff --git a/pkg/kubelet/cm/memorymanager/policy_static_restore_test.go b/pkg/kubelet/cm/memorymanager/policy_static_restore_test.go
+index e1b0a47e1e661..23135550b63ec 100644
+--- a/pkg/kubelet/cm/memorymanager/policy_static_restore_test.go
++++ b/pkg/kubelet/cm/memorymanager/policy_static_restore_test.go
+@@ -24,6 +24,7 @@ import (
+ 
+ 	v1 "k8s.io/api/core/v1"
+ 	"k8s.io/apimachinery/pkg/api/resource"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+ 	resourcehelper "k8s.io/component-helpers/resource"
+@@ -127,6 +128,9 @@ func TestMemoryManagerRestoreState(t *testing.T) {
+ 
+ 	for _, tc := range testCases {
+ 		t.Run(tc.description, func(t *testing.T) {
++			if !tc.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, tc.podLevelResourcesEnabled)
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResourceManagers, tc.podLevelResourceManagersEnabled)
+ 
+diff --git a/pkg/kubelet/cm/memorymanager/policy_static_test.go b/pkg/kubelet/cm/memorymanager/policy_static_test.go
+index f8470c8794cc4..f7fe017b793ff 100644
+--- a/pkg/kubelet/cm/memorymanager/policy_static_test.go
++++ b/pkg/kubelet/cm/memorymanager/policy_static_test.go
+@@ -31,6 +31,7 @@ import (
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/types"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	"k8s.io/component-base/featuregate"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+@@ -2128,6 +2129,9 @@ func TestStaticPolicyAllocate(t *testing.T) {
+ 
+ 	for _, testCase := range testCases {
+ 		t.Run(testCase.description, func(t *testing.T) {
++			if !testCase.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, testCase.podLevelResourcesEnabled)
+ 			if testCase.podLevelResourcesEnabled && !testCase.podLevelResourceManagersEnabled {
+ 				featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResourceManagers, false)
+@@ -4033,6 +4037,9 @@ func TestStaticPolicyGetTopologyHints(t *testing.T) {
+ 
+ 	for _, testCase := range testCases {
+ 		t.Run(testCase.description, func(t *testing.T) {
++			if !testCase.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, testCase.podLevelResourcesEnabled)
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResourceManagers, testCase.podLevelResourceManagersEnabled)
+ 
+@@ -4450,6 +4457,9 @@ func TestStaticPolicyGetPodTopologyHints(t *testing.T) {
+ 
+ 	for _, testCase := range testCases {
+ 		t.Run(testCase.description, func(t *testing.T) {
++			if !testCase.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, testCase.podLevelResourcesEnabled)
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResourceManagers, testCase.podLevelResourceManagersEnabled)
+ 
+@@ -6094,6 +6104,9 @@ func TestStaticPolicyAllocatePod(t *testing.T) {
+ 
+ 	for _, testCase := range testCases {
+ 		t.Run(testCase.description, func(t *testing.T) {
++			if !testCase.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, testCase.podLevelResourcesEnabled)
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResourceManagers, testCase.podLevelResourceManagersEnabled)
+ 
+diff --git a/pkg/kubelet/cm/qos_container_manager_linux_test.go b/pkg/kubelet/cm/qos_container_manager_linux_test.go
+index 100b28b564ba4..fe2d021f55d5f 100644
+--- a/pkg/kubelet/cm/qos_container_manager_linux_test.go
++++ b/pkg/kubelet/cm/qos_container_manager_linux_test.go
+@@ -36,6 +36,7 @@ import (
+ 	"k8s.io/apimachinery/pkg/types"
+ 	"k8s.io/apimachinery/pkg/util/sets"
+ 	"k8s.io/apimachinery/pkg/util/uuid"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+ 	"k8s.io/klog/v2"
+@@ -398,6 +399,9 @@ func TestQoSContainerCgroup(t *testing.T) {
+ 
+ 	for _, tc := range tests {
+ 		t.Run(tc.name, func(t *testing.T) {
++			if !tc.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.DRANodeAllocatableResources, tc.draNodeAllocatableResourcesEnabled)
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.PodLevelResources, tc.podLevelResourcesEnabled)
+ 			logger, _ := ktesting.NewTestContext(t)
+diff --git a/pkg/kubelet/kubelet_resources_test.go b/pkg/kubelet/kubelet_resources_test.go
+index 27e2d80762e32..399173d188545 100644
+--- a/pkg/kubelet/kubelet_resources_test.go
++++ b/pkg/kubelet/kubelet_resources_test.go
+@@ -19,12 +19,13 @@ package kubelet
+ import (
+ 	"testing"
+ 
+-	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
+ 
+ 	v1 "k8s.io/api/core/v1"
+ 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+ 	"k8s.io/ktesting"
+@@ -97,14 +98,18 @@ func TestPodResourceLimitsDefaulting(t *testing.T) {
+ 			podLevelResourcesEnabled: true,
+ 		},
+ 	}
+-	as := assert.New(t)
+ 	for idx, tc := range cases {
+-		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, kubefeatures.PodLevelResources, tc.podLevelResourcesEnabled)
+-		actual, _, err := tk.kubelet.defaultPodLimitsForDownwardAPI(tCtx, tc.pod, nil)
+-		as.NoError(err, "failed to default pod limits: %v", err)
+-		if !apiequality.Semantic.DeepEqual(tc.expected, actual) {
+-			as.Fail("test case [%d] failed.  Expected: %+v, Got: %+v", idx, tc.expected, actual)
+-		}
++		t.Run("", func(t *testing.T) {
++			if !tc.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, kubefeatures.PodLevelResources, tc.podLevelResourcesEnabled)
++			actual, _, err := tk.kubelet.defaultPodLimitsForDownwardAPI(tCtx, tc.pod, nil)
++			require.NoError(t, err, "failed to default pod limits")
++			if !apiequality.Semantic.DeepEqual(tc.expected, actual) {
++				t.Errorf("test case [%d] failed.  Expected: %+v, Got: %+v", idx, tc.expected, actual)
++			}
++		})
+ 	}
+ }
+ 
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_container_linux_test.go b/pkg/kubelet/kuberuntime/kuberuntime_container_linux_test.go
+index 1e45384358186..98904b68564ea 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_container_linux_test.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_container_linux_test.go
+@@ -35,6 +35,7 @@ import (
+ 	v1 "k8s.io/api/core/v1"
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	"k8s.io/component-base/featuregate"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+@@ -1302,16 +1303,21 @@ func TestGetHugepageLimitsFromResources(t *testing.T) {
+ 			}
+ 		}
+ 
+-		testPod := &v1.Pod{}
+-		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, test.podLevelResourcesEnabled)
+-		if test.podLevelResourcesEnabled {
+-			testPod.Spec.Resources = &test.podResources
+-		}
++		t.Run(test.name, func(t *testing.T) {
++			testPod := &v1.Pod{}
++			if !test.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, test.podLevelResourcesEnabled)
++			if test.podLevelResourcesEnabled {
++				testPod.Spec.Resources = &test.podResources
++			}
+ 
+-		results := GetHugepageLimitsFromResources(tCtx, testPod, test.resources, nil)
+-		if !reflect.DeepEqual(expectedHugepages, results) {
+-			t.Errorf("%s test failed. Expected %v but got %v", test.name, expectedHugepages, results)
+-		}
++			results := GetHugepageLimitsFromResources(tCtx, testPod, test.resources, nil)
++			if !reflect.DeepEqual(expectedHugepages, results) {
++				t.Errorf("%s test failed. Expected %v but got %v", test.name, expectedHugepages, results)
++			}
++		})
+ 
+ 		for _, hugepage := range baseHugepage {
+ 			hugepage.Limit = uint64(0)
+@@ -1917,6 +1923,9 @@ func TestGenerateLinuxContainerResourcesWithDRA(t *testing.T) {
+ 
+ 	for _, tc := range tests {
+ 		t.Run(tc.name, func(t *testing.T) {
++			if !tc.podLevelResources {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.DRANodeAllocatableResources, tc.draNodeAllocatable)
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, tc.podLevelResources)
+ 
+@@ -3042,6 +3051,9 @@ func TestGenerateLinuxContainerResourcesWithPodLevelSwap(t *testing.T) {
+ 
+ 	for _, tc := range tests {
+ 		t.Run(tc.name, func(t *testing.T) {
++			if !tc.plrEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, tc.plrEnabled)
+ 			setCgroupVersionDuringTest(tc.cgroupVersion)
+ 			m.getSwapControllerAvailable = func() bool { return !tc.swapDisabledOnNode }
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_sandbox_linux_test.go b/pkg/kubelet/kuberuntime/kuberuntime_sandbox_linux_test.go
+index 6802085617e2f..4840349036d96 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_sandbox_linux_test.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_sandbox_linux_test.go
+@@ -26,6 +26,7 @@ import (
+ 	v1 "k8s.io/api/core/v1"
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+ 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
+@@ -501,14 +502,19 @@ func TestApplySandboxResources(t *testing.T) {
+ 	}
+ 
+ 	for i, test := range tests {
+-		setCgroupVersionDuringTest(test.cgroupVersion)
+-		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.DRANodeAllocatableResources, test.draEnabled)
+-		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, test.podLevelResourcesEnabled)
++		t.Run(test.description, func(t *testing.T) {
++			setCgroupVersionDuringTest(test.cgroupVersion)
++			if !test.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.DRANodeAllocatableResources, test.draEnabled)
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, test.podLevelResourcesEnabled)
+ 
+-		err = m.applySandboxResources(tCtx, test.pod, config)
+-		require.NoError(t, err)
+-		assert.Equal(t, test.expectedResource, config.Linux.Resources, "TestCase[%d]: %s", i, test.description)
+-		assert.Equal(t, test.expectedOverhead, config.Linux.Overhead, "TestCase[%d]: %s", i, test.description)
++			err = m.applySandboxResources(tCtx, test.pod, config)
++			require.NoError(t, err)
++			assert.Equal(t, test.expectedResource, config.Linux.Resources, "TestCase[%d]: %s", i, test.description)
++			assert.Equal(t, test.expectedOverhead, config.Linux.Overhead, "TestCase[%d]: %s", i, test.description)
++		})
+ 	}
+ }
+ 
+diff --git a/pkg/kubelet/qos/policy_test.go b/pkg/kubelet/qos/policy_test.go
+index 885827e21f41d..f8757ec3edb00 100644
+--- a/pkg/kubelet/qos/policy_test.go
++++ b/pkg/kubelet/qos/policy_test.go
+@@ -22,6 +22,7 @@ import (
+ 
+ 	v1 "k8s.io/api/core/v1"
+ 	"k8s.io/apimachinery/pkg/api/resource"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	"k8s.io/kubernetes/pkg/apis/scheduling"
+ 
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+@@ -1278,6 +1279,9 @@ func TestGetContainerOOMScoreAdjust(t *testing.T) {
+ 	}
+ 	for name, test := range oomTests {
+ 		t.Run(name, func(t *testing.T) {
++			if !test.podLevelResourcesFeatureEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, test.podLevelResourcesFeatureEnabled)
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.DRANodeAllocatableResources, test.enableDRANodeAllocatableResources)
+ 			listContainers := test.pod.Spec.InitContainers
+diff --git a/pkg/quota/v1/evaluator/core/pods_test.go b/pkg/quota/v1/evaluator/core/pods_test.go
+index 7f711cc4170d3..7941b9de19195 100644
+--- a/pkg/quota/v1/evaluator/core/pods_test.go
++++ b/pkg/quota/v1/evaluator/core/pods_test.go
+@@ -27,6 +27,7 @@ import (
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/runtime/schema"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	"k8s.io/apiserver/pkg/admission"
+ 	quota "k8s.io/apiserver/pkg/quota/v1"
+ 	"k8s.io/apiserver/pkg/quota/v1/generic"
+@@ -364,6 +365,9 @@ func TestPodConstraintsFunc(t *testing.T) {
+ 	evaluator := NewPodEvaluator(nil, clock.RealClock{})
+ 	for testName, test := range testCases {
+ 		t.Run(testName, func(t *testing.T) {
++			if !test.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, test.podLevelResourcesEnabled)
+ 
+ 			err := evaluator.Constraints(test.required, test.pod)
+@@ -970,6 +974,9 @@ func TestPodEvaluatorUsage(t *testing.T) {
+ 	}
+ 	for testName, testCase := range testCases {
+ 		t.Run(testName, func(t *testing.T) {
++			if !testCase.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, testCase.podLevelResourcesEnabled)
+ 			actual, err := evaluator.Usage(testCase.pod)
+ 			if err != nil {
+diff --git a/pkg/registry/core/pod/strategy_test.go b/pkg/registry/core/pod/strategy_test.go
+index 93937187846e3..4e66ed058e505 100644
+--- a/pkg/registry/core/pod/strategy_test.go
++++ b/pkg/registry/core/pod/strategy_test.go
+@@ -841,6 +841,9 @@ func TestApplyPodLevelResourceDefaults(t *testing.T) {
+ 
+ 	for _, tc := range tests {
+ 		t.Run(tc.name, func(t *testing.T) {
++			if !tc.plrEnabled || !tc.plrFixUpdateEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, tc.plrEnabled)
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResourcesFixDefaulting, tc.plrFixUpdateEnabled)
+ 
+diff --git a/pkg/scheduler/framework/types_test.go b/pkg/scheduler/framework/types_test.go
+index 78a7776c1ae19..a0f2188772a73 100644
+--- a/pkg/scheduler/framework/types_test.go
++++ b/pkg/scheduler/framework/types_test.go
+@@ -3149,6 +3149,9 @@ func TestPodInfoCalculateResources(t *testing.T) {
+ 	}
+ 	for _, tc := range testCases {
+ 		t.Run(tc.name, func(t *testing.T) {
++			if !tc.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGatesDuringTest(t, utilfeature.DefaultFeatureGate, featuregatetesting.FeatureOverrides{
+ 				features.PodLevelResources:           tc.podLevelResourcesEnabled,
+ 				features.DRANodeAllocatableResources: tc.nodeAllocatableResourcesDRAEnabled,
+diff --git a/plugin/pkg/admission/limitranger/admission_test.go b/plugin/pkg/admission/limitranger/admission_test.go
+index b106d83d50db5..cc026a6da54df 100644
+--- a/plugin/pkg/admission/limitranger/admission_test.go
++++ b/plugin/pkg/admission/limitranger/admission_test.go
+@@ -30,6 +30,7 @@ import (
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/runtime"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	"k8s.io/apimachinery/pkg/util/wait"
+ 	"k8s.io/apiserver/pkg/admission"
+ 	genericadmissioninitializer "k8s.io/apiserver/pkg/admission/initializer"
+@@ -486,6 +487,9 @@ func TestPodLimitFunc(t *testing.T) {
+ 	for i := range successCases {
+ 		test := successCases[i]
+ 		t.Run(test.pod.Name, func(t *testing.T) {
++			if !test.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, test.podLevelResourcesEnabled)
+ 			err := PodMutateLimitFunc(&test.limitRange, &test.pod)
+ 			if err != nil {
+@@ -707,6 +711,9 @@ func TestPodLimitFunc(t *testing.T) {
+ 	for i := range errorCases {
+ 		test := errorCases[i]
+ 		t.Run(test.pod.Name, func(t *testing.T) {
++			if !test.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, test.podLevelResourcesEnabled)
+ 			err := PodMutateLimitFunc(&test.limitRange, &test.pod)
+ 			if err != nil {
+diff --git a/plugin/pkg/admission/resourcequota/admission_test.go b/plugin/pkg/admission/resourcequota/admission_test.go
+index edb918b604fd8..3cb104ba452a8 100644
+--- a/plugin/pkg/admission/resourcequota/admission_test.go
++++ b/plugin/pkg/admission/resourcequota/admission_test.go
+@@ -28,6 +28,7 @@ import (
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/util/sets"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	"k8s.io/apiserver/pkg/admission"
+ 	genericadmissioninitializer "k8s.io/apiserver/pkg/admission/initializer"
+ 	"k8s.io/apiserver/pkg/admission/plugin/resourcequota"
+@@ -3055,6 +3056,9 @@ func TestAdmitPodStatusExtraNodeAllocatableResources(t *testing.T) {
+ 
+ 	for _, tc := range testCases {
+ 		t.Run(tc.name, func(t *testing.T) {
++			if !tc.podLevelResourcesEnabled {
++				featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++			}
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.DRANodeAllocatableResources, true)
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, tc.podLevelResourcesEnabled)
+ 
+diff --git a/test/compatibility_lifecycle/reference/feature_list.md b/test/compatibility_lifecycle/reference/feature_list.md
+index 07ae3105c19c2..e2bdc93d10f61 100644
+--- a/test/compatibility_lifecycle/reference/feature_list.md
++++ b/test/compatibility_lifecycle/reference/feature_list.md
+@@ -174,10 +174,10 @@
+ | PodDeletionCost | :ballot_box_with_check:&nbsp;1.22+ |  | 1.21 | 1.22– |  |  |  | [code](https://cs.k8s.io/?q=%5CbPodDeletionCost%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPodDeletionCost%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | PodFailurePolicyName |  |  | 1.38– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbPodFailurePolicyName%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPodFailurePolicyName%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | PodLevelResourceManagers |  |  | 1.36 | 1.37– |  |  | PodLevelResources | [code](https://cs.k8s.io/?q=%5CbPodLevelResourceManagers%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPodLevelResourceManagers%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+-| PodLevelResources | :ballot_box_with_check:&nbsp;1.34+ |  | 1.32–1.33 | 1.34– |  |  |  | [code](https://cs.k8s.io/?q=%5CbPodLevelResources%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPodLevelResources%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+-| PodLevelResourcesFixDefaulting | :ballot_box_with_check:&nbsp;1.37+ |  |  | 1.37– |  |  | PodLevelResources | [code](https://cs.k8s.io/?q=%5CbPodLevelResourcesFixDefaulting%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPodLevelResourcesFixDefaulting%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
++| PodLevelResources | :ballot_box_with_check:&nbsp;1.34+ | :closed_lock_with_key:&nbsp;1.38+ | 1.32–1.33 | 1.34–1.37 | 1.38– |  |  | [code](https://cs.k8s.io/?q=%5CbPodLevelResources%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPodLevelResources%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
++| PodLevelResourcesFixDefaulting | :ballot_box_with_check:&nbsp;1.37+ | :closed_lock_with_key:&nbsp;1.38+ |  | 1.37 | 1.38– |  | PodLevelResources | [code](https://cs.k8s.io/?q=%5CbPodLevelResourcesFixDefaulting%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPodLevelResourcesFixDefaulting%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | PodLevelResourcesFixInitContainerLimits | :ballot_box_with_check:&nbsp;1.38+ |  |  | 1.38– |  |  | PodLevelResources | [code](https://cs.k8s.io/?q=%5CbPodLevelResourcesFixInitContainerLimits%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPodLevelResourcesFixInitContainerLimits%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+-| PodLevelResourcesFixKubeletQOSClass | :ballot_box_with_check:&nbsp;1.37+ |  |  | 1.37– |  |  | PodLevelResources | [code](https://cs.k8s.io/?q=%5CbPodLevelResourcesFixKubeletQOSClass%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPodLevelResourcesFixKubeletQOSClass%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
++| PodLevelResourcesFixKubeletQOSClass | :ballot_box_with_check:&nbsp;1.37+ | :closed_lock_with_key:&nbsp;1.38+ |  | 1.37 | 1.38– |  | PodLevelResources | [code](https://cs.k8s.io/?q=%5CbPodLevelResourcesFixKubeletQOSClass%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPodLevelResourcesFixKubeletQOSClass%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | PodLogsQuerySplitStreams |  |  | 1.32– |  |  |  |  | [code](https://cs.k8s.io/?q=%5CbPodLogsQuerySplitStreams%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPodLogsQuerySplitStreams%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | PodObservedGenerationTracking | :ballot_box_with_check:&nbsp;1.34+ | :closed_lock_with_key:&nbsp;1.35+ | 1.33 | 1.34 | 1.35– |  |  | [code](https://cs.k8s.io/?q=%5CbPodObservedGenerationTracking%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPodObservedGenerationTracking%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+ | PodReadyToStartContainersCondition | :ballot_box_with_check:&nbsp;1.29+ | :closed_lock_with_key:&nbsp;1.37+ | 1.28 | 1.29–1.36 | 1.37– |  |  | [code](https://cs.k8s.io/?q=%5CbPodReadyToStartContainersCondition%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/kubernetes) [KEPs](https://cs.k8s.io/?q=%5CbPodReadyToStartContainersCondition%5Cb&i=nope&files=&excludeFiles=CHANGELOG&repos=kubernetes/enhancements) |
+diff --git a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+index 2cff4f910104e..f4d1e853d85e1 100644
+--- a/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
++++ b/test/compatibility_lifecycle/reference/versioned_feature_list.yaml
+@@ -1595,12 +1595,20 @@
+     lockToDefault: false
+     preRelease: Beta
+     version: "1.34"
++  - default: true
++    lockToDefault: true
++    preRelease: GA
++    version: "1.38"
+ - name: PodLevelResourcesFixDefaulting
+   versionedSpecs:
+   - default: true
+     lockToDefault: false
+     preRelease: Beta
+     version: "1.37"
++  - default: true
++    lockToDefault: true
++    preRelease: GA
++    version: "1.38"
+ - name: PodLevelResourcesFixInitContainerLimits
+   versionedSpecs:
+   - default: true
+@@ -1613,6 +1621,10 @@
+     lockToDefault: false
+     preRelease: Beta
+     version: "1.37"
++  - default: true
++    lockToDefault: true
++    preRelease: GA
++    version: "1.38"
+ - name: PodLogsQuerySplitStreams
+   versionedSpecs:
+   - default: false
+diff --git a/test/conformance/testdata/conformance.yaml b/test/conformance/testdata/conformance.yaml
+index 2e53d23b0aca9..7cd39a68c74c5 100755
+--- a/test/conformance/testdata/conformance.yaml
++++ b/test/conformance/testdata/conformance.yaml
+@@ -2711,6 +2711,14 @@
+     from the main Pod endpoint after the resize is completed.
+   release: v1.35
+   file: test/e2e/common/node/pod_resize.go
++- testname: Pod Level Resources Spec and QoS
++  codename: '[sig-node] Pod Level Resources should support pod-level resource limits
++    and requests specification [Conformance]'
++  description: Ensure pods created with pod-level resources (requests and limits)
++    are successfully created with correct pod-level resources defaulted and assigned
++    appropriate QoS class.
++  release: v1.38
++  file: test/e2e/common/node/pod_level_resources.go
+ - testname: PodTemplate, delete a collection
+   codename: '[sig-node] PodTemplates should delete a collection of pod templates [Conformance]'
+   description: A set of Pod Templates is created with a label selector which MUST
+diff --git a/test/e2e/common/node/downwardapi.go b/test/e2e/common/node/downwardapi.go
+index 34eb69dde159e..55048a201e762 100644
+--- a/test/e2e/common/node/downwardapi.go
++++ b/test/e2e/common/node/downwardapi.go
+@@ -27,7 +27,6 @@ import (
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/util/uuid"
+-	"k8s.io/kubernetes/pkg/features"
+ 	"k8s.io/kubernetes/test/e2e/feature"
+ 	"k8s.io/kubernetes/test/e2e/framework"
+ 	e2enetwork "k8s.io/kubernetes/test/e2e/framework/network"
+@@ -417,12 +416,12 @@ var _ = SIGDescribe("Downward API", framework.WithSerial(), framework.WithDisrup
+ 
+ })
+ 
+-var _ = SIGDescribe("Downward API", feature.PodLevelResources, framework.WithFeatureGate(features.PodLevelResources), func() {
++var _ = SIGDescribe("Downward API", func() {
+ 	f := framework.NewDefaultFramework("downward-api")
+ 	f.NamespacePodSecurityLevel = admissionapi.LevelPrivileged
+ 
+ 	ginkgo.Context("Downward API tests for pod level resources", func() {
+-		ginkgo.It("should provide default limits.cpu/memory from pod level resources", func(ctx context.Context) {
++		f.It("should provide default limits.cpu/memory from pod level resources", f.WithNodeConformance(), func(ctx context.Context) {
+ 			podName := "downward-api-" + string(uuid.NewUUID())
+ 			env := []v1.EnvVar{
+ 				{
+@@ -481,7 +480,7 @@ var _ = SIGDescribe("Downward API", feature.PodLevelResources, framework.WithFea
+ 			testDownwardAPIUsingPod(ctx, f, pod, env, expectations)
+ 		})
+ 
+-		ginkgo.It("should provide default limits.cpu/memory from pod level resources or node allocatable", func(ctx context.Context) {
++		f.It("should provide default limits.cpu/memory from pod level resources or node allocatable", f.WithNodeConformance(), func(ctx context.Context) {
+ 			podName := "downward-api-" + string(uuid.NewUUID())
+ 			cName := "dapi-container"
+ 			env := []v1.EnvVar{
+diff --git a/test/e2e/common/node/pod_level_resources.go b/test/e2e/common/node/pod_level_resources.go
+index ff09373875a87..e5a53456d19bf 100644
+--- a/test/e2e/common/node/pod_level_resources.go
++++ b/test/e2e/common/node/pod_level_resources.go
+@@ -28,9 +28,7 @@ import (
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/types"
+ 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
+-	"k8s.io/kubernetes/pkg/features"
+ 	"k8s.io/kubernetes/test/e2e/common/node/framework/cgroups"
+-	"k8s.io/kubernetes/test/e2e/feature"
+ 	"k8s.io/kubernetes/test/e2e/framework"
+ 	e2enode "k8s.io/kubernetes/test/e2e/framework/node"
+ 	e2epod "k8s.io/kubernetes/test/e2e/framework/pod"
+@@ -43,7 +41,28 @@ var (
+ 	cmd = e2epod.InfiniteSleepCommand
+ )
+ 
+-var _ = SIGDescribe("Pod Level Resources", framework.WithSerial(), feature.PodLevelResources, framework.WithFeatureGate(features.PodLevelResources), func() {
++var _ = SIGDescribe("Pod Level Resources", func() {
++	f := framework.NewDefaultFramework("pod-level-resources-conformance")
++	f.NamespacePodSecurityLevel = admissionapi.LevelPrivileged
++
++	/*
++		Release : v1.38
++		Testname: Pod Level Resources Spec and QoS
++		Description: Ensure pods created with pod-level resources (requests and limits) are successfully created with correct pod-level resources defaulted and assigned appropriate QoS class.
++	*/
++	framework.ConformanceIt("should support pod-level resource limits and requests specification", func(ctx context.Context) {
++		podMetadata := makeObjectMetadata("testpod", f.Namespace.Name)
++		testPod := makePod(&podMetadata, &cgroups.ContainerResources{CPUReq: "100m", CPULim: "100m", MemReq: "100Mi", MemLim: "100Mi"}, []containerInfo{{Name: "c1"}, {Name: "c2"}}, false)
++
++		podClient := e2epod.NewPodClient(f)
++		pod := podClient.CreateSync(ctx, testPod)
++
++		verifyPodResources(*pod, &cgroups.ContainerResources{CPUReq: "100m", CPULim: "100m", MemReq: "100Mi", MemLim: "100Mi"}, &cgroups.ContainerResources{CPUReq: "100m", CPULim: "100m", MemReq: "100Mi", MemLim: "100Mi"})
++		verifyQoS(*pod, v1.PodQOSGuaranteed)
++	})
++})
++
++var _ = SIGDescribe("Pod Level Resources Node Cgroups", framework.WithSerial(), func() {
+ 	f := framework.NewDefaultFramework("pod-level-resources-tests")
+ 	f.NamespacePodSecurityLevel = admissionapi.LevelPrivileged
+ 
+@@ -62,7 +81,7 @@ var _ = SIGDescribe("Pod Level Resources", framework.WithSerial(), feature.PodLe
+ 			e2eskipper.Skipf("not supported on cgroupv1 -- skipping")
+ 		}
+ 	})
+-	podLevelResourcesTests(f)
++	podLevelResourcesTests(f, true)
+ })
+ 
+ // isCgroupv2Node creates a small pod and check if it is running on a node
+@@ -108,7 +127,7 @@ type containerInfo struct {
+ 	Resources *cgroups.ContainerResources
+ }
+ 
+-func makePod(metadata *metav1.ObjectMeta, podResources *cgroups.ContainerResources, containers []containerInfo) *v1.Pod {
++func makePod(metadata *metav1.ObjectMeta, podResources *cgroups.ContainerResources, containers []containerInfo, verifyCgroups bool) *v1.Pod {
+ 	var testContainers []v1.Container
+ 	for _, container := range containers {
+ 		c := cgroups.MakeContainerWithResources(container.Name, container.Resources, cmd)
+@@ -122,7 +141,9 @@ func makePod(metadata *metav1.ObjectMeta, podResources *cgroups.ContainerResourc
+ 			Containers: testContainers,
+ 		},
+ 	}
+-	cgroups.ConfigureHostPathForPodCgroup(pod)
++	if verifyCgroups {
++		cgroups.ConfigureHostPathForPodCgroup(pod)
++	}
+ 
+ 	if podResources != nil {
+ 		res := podResources.ResourceRequirements()
+@@ -148,7 +169,7 @@ func verifyQoS(gotPod v1.Pod, expectedQoS v1.PodQOSClass) {
+ 	gomega.Expect(expectedQoS).To(gomega.Equal(gotPod.Status.QOSClass))
+ }
+ 
+-func podLevelResourcesTests(f *framework.Framework) {
++func podLevelResourcesTests(f *framework.Framework, verifyCgroups bool) {
+ 	type expectedPodConfig struct {
+ 		qos v1.PodQOSClass
+ 		// totalPodResources represents the aggregate resource requests
+@@ -415,7 +436,7 @@ func podLevelResourcesTests(f *framework.Framework) {
+ 	for _, tc := range tests {
+ 		ginkgo.It(tc.name, func(ctx context.Context) {
+ 			podMetadata := makeObjectMetadata("testpod", f.Namespace.Name)
+-			testPod := makePod(&podMetadata, tc.podResources, tc.containers)
++			testPod := makePod(&podMetadata, tc.podResources, tc.containers, verifyCgroups)
+ 
+ 			ginkgo.By("creating pods")
+ 			podClient := e2epod.NewPodClient(f)
+@@ -431,13 +452,15 @@ func podLevelResourcesTests(f *framework.Framework) {
+ 			ginkgo.By("verifying pod QoS as expected")
+ 			verifyQoS(*pod, tc.expected.qos)
+ 
+-			ginkgo.By("verifying pod cgroup values")
+-			err := cgroups.VerifyPodCgroups(ctx, f, pod, tc.expected.totalPodResources)
+-			framework.ExpectNoError(err, "verify pod's cgroup values: %v", err)
++			if verifyCgroups {
++				ginkgo.By("verifying pod cgroup values")
++				err := cgroups.VerifyPodCgroups(ctx, f, pod, tc.expected.totalPodResources)
++				framework.ExpectNoError(err, "verify pod's cgroup values: %v", err)
+ 
+-			ginkgo.By("verifying containers cgroup limits are same as pod container's cgroup limits")
+-			err = verifyContainersCgroupLimits(ctx, f, pod)
+-			framework.ExpectNoError(err, "verify containers cgroup values: %v", err)
++				ginkgo.By("verifying containers cgroup limits are same as pod container's cgroup limits")
++				err = verifyContainersCgroupLimits(ctx, f, pod)
++				framework.ExpectNoError(err, "verify containers cgroup values: %v", err)
++			}
+ 
+ 			ginkgo.By("deleting pods")
+ 			delErr := e2epod.DeletePodWithWait(ctx, f.ClientSet, pod)
+@@ -483,7 +506,7 @@ func podLevelResourcesFixDefaultingTests(f *framework.Framework) {
+ 		expectedResources := &cgroups.ContainerResources{CPUReq: "100m", CPULim: "100m", MemReq: "100Mi", MemLim: "100Mi"}
+ 
+ 		podMetadata := makeObjectMetadata("testpod", f.Namespace.Name)
+-		testPod := makePod(&podMetadata, podResources, containers)
++		testPod := makePod(&podMetadata, podResources, containers, true)
+ 
+ 		ginkgo.By("creating pod")
+ 		podClient := e2epod.NewPodClient(f)
+@@ -522,7 +545,7 @@ func podLevelResourcesFixDefaultingTests(f *framework.Framework) {
+ 		expectedResources := &cgroups.ContainerResources{CPUReq: "50m", CPULim: "50m", MemReq: "50Mi", MemLim: "50Mi"}
+ 
+ 		podMetadata := makeObjectMetadata("testpod-partial-req", f.Namespace.Name)
+-		testPod := makePod(&podMetadata, podResources, containers)
++		testPod := makePod(&podMetadata, podResources, containers, true)
+ 
+ 		ginkgo.By("creating pod")
+ 		podClient := e2epod.NewPodClient(f)
+@@ -546,7 +569,7 @@ func podLevelResourcesFixDefaultingTests(f *framework.Framework) {
+ 	})
+ }
+ 
+-var _ = SIGDescribe("Pod Level Resources Fix Defaulting", framework.WithSerial(), framework.WithFeatureGate(features.PodLevelResources), framework.WithFeatureGate(features.PodLevelResourcesFixDefaulting), func() {
++var _ = SIGDescribe("Pod Level Resources Fix Defaulting", framework.WithSerial(), func() {
+ 	f := framework.NewDefaultFramework("pod-level-resources-fix-defaulting-tests")
+ 	f.NamespacePodSecurityLevel = admissionapi.LevelPrivileged
+ 
+diff --git a/test/e2e_node/cpu_manager_test.go b/test/e2e_node/cpu_manager_test.go
+index 80ddd938268ca..85ba60868dcfc 100644
+--- a/test/e2e_node/cpu_manager_test.go
++++ b/test/e2e_node/cpu_manager_test.go
+@@ -4416,14 +4416,6 @@ func configureCPUManagerInKubelet(oldCfg *kubeletconfig.KubeletConfiguration, ku
+ 
+ 	newCfg.FeatureGates["CPUManagerPolicyBetaOptions"] = kubeletArguments.enableCPUManagerOptions
+ 	newCfg.FeatureGates["CPUManagerPolicyAlphaOptions"] = kubeletArguments.enableCPUManagerOptions
+-	newCfg.FeatureGates["PodLevelResources"] = kubeletArguments.enablePodLevelResources
+-	// InPlacePodLevelResourcesVerticalScaling, PodLevelResourcesFixDefaulting, PodLevelResourcesFixInitContainerLimits and PodLevelResourcesFixKubeletQOSClass are only supported when PodLevelResources is enabled
+-	if !kubeletArguments.enablePodLevelResources {
+-		newCfg.FeatureGates["InPlacePodLevelResourcesVerticalScaling"] = kubeletArguments.enablePodLevelResources
+-		newCfg.FeatureGates["PodLevelResourcesFixDefaulting"] = kubeletArguments.enablePodLevelResources
+-		newCfg.FeatureGates["PodLevelResourcesFixInitContainerLimits"] = kubeletArguments.enablePodLevelResources
+-		newCfg.FeatureGates["PodLevelResourcesFixKubeletQOSClass"] = kubeletArguments.enablePodLevelResources
+-	}
+ 	newCfg.FeatureGates["PodLevelResourceManagers"] = kubeletArguments.enablePodLevelResourceManagers
+ 
+ 	if kubeletArguments.customCPUCFSQuotaPeriod != 0 {
+diff --git a/test/e2e_node/memory_manager_test.go b/test/e2e_node/memory_manager_test.go
+index aaa9106b96b91..da4023df56b31 100644
+--- a/test/e2e_node/memory_manager_test.go
++++ b/test/e2e_node/memory_manager_test.go
+@@ -807,14 +807,6 @@ func configureMemoryManagerInKubelet(oldCfg *kubeletconfig.KubeletConfiguration,
+ 		newCfg.FeatureGates = make(map[string]bool)
+ 	}
+ 
+-	newCfg.FeatureGates["PodLevelResources"] = kubeletArguments.enablePodLevelResources
+-	// InPlacePodLevelResourcesVerticalScaling, PodLevelResourcesFixDefaulting, PodLevelResourcesFixInitContainerLimits and PodLevelResourcesFixKubeletQOSClass are only supported when PodLevelResources is enabled
+-	if !kubeletArguments.enablePodLevelResources {
+-		newCfg.FeatureGates["InPlacePodLevelResourcesVerticalScaling"] = kubeletArguments.enablePodLevelResources
+-		newCfg.FeatureGates["PodLevelResourcesFixDefaulting"] = kubeletArguments.enablePodLevelResources
+-		newCfg.FeatureGates["PodLevelResourcesFixInitContainerLimits"] = kubeletArguments.enablePodLevelResources
+-		newCfg.FeatureGates["PodLevelResourcesFixKubeletQOSClass"] = kubeletArguments.enablePodLevelResources
+-	}
+ 	newCfg.FeatureGates["PodLevelResourceManagers"] = kubeletArguments.enablePodLevelResourceManagers
+ 
+ 	newCfg.MemoryManagerPolicy = kubeletArguments.policyName
+diff --git a/test/integration/pods/pods_test.go b/test/integration/pods/pods_test.go
+index 0d0bf84146b7c..b1bb86b17e690 100644
+--- a/test/integration/pods/pods_test.go
++++ b/test/integration/pods/pods_test.go
+@@ -2556,6 +2556,12 @@ func TestPodLevelResourcesValidationAndDefaulting(t *testing.T) {
+ 		}
+ 		t.Run(testName, func(t *testing.T) {
+ 			if len(test.featureOverrides) > 0 {
++				for fg, enabled := range test.featureOverrides {
++					if !enabled && (fg == features.PodLevelResources || fg == features.PodLevelResourcesFixDefaulting || fg == features.PodLevelResourcesFixKubeletQOSClass) {
++						featuregatetesting.SetFeatureGateEmulationVersionDuringTest(t, utilfeature.DefaultFeatureGate, version.MustParse("1.37"))
++						break
++					}
++				}
+ 				featuregatetesting.SetFeatureGatesDuringTest(t, utilfeature.DefaultFeatureGate, test.featureOverrides)
+ 			}
+ 

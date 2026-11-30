@@ -1,0 +1,681 @@
+diff --git a/cmd/kube-apiserver/app/options/options_test.go b/cmd/kube-apiserver/app/options/options_test.go
+index 8323ae381e932..28f4d538628cf 100644
+--- a/cmd/kube-apiserver/app/options/options_test.go
++++ b/cmd/kube-apiserver/app/options/options_test.go
+@@ -126,6 +126,7 @@ func TestAddFlags(t *testing.T) {
+ 		"--proxy-client-key-file=/var/run/kubernetes/proxy.key",
+ 		"--request-timeout=2m",
+ 		"--storage-backend=etcd3",
++		"--storage-compression-config=/var/run/kubernetes/storage-compression.yaml",
+ 		"--service-cluster-ip-range=192.168.128.0/17",
+ 		"--lease-reuse-duration-seconds=100",
+ 		"--emulated-version=test=1.31",
+@@ -189,10 +190,11 @@ func TestAddFlags(t *testing.T) {
+ 						MaxObjectCount:       1000,
+ 					},
+ 				},
+-				DefaultStorageMediaType: "application/vnd.kubernetes.protobuf",
+-				DeleteCollectionWorkers: 1,
+-				EnableGarbageCollection: true,
+-				EnableWatchCache:        true,
++				StorageCompressionConfigFilepath: "/var/run/kubernetes/storage-compression.yaml",
++				DefaultStorageMediaType:          "application/vnd.kubernetes.protobuf",
++				DeleteCollectionWorkers:          1,
++				EnableGarbageCollection:          true,
++				EnableWatchCache:                 true,
+ 			},
+ 			SecureServing: (&apiserveroptions.SecureServingOptions{
+ 				BindAddress: netutils.ParseIPSloppy("192.168.10.20"),
+diff --git a/pkg/controlplane/apiserver/config_test.go b/pkg/controlplane/apiserver/config_test.go
+index 7566b38f3490c..99969494f7dcb 100644
+--- a/pkg/controlplane/apiserver/config_test.go
++++ b/pkg/controlplane/apiserver/config_test.go
+@@ -21,24 +21,38 @@ import (
+ 	"net"
+ 	"net/http"
+ 	"net/http/httptest"
++	"os"
++	"path/filepath"
++	"strings"
+ 	"testing"
+ 
+ 	extensionsapiserver "k8s.io/apiextensions-apiserver/pkg/apiserver"
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/runtime/schema"
+ 	"k8s.io/apimachinery/pkg/util/sets"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	genericapifilters "k8s.io/apiserver/pkg/endpoints/filters"
+ 	"k8s.io/apiserver/pkg/endpoints/request"
++	genericregistry "k8s.io/apiserver/pkg/registry/generic"
+ 	genericapiserver "k8s.io/apiserver/pkg/server"
+ 	apiserveroptions "k8s.io/apiserver/pkg/server/options"
++	"k8s.io/apiserver/pkg/storage/storagebackend"
++	"k8s.io/apiserver/pkg/storage/value/compression"
++	"k8s.io/apiserver/pkg/util/compatibility"
++	utilfeature "k8s.io/apiserver/pkg/util/feature"
++	basecompatibility "k8s.io/component-base/compatibility"
+ 	aggregatorscheme "k8s.io/kube-aggregator/pkg/apiserver/scheme"
+ 	"k8s.io/kubernetes/pkg/api/legacyscheme"
++	api "k8s.io/kubernetes/pkg/apis/core"
+ 	"k8s.io/kubernetes/pkg/controlplane/apiserver/options"
+ 	generatedopenapi "k8s.io/kubernetes/pkg/generated/openapi"
+ 	netutils "k8s.io/utils/net"
+ )
+ 
+-func TestBuildGenericConfig(t *testing.T) {
++// newCompletedOptions completes the default options, serving on a free
++// loopback port. A non-nil configure edits the options before they're completed.
++func newCompletedOptions(t *testing.T, configure func(*options.Options)) options.CompletedOptions {
++	t.Helper()
+ 	opts := options.NewOptions()
+ 	s := (&apiserveroptions.SecureServingOptions{
+ 		BindAddress: netutils.ParseIPSloppy("127.0.0.1"),
+@@ -47,16 +61,23 @@ func TestBuildGenericConfig(t *testing.T) {
+ 	if err != nil {
+ 		t.Fatalf("failed to listen on 127.0.0.1:0")
+ 	}
+-	defer ln.Close()
++	t.Cleanup(func() { _ = ln.Close() })
+ 	s.Listener = ln
+ 	s.BindPort = ln.Addr().(*net.TCPAddr).Port
+ 	opts.SecureServing = s
++	if configure != nil {
++		configure(opts)
++	}
+ 
+ 	completedOptions, err := opts.Complete(context.TODO(), nil, nil)
+ 	if err != nil {
+ 		t.Fatalf("Failed to complete apiserver options: %v", err)
+ 	}
++	return completedOptions
++}
+ 
++func TestBuildGenericConfig(t *testing.T) {
++	completedOptions := newCompletedOptions(t, nil)
+ 	genericConfig, _, storageFactory, err := BuildGenericConfig(
+ 		completedOptions,
+ 		[]*runtime.Scheme{legacyscheme.Scheme, extensionsapiserver.Scheme, aggregatorscheme.Scheme},
+@@ -83,6 +104,111 @@ func TestBuildGenericConfig(t *testing.T) {
+ 	}
+ }
+ 
++// TestStorageCompressionReachesEveryConfig checks that built-in, custom resource and
++// APIService stores get the file's Rule and a raw storage factory store doesn't. It
++// deletes the file after BuildGenericConfig, so the other configs can't reread it.
++func TestStorageCompressionReachesEveryConfig(t *testing.T) {
++	deflate := compression.Rule{Algorithm: compression.AlgorithmDeflate, MinSize: 1024}
++	tests := []struct {
++		name             string
++		setFlag          bool
++		minCompatibility *version.Version
++		wantErr          string
++	}{
++		{name: "unset", minCompatibility: version.MajorMinor(1, 37)},
++		{name: "Deflate at 1.37", setFlag: true, minCompatibility: version.MajorMinor(1, 37), wantErr: "the server's is 1.37"},
++		{name: "Deflate at 1.38", setFlag: true, minCompatibility: version.MajorMinor(1, 38)},
++	}
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			var path string
++			if tc.setFlag {
++				path = filepath.Join(t.TempDir(), "compression.yaml")
++				content := `apiVersion: apiserver.config.k8s.io/v1alpha1
++kind: StorageCompressionConfiguration
++compressionResources:
++- resources: ["*.*"]
++  algorithm: Deflate
++`
++				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
++					t.Fatal(err)
++				}
++			}
++			completedOptions := newCompletedOptions(t, func(opts *options.Options) {
++				opts.Etcd.StorageCompressionConfigFilepath = path
++				// A private registry sets the kube min compatibility version without changing the
++				// process-wide one.
++				effectiveVersion := compatibility.DefaultKubeEffectiveVersionForTest()
++				effectiveVersion.SetMinCompatibilityVersion(tc.minCompatibility)
++				registry := basecompatibility.NewComponentGlobalsRegistry()
++				if err := registry.Register(basecompatibility.DefaultKubeComponent, effectiveVersion, utilfeature.DefaultFeatureGate.DeepCopy()); err != nil {
++					t.Fatal(err)
++				}
++				opts.GenericServerRunOptions.ComponentGlobalsRegistry = registry
++			})
++
++			genericConfig, _, storageFactory, err := BuildGenericConfig(
++				completedOptions,
++				[]*runtime.Scheme{legacyscheme.Scheme, extensionsapiserver.Scheme, aggregatorscheme.Scheme},
++				nil,
++				generatedopenapi.GetOpenAPIDefinitions,
++				nil,
++			)
++			if tc.wantErr != "" {
++				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), path) {
++					t.Fatalf("got %v, want an error naming %s and containing %q", err, path, tc.wantErr)
++				}
++				return
++			}
++			if err != nil {
++				t.Fatalf("Failed to build generic config: %v", err)
++			}
++			if tc.setFlag {
++				if err := os.Remove(path); err != nil {
++					t.Fatal(err)
++				}
++			}
++			apiExtensionsConfig, err := CreateAPIExtensionsConfig(*genericConfig, nil, nil, completedOptions, 1, nil, nil)
++			if err != nil {
++				t.Fatalf("Failed to create the apiextensions config: %v", err)
++			}
++			aggregatorConfig, err := CreateAggregatorConfig(*genericConfig, completedOptions, nil, nil, nil, nil, nil)
++			if err != nil {
++				t.Fatalf("Failed to create the aggregator config: %v", err)
++			}
++			storageConfig := func(getter genericregistry.RESTOptionsGetter, gr schema.GroupResource) *storagebackend.ConfigForResource {
++				t.Helper()
++				restOptions, err := getter.GetRESTOptions(gr, nil)
++				if err != nil {
++					t.Fatal(err)
++				}
++				return restOptions.StorageConfig
++			}
++			want := compression.Rule{}
++			if tc.setFlag {
++				want = deflate
++			}
++			for name, config := range map[string]*storagebackend.ConfigForResource{
++				"configmaps":  storageConfig(genericConfig.RESTOptionsGetter, schema.GroupResource{Resource: "configmaps"}),
++				"widgets":     storageConfig(apiExtensionsConfig.ExtraConfig.CRDRESTOptionsGetter, schema.GroupResource{Group: "example.com", Resource: "widgets"}),
++				"apiservices": storageConfig(aggregatorConfig.GenericConfig.RESTOptionsGetter, schema.GroupResource{Group: "apiregistration.k8s.io", Resource: "apiservices"}),
++			} {
++				if config.CompressionRule != want {
++					t.Errorf("%s: got Rule %+v, want %+v", name, config.CompressionRule, want)
++				}
++			}
++			// Stores built straight from the storage factory never see the rules.
++			apiServerIPInfo, err := storageFactory.NewConfig(api.Resource("apiServerIPInfo"), &api.Endpoints{})
++			if err != nil {
++				t.Fatal(err)
++			}
++			if apiServerIPInfo.CompressionRule != (compression.Rule{}) {
++				t.Errorf("apiServerIPInfo: got Rule %+v, want the zero Rule", apiServerIPInfo.CompressionRule)
++			}
++		})
++	}
++}
++
+ func TestConditionalRequestClassifier(t *testing.T) {
+ 	// Build attributes the same way the authorization filter does: parse the
+ 	// URL into a RequestInfo, then derive authorizer.Attributes from it. This
+diff --git a/pkg/controlplane/apiserver/options/options_test.go b/pkg/controlplane/apiserver/options/options_test.go
+index 0fbc87a09c08b..610a62d5fb415 100644
+--- a/pkg/controlplane/apiserver/options/options_test.go
++++ b/pkg/controlplane/apiserver/options/options_test.go
+@@ -121,6 +121,7 @@ func TestAddFlags(t *testing.T) {
+ 		"--proxy-client-key-file=/var/run/kubernetes/proxy.key",
+ 		"--request-timeout=2m",
+ 		"--storage-backend=etcd3",
++		"--storage-compression-config=/var/run/kubernetes/storage-compression.yaml",
+ 		"--lease-reuse-duration-seconds=100",
+ 		"--emulated-version=test=1.31",
+ 		"--min-compatibility-version=test=1.29",
+@@ -178,10 +179,11 @@ func TestAddFlags(t *testing.T) {
+ 					MaxObjectCount:       1000,
+ 				},
+ 			},
+-			DefaultStorageMediaType: "application/vnd.kubernetes.protobuf",
+-			DeleteCollectionWorkers: 1,
+-			EnableGarbageCollection: true,
+-			EnableWatchCache:        true,
++			StorageCompressionConfigFilepath: "/var/run/kubernetes/storage-compression.yaml",
++			DefaultStorageMediaType:          "application/vnd.kubernetes.protobuf",
++			DeleteCollectionWorkers:          1,
++			EnableGarbageCollection:          true,
++			EnableWatchCache:                 true,
+ 		},
+ 		SecureServing: (&apiserveroptions.SecureServingOptions{
+ 			BindAddress: netutils.ParseIPSloppy("192.168.10.20"),
+diff --git a/staging/src/k8s.io/apiserver/pkg/server/config.go b/staging/src/k8s.io/apiserver/pkg/server/config.go
+index 560b138a1ed8a..9fea641da2487 100644
+--- a/staging/src/k8s.io/apiserver/pkg/server/config.go
++++ b/staging/src/k8s.io/apiserver/pkg/server/config.go
+@@ -226,6 +226,8 @@ type Config struct {
+ 	ResourceTransformers storagevalue.ResourceTransformers
+ 	// StorageCompressionRules gives each resource's store its compression Rule.
+ 	// When it's nil, every store gets the zero Rule and writes nothing compressed.
++	// EtcdOptions.ApplyTo fills it from --storage-compression-config only while it's
++	// nil, so a value set before then takes precedence over the flag.
+ 	StorageCompressionRules compression.ResourceRules
+ 	// RESTOptionsGetter is used to construct RESTStorage types via the generic registry.
+ 	RESTOptionsGetter genericregistry.RESTOptionsGetter
+diff --git a/staging/src/k8s.io/apiserver/pkg/server/options/compressionconfig/config.go b/staging/src/k8s.io/apiserver/pkg/server/options/compressionconfig/config.go
+index 6d3cd8bab42d5..fa4cd1fca8136 100644
+--- a/staging/src/k8s.io/apiserver/pkg/server/options/compressionconfig/config.go
++++ b/staging/src/k8s.io/apiserver/pkg/server/options/compressionconfig/config.go
+@@ -31,6 +31,7 @@ import (
+ 	"k8s.io/apimachinery/pkg/runtime/serializer"
+ 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+ 	"k8s.io/apimachinery/pkg/util/validation/field"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	"k8s.io/apiserver/pkg/apis/apiserver"
+ 	apiserverv1alpha1 "k8s.io/apiserver/pkg/apis/apiserver/v1alpha1"
+ 	"k8s.io/apiserver/pkg/internal/storagecompression"
+@@ -42,6 +43,11 @@ var (
+ 	codecs       serializer.CodecFactory
+ )
+ 
++// firstReadingVersion is the first release that reads compressed values. A
++// configuration that compresses anything needs --min-compatibility-version to be
++// at least this, because an older apiserver can't read what it writes.
++var firstReadingVersion = version.MajorMinor(1, 38)
++
+ func init() {
+ 	utilruntime.Must(apiserver.AddToScheme(configScheme))
+ 	utilruntime.Must(apiserverv1alpha1.AddToScheme(configScheme))
+@@ -90,6 +96,40 @@ func (c *CompressionConfiguration) RuleFor(gr schema.GroupResource) compression.
+ 	return compression.Rule{}
+ }
+ 
++// compresses reports whether any entry writes compressed values.
++func (c *CompressionConfiguration) compresses() bool {
++	if c == nil {
++		return false
++	}
++	for _, r := range c.rules {
++		if r.Algorithm != compression.AlgorithmNone {
++			return true
++		}
++	}
++	return false
++}
++
++// CompressesSecrets reports whether core secrets get compressed.
++func (c *CompressionConfiguration) CompressesSecrets() bool {
++	return c.RuleFor(storagecompression.SecretsGroupResource()).Algorithm != compression.AlgorithmNone
++}
++
++// CheckMinCompatibility returns an error if c compresses anything and
++// minCompatibility, the server's --min-compatibility-version, is older than
++// firstReadingVersion, or unknown.
++func (c *CompressionConfiguration) CheckMinCompatibility(minCompatibility *version.Version) error {
++	if !c.compresses() {
++		return nil
++	}
++	if minCompatibility == nil {
++		return fmt.Errorf("compressing resources requires --min-compatibility-version %s or later, but the server's minimum compatibility version is unknown", firstReadingVersion)
++	}
++	if minCompatibility.LessThan(firstReadingVersion) {
++		return fmt.Errorf("compressing resources requires --min-compatibility-version %s or later, because older apiservers can't read compressed values; the server's is %s", firstReadingVersion, minCompatibility)
++	}
++	return nil
++}
++
+ // newCompressionConfiguration defaults and validates the versioned object, and
+ // fills in rules only if it passes. Nothing else fills them in, so no
+ // CompressionConfiguration skips either step. Decoding has usually applied the
+diff --git a/staging/src/k8s.io/apiserver/pkg/server/options/compressionconfig/config_test.go b/staging/src/k8s.io/apiserver/pkg/server/options/compressionconfig/config_test.go
+index 88c24d0ef17cb..9674231ec89c1 100644
+--- a/staging/src/k8s.io/apiserver/pkg/server/options/compressionconfig/config_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/server/options/compressionconfig/config_test.go
+@@ -32,6 +32,7 @@ import (
+ 	"k8s.io/apimachinery/pkg/runtime/schema"
+ 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
+ 	"k8s.io/apimachinery/pkg/util/validation/field"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	apiserverv1alpha1 "k8s.io/apiserver/pkg/apis/apiserver/v1alpha1"
+ 	"k8s.io/apiserver/pkg/storage/value"
+ 	"k8s.io/apiserver/pkg/storage/value/compression"
+@@ -618,3 +619,71 @@ func TestNewCompressionConfigurationValidates(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestCheckMinCompatibility(t *testing.T) {
++	const noneOnly = `
++apiVersion: apiserver.config.k8s.io/v1alpha1
++kind: StorageCompressionConfiguration
++compressionResources:
++- resources: ["*.*"]
++  algorithm: None
++`
++	tests := []struct {
++		name             string
++		config           string
++		minCompatibility *version.Version
++		wantErr          string
++	}{
++		{name: "None only at 1.37", config: noneOnly, minCompatibility: version.MajorMinor(1, 37)},
++		{name: "None only with no version", config: noneOnly},
++		{name: "Deflate at 1.37", config: validConfig, minCompatibility: version.MajorMinor(1, 37), wantErr: "the server's is 1.37"},
++		{name: "Deflate at 1.38", config: validConfig, minCompatibility: version.MajorMinor(1, 38)},
++		{name: "Deflate at 1.39", config: validConfig, minCompatibility: version.MajorMinor(1, 39)},
++		{name: "Deflate with no version", config: validConfig, wantErr: "minimum compatibility version is unknown"},
++	}
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			c, err := LoadCompressionConfig(writeConfig(t, tc.config))
++			if err != nil {
++				t.Fatal(err)
++			}
++			err = c.CheckMinCompatibility(tc.minCompatibility)
++			if tc.wantErr == "" {
++				if err != nil {
++					t.Errorf("got %v, want no error", err)
++				}
++				return
++			}
++			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
++				t.Errorf("got %v, want an error containing %q", err, tc.wantErr)
++			}
++		})
++	}
++	var unloaded *CompressionConfiguration
++	if err := unloaded.CheckMinCompatibility(nil); err != nil {
++		t.Errorf("a nil configuration: got %v, want no error", err)
++	}
++}
++
++func TestCompressesSecrets(t *testing.T) {
++	tests := []struct {
++		name    string
++		entries string
++		want    bool
++	}{
++		{name: "secrets named with Deflate", entries: "- resources: [\"secrets\"]\n  algorithm: Deflate\n", want: true},
++		{name: "secrets named with None", entries: "- resources: [\"secrets\"]\n  algorithm: None\n"},
++		{name: "every resource by wildcard", entries: "- resources: [\"*.*\"]\n  algorithm: Deflate\n"},
++	}
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			c, err := LoadCompressionConfig(writeConfig(t, "apiVersion: apiserver.config.k8s.io/v1alpha1\nkind: StorageCompressionConfiguration\ncompressionResources:\n"+tc.entries))
++			if err != nil {
++				t.Fatal(err)
++			}
++			if got := c.CompressesSecrets(); got != tc.want {
++				t.Errorf("got %t, want %t", got, tc.want)
++			}
++		})
++	}
++}
+diff --git a/staging/src/k8s.io/apiserver/pkg/server/options/etcd.go b/staging/src/k8s.io/apiserver/pkg/server/options/etcd.go
+index bc04f5f7b927b..affc38910b6a2 100644
+--- a/staging/src/k8s.io/apiserver/pkg/server/options/etcd.go
++++ b/staging/src/k8s.io/apiserver/pkg/server/options/etcd.go
+@@ -31,11 +31,14 @@ import (
+ 	"k8s.io/apimachinery/pkg/runtime"
+ 	"k8s.io/apimachinery/pkg/runtime/schema"
+ 	"k8s.io/apimachinery/pkg/util/sets"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	"k8s.io/apimachinery/pkg/util/wait"
+ 	"k8s.io/apiserver/pkg/registry/generic"
+ 	genericregistry "k8s.io/apiserver/pkg/registry/generic/registry"
+ 	"k8s.io/apiserver/pkg/server"
+ 	"k8s.io/apiserver/pkg/server/healthz"
++	"k8s.io/apiserver/pkg/server/options/compressionconfig"
++	compressionconfigmetrics "k8s.io/apiserver/pkg/server/options/compressionconfig/metrics"
+ 	"k8s.io/apiserver/pkg/server/options/encryptionconfig"
+ 	encryptionconfigcontroller "k8s.io/apiserver/pkg/server/options/encryptionconfig/controller"
+ 	encryptionconfigmetrics "k8s.io/apiserver/pkg/server/options/encryptionconfig/metrics"
+@@ -52,6 +55,7 @@ type EtcdOptions struct {
+ 	StorageConfig                           storagebackend.Config
+ 	EncryptionProviderConfigFilepath        string
+ 	EncryptionProviderConfigAutomaticReload bool
++	StorageCompressionConfigFilepath        string
+ 
+ 	EtcdServersOverrides []string
+ 
+@@ -190,6 +194,9 @@ func (s *EtcdOptions) AddFlags(fs *pflag.FlagSet) {
+ 		"Determines if the file set by --encryption-provider-config should be automatically reloaded if the disk contents change. "+
+ 			"Setting this to true disables the ability to uniquely identify distinct KMS plugins via the API server healthz endpoints.")
+ 
++	fs.StringVar(&s.StorageCompressionConfigFilepath, "storage-compression-config", s.StorageCompressionConfigFilepath,
++		"The file containing the StorageCompressionConfiguration that chooses which resources are compressed before they're stored in etcd.")
++
+ 	fs.DurationVar(&s.StorageConfig.CompactionInterval, "etcd-compaction-interval", s.StorageConfig.CompactionInterval,
+ 		"The interval of compaction requests. If 0, the compaction request from apiserver is disabled.")
+ 
+@@ -229,6 +236,11 @@ func (s *EtcdOptions) ApplyWithStorageFactoryTo(factory serverstorage.StorageFac
+ 		return nil
+ 	}
+ 
++	// Runs first, so a bad file fails startup before etcd health checks or any KMS plugins start.
++	if err := s.maybeApplyCompressionRules(c); err != nil {
++		return err
++	}
++
+ 	if !s.SkipHealthEndpoints {
+ 		if err := s.addEtcdHealthEndpoint(c); err != nil {
+ 			return err
+@@ -352,6 +364,34 @@ func (s *EtcdOptions) CreateRESTOptionsGetter(factory serverstorage.StorageFacto
+ 	return &StorageFactoryRestOptionsFactory{Options: *s, StorageFactory: factory}
+ }
+ 
++// maybeApplyCompressionRules loads --storage-compression-config into
++// c.StorageCompressionRules unless c already has rules. kube-apiserver's
++// apiextensions and aggregator configs are shallow copies of an applied config,
++// so they reuse its rules and don't read the file again.
++func (s *EtcdOptions) maybeApplyCompressionRules(c *server.Config) error {
++	if c.StorageCompressionRules != nil || len(s.StorageCompressionConfigFilepath) == 0 {
++		return nil
++	}
++	path := s.StorageCompressionConfigFilepath
++	cfg, err := compressionconfig.LoadCompressionConfig(path)
++	if err != nil {
++		return err
++	}
++	var minCompatibility *version.Version
++	if c.EffectiveVersion != nil {
++		minCompatibility = c.EffectiveVersion.MinCompatibilityVersion()
++	}
++	if err := cfg.CheckMinCompatibility(minCompatibility); err != nil {
++		return fmt.Errorf("--storage-compression-config %q: %w", path, err)
++	}
++	if cfg.CompressesSecrets() {
++		klog.Warningf("--storage-compression-config=%s compresses secrets. A Secret's size in etcd shows how compressible its contents are, even when encryption at rest is configured.", path)
++	}
++	compressionconfigmetrics.RecordLastConfigInfo(c.APIServerID, cfg.CompressionFileContentHash)
++	c.StorageCompressionRules = cfg
++	return nil
++}
++
+ func (s *EtcdOptions) maybeApplyResourceTransformers(c *server.Config) (err error) {
+ 	if c.ResourceTransformers != nil {
+ 		return nil
+diff --git a/staging/src/k8s.io/apiserver/pkg/server/options/etcd_test.go b/staging/src/k8s.io/apiserver/pkg/server/options/etcd_test.go
+index 1e98ff8817ef5..64b954fbdf91b 100644
+--- a/staging/src/k8s.io/apiserver/pkg/server/options/etcd_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/server/options/etcd_test.go
+@@ -18,6 +18,10 @@ package options
+ 
+ import (
+ 	"context"
++	"crypto/sha256"
++	"fmt"
++	"os"
++	"path/filepath"
+ 	"strings"
+ 	"sync"
+ 	"sync/atomic"
+@@ -29,16 +33,21 @@ import (
+ 	"k8s.io/apimachinery/pkg/runtime/serializer"
+ 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
+ 	"k8s.io/apimachinery/pkg/util/sets"
++	"k8s.io/apimachinery/pkg/util/version"
+ 	"k8s.io/apiserver/pkg/features"
+ 	"k8s.io/apiserver/pkg/server"
+ 	"k8s.io/apiserver/pkg/server/healthz"
+ 	"k8s.io/apiserver/pkg/server/options/compressionconfig"
++	compressionconfigmetrics "k8s.io/apiserver/pkg/server/options/compressionconfig/metrics"
+ 	"k8s.io/apiserver/pkg/storage/etcd3/metrics"
+ 	"k8s.io/apiserver/pkg/storage/storagebackend"
+ 	storagevalue "k8s.io/apiserver/pkg/storage/value"
+ 	"k8s.io/apiserver/pkg/storage/value/compression"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
++	basecompatibility "k8s.io/component-base/compatibility"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
++	"k8s.io/component-base/metrics/legacyregistry"
++	"k8s.io/component-base/metrics/testutil"
+ )
+ 
+ func TestEtcdOptionsValidate(t *testing.T) {
+@@ -532,6 +541,160 @@ func TestRESTOptionsCarryCompressionRule(t *testing.T) {
+ 	}
+ }
+ 
++// writeStorageCompressionConfig writes a StorageCompressionConfiguration with
++// the given compressionResources entries and returns its path.
++func writeStorageCompressionConfig(t *testing.T, entries string) string {
++	t.Helper()
++	path := filepath.Join(t.TempDir(), "storage-compression.yaml")
++	content := "apiVersion: apiserver.config.k8s.io/v1alpha1\nkind: StorageCompressionConfiguration\ncompressionResources:\n" + entries
++	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
++		t.Fatal(err)
++	}
++	return path
++}
++
++// TestApplyStorageCompressionConfig checks that ApplyTo loads --storage-compression-config
++// into the rules and last_config_info, and fails when the min compatibility version is
++// below 1.38 or unknown.
++func TestApplyStorageCompressionConfig(t *testing.T) {
++	configMaps := schema.GroupResource{Resource: "configmaps"}
++	secrets := schema.GroupResource{Resource: "secrets"}
++	deflate := compression.Rule{Algorithm: compression.AlgorithmDeflate, MinSize: 1024}
++	const (
++		deflateConfigMaps = "- resources: [\"configmaps\"]\n  algorithm: Deflate\n"
++		deflateSecrets    = "- resources: [\"secrets\"]\n  algorithm: Deflate\n"
++	)
++	tests := []struct {
++		name string
++		// entries is the compressionResources YAML. With none, the flag stays unset.
++		entries          string
++		minCompatibility string // empty leaves EffectiveVersion nil
++		wantErr          string
++		wantRules        map[schema.GroupResource]compression.Rule
++	}{
++		{name: "unset", minCompatibility: "1.37"},
++		{name: "Deflate at 1.37", entries: deflateConfigMaps, minCompatibility: "1.37", wantErr: "the server's is 1.37"},
++		{name: "Deflate without an effective version", entries: deflateConfigMaps, wantErr: "minimum compatibility version is unknown"},
++		{name: "Deflate at 1.38", entries: deflateConfigMaps, minCompatibility: "1.38", wantRules: map[schema.GroupResource]compression.Rule{configMaps: deflate}},
++		{name: "Deflate for secrets at 1.38", entries: deflateSecrets, minCompatibility: "1.38", wantRules: map[schema.GroupResource]compression.Rule{secrets: deflate}},
++		{
++			name: "None at 1.37", entries: "- resources: [\"*.*\"]\n  algorithm: None\n", minCompatibility: "1.37",
++			wantRules: map[schema.GroupResource]compression.Rule{configMaps: {Algorithm: compression.AlgorithmNone, MinSize: 1024}},
++		},
++	}
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			// A series from an earlier apiserver shows whether this ApplyTo replaced it.
++			compressionconfigmetrics.RecordLastConfigInfo("earlier-apiserver", "sha256:earlier")
++
++			// The etcd health checks would start clients that keep running into later tests.
++			etcdOptions := &EtcdOptions{SkipHealthEndpoints: true}
++			if tc.entries != "" {
++				etcdOptions.StorageCompressionConfigFilepath = writeStorageCompressionConfig(t, tc.entries)
++			}
++			path := etcdOptions.StorageCompressionConfigFilepath
++			serverConfig := server.NewConfig(codecs)
++			// The binary stays at 1.38, so only the min compatibility version decides.
++			if tc.minCompatibility != "" {
++				effectiveVersion := basecompatibility.NewEffectiveVersionFromString("1.38", "", "")
++				effectiveVersion.SetMinCompatibilityVersion(version.MustParse(tc.minCompatibility))
++				serverConfig.EffectiveVersion = effectiveVersion
++			}
++
++			err := etcdOptions.ApplyTo(serverConfig)
++			// Only a file that loads replaces the earlier series.
++			wantID, wantHash := "earlier-apiserver", "sha256:earlier"
++			switch {
++			case tc.wantErr != "":
++				if err == nil || !strings.Contains(err.Error(), tc.wantErr) || !strings.Contains(err.Error(), path) {
++					t.Errorf("got %v, want an error naming %s and containing %q", err, path, tc.wantErr)
++				}
++				if serverConfig.StorageCompressionRules != nil {
++					t.Errorf("StorageCompressionRules is %T even though loading failed", serverConfig.StorageCompressionRules)
++				}
++			case err != nil:
++				t.Fatal(err)
++			case path == "":
++				if serverConfig.StorageCompressionRules != nil {
++					t.Errorf("the flag is unset, but StorageCompressionRules is %T", serverConfig.StorageCompressionRules)
++				}
++			default:
++				loaded, ok := serverConfig.StorageCompressionRules.(*compressionconfig.CompressionConfiguration)
++				if !ok || loaded == nil {
++					t.Fatalf("StorageCompressionRules is %T, want the loaded configuration", serverConfig.StorageCompressionRules)
++				}
++				wantID, wantHash = serverConfig.APIServerID, loaded.CompressionFileContentHash
++			}
++
++			want := `
++# HELP apiserver_storage_compression_last_config_info [ALPHA] Information about the last loaded storage compression configuration, with its hash as a label, split by apiserver identity.
++# TYPE apiserver_storage_compression_last_config_info gauge
++apiserver_storage_compression_last_config_info{apiserver_id_hash="` + fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(wantID))) + `",hash="` + wantHash + `"} 1
++`
++			if err := testutil.GatherAndCompare(legacyregistry.DefaultGatherer, strings.NewReader(want), "apiserver_storage_compression_last_config_info"); err != nil {
++				t.Error(err)
++			}
++			if tc.wantErr != "" {
++				return
++			}
++
++			// Each case selects at most one of these, so the other one checks that its
++			// store keeps the zero Rule.
++			for _, gr := range []schema.GroupResource{configMaps, secrets} {
++				restOptions, err := serverConfig.RESTOptionsGetter.GetRESTOptions(gr, nil)
++				if err != nil {
++					t.Fatal(err)
++				}
++				if got := restOptions.StorageConfig.CompressionRule; got != tc.wantRules[gr] {
++					t.Errorf("%s: got Rule %+v, want %+v", gr, got, tc.wantRules[gr])
++				}
++			}
++		})
++	}
++}
++
++// TestStorageCompressionConfigLoadsBeforeEncryption checks that a bad compression
++// file fails ApplyTo before it sets up the encryption transformers.
++func TestStorageCompressionConfigLoadsBeforeEncryption(t *testing.T) {
++	etcdOptions := &EtcdOptions{
++		SkipHealthEndpoints:              true,
++		StorageCompressionConfigFilepath: filepath.Join(t.TempDir(), "missing.yaml"),
++		EncryptionProviderConfigFilepath: "testdata/encryption-configs/no-kms-provider.yaml",
++	}
++	serverConfig := server.NewConfig(codecs)
++	if err := etcdOptions.ApplyTo(serverConfig); err == nil || !strings.Contains(err.Error(), "error reading") {
++		t.Fatalf("got %v, want an error reading the compression config", err)
++	}
++	if serverConfig.ResourceTransformers != nil {
++		t.Errorf("ResourceTransformers is %T, want encryption left unset when the compression config fails", serverConfig.ResourceTransformers)
++	}
++}
++
++// TestApplyKeepsStorageCompressionRules checks that ApplyTo leaves rules that are
++// already set alone. kube-apiserver relies on this when it applies the same options
++// to shallow copies for its apiextensions and aggregator configs. The file doesn't
++// exist, so reading it would fail.
++func TestApplyKeepsStorageCompressionRules(t *testing.T) {
++	configMaps := schema.GroupResource{Resource: "configmaps"}
++	deflate := compression.Rule{Algorithm: compression.AlgorithmDeflate, MinSize: 1024}
++	serverConfig := server.NewConfig(codecs)
++	serverConfig.StorageCompressionRules = fakeResourceRules{configMaps: deflate}
++	etcdOptions := &EtcdOptions{
++		SkipHealthEndpoints:              true,
++		StorageCompressionConfigFilepath: filepath.Join(t.TempDir(), "missing.yaml"),
++	}
++	if err := etcdOptions.ApplyTo(serverConfig); err != nil {
++		t.Fatal(err)
++	}
++	restOptions, err := serverConfig.RESTOptionsGetter.GetRESTOptions(configMaps, nil)
++	if err != nil {
++		t.Fatal(err)
++	}
++	if got := restOptions.StorageConfig.CompressionRule; got != deflate {
++		t.Errorf("got Rule %+v, want %+v", got, deflate)
++	}
++}
++
+ func TestMonitorCache(t *testing.T) {
+ 	setCreateMonitor := func(t *testing.T, fn func(storagebackend.Config) (metrics.Monitor, error)) {
+ 		t.Helper()

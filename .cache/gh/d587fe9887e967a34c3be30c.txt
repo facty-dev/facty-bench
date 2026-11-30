@@ -1,0 +1,35 @@
+diff --git a/hack/tools/publishing-verifier/publishing-verifier.go b/hack/tools/publishing-verifier/publishing-verifier.go
+index 5dffccf6537ff..13149cd762534 100644
+--- a/hack/tools/publishing-verifier/publishing-verifier.go
++++ b/hack/tools/publishing-verifier/publishing-verifier.go
+@@ -134,11 +134,15 @@ func checkMasterBranch(rule config.RepositoryRule) error {
+ func checkDependencies(rule config.RepositoryRule, gomodDependencies map[string][]string) error {
+ 	var processedDeps []string
+ 	branch := rule.Branches[0]
++	// Collected here and not in the loop below, which does not run for a
++	// module without staging dependencies.
++	for _, dep2 := range branch.Dependencies {
++		processedDeps = append(processedDeps, dep2.Repository)
++	}
+ 	for _, dep := range gomodDependencies[rule.DestinationRepository] {
+ 		found := false
+ 		if len(branch.Dependencies) > 0 {
+ 			for _, dep2 := range branch.Dependencies {
+-				processedDeps = append(processedDeps, dep2.Repository)
+ 				if dep2.Branch != "master" {
+ 					return fmt.Errorf("looking for master branch of %s and found : %s for destination", dep2.Repository, rule.DestinationRepository)
+ 				}
+diff --git a/staging/publishing/rules.yaml b/staging/publishing/rules.yaml
+index e32041b576c2b..d94a4f9e5404d 100644
+--- a/staging/publishing/rules.yaml
++++ b/staging/publishing/rules.yaml
+@@ -391,9 +391,6 @@ rules:
+ - destination: kms
+   branches:
+   - name: master
+-    dependencies:
+-    - repository: apimachinery
+-      branch: master
+     source:
+       branch: master
+       dirs:

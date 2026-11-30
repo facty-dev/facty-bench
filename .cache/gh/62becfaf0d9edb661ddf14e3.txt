@@ -1,0 +1,632 @@
+diff --git a/test/e2e/common/node/framework/cgroups/cgroups.go b/test/e2e/common/node/framework/cgroups/cgroups.go
+index ef60f1f7a9d6e..8ae0c10e0550a 100644
+--- a/test/e2e/common/node/framework/cgroups/cgroups.go
++++ b/test/e2e/common/node/framework/cgroups/cgroups.go
+@@ -18,14 +18,18 @@ package cgroups
+ 
+ import (
+ 	"context"
++	"errors"
+ 	"fmt"
+ 	"strconv"
+ 	"strings"
+ 	"sync"
++	"time"
+ 
+ 	v1 "k8s.io/api/core/v1"
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	utilerrors "k8s.io/apimachinery/pkg/util/errors"
++	clientexec "k8s.io/client-go/util/exec"
++	"k8s.io/kubernetes/test/e2e/common/node/framework/podexec"
+ 	"k8s.io/kubernetes/test/e2e/framework"
+ 	e2epod "k8s.io/kubernetes/test/e2e/framework/pod"
+ 	imageutils "k8s.io/kubernetes/test/utils/image"
+@@ -131,7 +135,7 @@ func ConfigureHostPathForPodCgroup(pod *v1.Pod) {
+ 	})
+ }
+ 
+-func getPodCgroupPath(f *framework.Framework, pod *v1.Pod, podOnCgroupv2 bool, subsystem string) (string, error) {
++func getPodCgroupPath(ctx context.Context, f *framework.Framework, pod *v1.Pod, podOnCgroupv2 bool, subsystem string) (string, error) {
+ 	rootPath := cgroupMountPath
+ 	if !podOnCgroupv2 {
+ 		rootPath += "/" + subsystem
+@@ -139,14 +143,28 @@ func getPodCgroupPath(f *framework.Framework, pod *v1.Pod, podOnCgroupv2 bool, s
+ 	// search path for both systemd driver and cgroupfs driver
+ 	cmd := fmt.Sprintf("find %s -name '*%s*' -o -name '*%s*'", rootPath, strings.ReplaceAll(string(pod.UID), "-", "_"), string(pod.UID))
+ 	framework.Logf("Namespace %s Pod %s - looking for Pod cgroup directory path: %q", f.Namespace, pod.Name, cmd)
+-	podCgPath, stderr, err := e2epod.ExecCommandInContainerWithFullOutput(f, pod.Name, pod.Spec.Containers[0].Name, []string{"/bin/sh", "-c", cmd}...)
+-	if podCgPath == "" {
+-		// This command may hit 'No such file or directory' for another cgroup if another test running in parallel has deleted a pod.
+-		// We ignore errors if podCgPath is found.
++
++	var podCgPath string
++	err := framework.Gomega().Eventually(ctx, framework.HandleRetry(func(ctx context.Context) (error, error) {
++		out, stderr, err := e2epod.ExecCommandInContainerWithFullOutput(f, pod.Name, pod.Spec.Containers[0].Name, "/bin/sh", "-c", cmd)
++		if err != nil {
++			if _, cmdExited := errors.AsType[clientexec.CodeExitError](err); !cmdExited {
++				return fmt.Errorf("encountered error while running command: %q, \nerr: %w \nstdErr: %q", cmd, err, stderr), nil
++			}
++		}
++		if out != "" {
++			// This command may hit 'No such file or directory' for another cgroup if another test running in parallel has deleted a pod.
++			// We ignore exit errors if podCgPath is found.
++			podCgPath = out
++			return nil, nil
++		}
+ 		if err != nil || len(stderr) > 0 {
+-			return "", fmt.Errorf("encountered error while running command: %q, \nerr: %w \nstdErr: %q", cmd, err, stderr)
++			return nil, fmt.Errorf("encountered error while running command: %q, \nerr: %w \nstdErr: %q", cmd, err, stderr)
+ 		}
+-		return "", fmt.Errorf("pod cgroup dirctory not found by command: %q", cmd)
++		return nil, fmt.Errorf("pod cgroup dirctory not found by command: %q", cmd)
++	})).WithTimeout(framework.PollShortTimeout).WithPolling(framework.Poll).Should(gomega.Succeed())
++	if err != nil {
++		return "", err
+ 	}
+ 	return podCgPath, nil
+ }
+@@ -282,9 +300,9 @@ func VerifyContainerCgroupValues(ctx context.Context, f *framework.Framework, po
+ }
+ 
+ func verifyPodCPUWeight(ctx context.Context, f *framework.Framework, pod *v1.Pod, expectedResources *v1.ResourceRequirements, podOnCgroupv2 bool) error {
+-	podCgPath, err := getPodCgroupPath(f, pod, podOnCgroupv2, "cpu")
++	podCgPath, err := getPodCgroupPath(ctx, f, pod, podOnCgroupv2, "cpu")
+ 	if err != nil {
+-		if podCgPath, err = getPodCgroupPath(f, pod, podOnCgroupv2, "cpu,cpuacct"); err != nil {
++		if podCgPath, err = getPodCgroupPath(ctx, f, pod, podOnCgroupv2, "cpu,cpuacct"); err != nil {
+ 			return err
+ 		}
+ 	}
+@@ -308,9 +326,9 @@ func RetrieveContainerCPUWeight(ctx context.Context, f *framework.Framework, pod
+ 
+ // RetrievePodCPUWeight reads the cpu.weight or cpu.shares value for the pod cgroup.
+ func RetrievePodCPUWeight(ctx context.Context, f *framework.Framework, pod *v1.Pod, podOnCgroupv2 bool) (int64, error) {
+-	podCgPath, err := getPodCgroupPath(f, pod, podOnCgroupv2, "cpu")
++	podCgPath, err := getPodCgroupPath(ctx, f, pod, podOnCgroupv2, "cpu")
+ 	if err != nil {
+-		if podCgPath, err = getPodCgroupPath(f, pod, podOnCgroupv2, "cpu,cpuacct"); err != nil {
++		if podCgPath, err = getPodCgroupPath(ctx, f, pod, podOnCgroupv2, "cpu,cpuacct"); err != nil {
+ 			return 0, err
+ 		}
+ 	}
+@@ -360,9 +378,9 @@ func GetEffectiveCPUMilli(reqs, lims v1.ResourceList) int64 {
+ }
+ 
+ func verifyPodCPULimit(ctx context.Context, f *framework.Framework, pod *v1.Pod, expectedResources *v1.ResourceRequirements, podOnCgroupv2 bool) error {
+-	podCgPath, err := getPodCgroupPath(f, pod, podOnCgroupv2, "cpu")
++	podCgPath, err := getPodCgroupPath(ctx, f, pod, podOnCgroupv2, "cpu")
+ 	if err != nil {
+-		if podCgPath, err = getPodCgroupPath(f, pod, podOnCgroupv2, "cpu,cpuacct"); err != nil {
++		if podCgPath, err = getPodCgroupPath(ctx, f, pod, podOnCgroupv2, "cpu,cpuacct"); err != nil {
+ 			return err
+ 		}
+ 	}
+@@ -381,7 +399,7 @@ func verifyPodCPULimit(ctx context.Context, f *framework.Framework, pod *v1.Pod,
+ }
+ 
+ func verifyPodMemoryLimit(ctx context.Context, f *framework.Framework, pod *v1.Pod, expectedResources *v1.ResourceRequirements, podOnCgroupv2 bool) error {
+-	podCgPath, err := getPodCgroupPath(f, pod, podOnCgroupv2, "memory")
++	podCgPath, err := getPodCgroupPath(ctx, f, pod, podOnCgroupv2, "memory")
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -407,7 +425,7 @@ func verifyPodMemoryLimit(ctx context.Context, f *framework.Framework, pod *v1.P
+ func VerifyPodCgroups(ctx context.Context, f *framework.Framework, pod *v1.Pod, info *ContainerResources) error {
+ 	ginkgo.GinkgoHelper()
+ 
+-	onCgroupV2, err := IsPodOnCgroupv2Node(f, pod, pod.Spec.Containers[0].Name)
++	onCgroupV2, err := IsPodOnCgroupv2Node(ctx, f, pod, pod.Spec.Containers[0].Name)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -461,30 +479,33 @@ func VerifyCgroupValue(ctx context.Context, f *framework.Framework, pod *v1.Pod,
+ // VerifyOomScoreAdjValue verifies that oom_score_adj for pid 1 (pidof init/systemd -> app)
+ // has the expected value in specified container of the pod. It execs into the container,
+ // reads the oom_score_adj value from procfs, and compares it against the expected value.
+-func VerifyOomScoreAdjValue(f *framework.Framework, pod *v1.Pod, cName, expectedOomScoreAdj string) error {
++func VerifyOomScoreAdjValue(ctx context.Context, f *framework.Framework, pod *v1.Pod, cName, expectedOomScoreAdj string) error {
+ 	cmd := "cat /proc/1/oom_score_adj"
+ 	framework.Logf("Namespace %s Pod %s Container %s - looking for oom_score_adj value %s",
+ 		pod.Namespace, pod.Name, cName, expectedOomScoreAdj)
+-	oomScoreAdj, _, err := e2epod.ExecCommandInContainerWithFullOutput(f, pod.Name, cName, "/bin/sh", "-c", cmd)
+-	if err != nil {
+-		return fmt.Errorf("failed to find expected oom_score_adj value %s for container %s in pod %s", expectedOomScoreAdj, cName, pod.Name)
+-	}
+-	oomScoreAdj = strings.Trim(oomScoreAdj, "\n")
+-	if oomScoreAdj != expectedOomScoreAdj {
+-		return fmt.Errorf("oom_score_adj value %s not equal to expected %s for container %s in pod %s", oomScoreAdj, expectedOomScoreAdj, cName, pod.Name)
+-	}
+-	return nil
++	return framework.Gomega().Eventually(ctx, framework.HandleRetry(func(ctx context.Context) (error, error) {
++		oomScoreAdj, _, err := e2epod.ExecCommandInContainerWithFullOutput(f, pod.Name, cName, "/bin/sh", "-c", cmd)
++		if err != nil {
++			return fmt.Errorf("failed to find expected oom_score_adj value %s for container %s in pod %s: %w", expectedOomScoreAdj, cName, pod.Name, err), nil
++		}
++		oomScoreAdj = strings.Trim(oomScoreAdj, "\n")
++		if oomScoreAdj != expectedOomScoreAdj {
++			return nil, fmt.Errorf("oom_score_adj value %s not equal to expected %s for container %s in pod %s", oomScoreAdj, expectedOomScoreAdj, cName, pod.Name)
++		}
++		return nil, nil
++	})).WithTimeout(framework.PollShortTimeout).WithPolling(framework.Poll).Should(gomega.Succeed())
+ }
+ 
+ // IsPodOnCgroupv2Node checks whether the pod is running on cgroupv2 node.
+ // Successful results are cached per node name because nodes in one cluster may
+-// use different cgroup versions. Probe failures are returned as errors and are
+-// never cached, so a transient exec failure cannot select cgroup paths for
+-// later checks.
++// use different cgroup versions. Exec errors (other than non-zero command exit
++// codes) are retried up to PollShortTimeout; unrecovered probe failures are
++// returned as errors and are never cached, so a failed probe cannot select
++// cgroup paths for later checks.
+ // TODO: Deduplicate this function with NPD cluster e2e test:
+ // https://github.com/kubernetes/kubernetes/blob/2049360379bcc5d6467769cef112e6e492d3d2f0/test/e2e/node/node_problem_detector.go#L369
+-func IsPodOnCgroupv2Node(f *framework.Framework, pod *v1.Pod, containerName string) (bool, error) {
+-	onCgroupV2, err := isPodOnCgroupv2Node(&cgroupv2ByNode, pod.Spec.NodeName, func() (string, string, error) {
++func IsPodOnCgroupv2Node(ctx context.Context, f *framework.Framework, pod *v1.Pod, containerName string) (bool, error) {
++	onCgroupV2, err := isPodOnCgroupv2NodeWithRetry(ctx, &cgroupv2ByNode, pod.Spec.NodeName, framework.PollShortTimeout, framework.Poll, func() (string, string, error) {
+ 		return e2epod.ExecCommandInContainerWithFullOutput(f, pod.Name, containerName, "/bin/sh", "-c", "mount -t cgroup2")
+ 	})
+ 	if err != nil {
+@@ -496,6 +517,12 @@ func IsPodOnCgroupv2Node(f *framework.Framework, pod *v1.Pod, containerName stri
+ // cgroupv2ByNode maps a node name to the result of a successful cgroup probe.
+ var cgroupv2ByNode sync.Map
+ 
++func isPodOnCgroupv2NodeWithRetry(ctx context.Context, cache *sync.Map, nodeName string, timeout, pollInterval time.Duration, exec func() (string, string, error)) (bool, error) {
++	return isPodOnCgroupv2Node(cache, nodeName, func() (string, string, error) {
++		return podexec.ExecWithRetry(ctx, timeout, pollInterval, exec)
++	})
++}
++
+ func isPodOnCgroupv2Node(cache *sync.Map, nodeName string, exec func() (string, string, error)) (bool, error) {
+ 	if nodeName != "" {
+ 		if cached, ok := cache.Load(nodeName); ok {
+@@ -519,7 +546,7 @@ func isPodOnCgroupv2Node(cache *sync.Map, nodeName string, exec func() (string,
+ 
+ // VerifyPodHugepagesLimit verifies the pod-level hugepages limit.
+ func VerifyPodHugepagesLimit(ctx context.Context, f *framework.Framework, pod *v1.Pod, pageSize string, expectedLimit string, onCgroupV2 bool) error {
+-	podCgPath, err := getPodCgroupPath(f, pod, onCgroupV2, "hugetlb")
++	podCgPath, err := getPodCgroupPath(ctx, f, pod, onCgroupV2, "hugetlb")
+ 	if err != nil {
+ 		return err
+ 	}
+diff --git a/test/e2e/common/node/framework/cgroups/cgroups_test.go b/test/e2e/common/node/framework/cgroups/cgroups_test.go
+index d5dd69bf802b0..3cc832d92b6bd 100644
+--- a/test/e2e/common/node/framework/cgroups/cgroups_test.go
++++ b/test/e2e/common/node/framework/cgroups/cgroups_test.go
+@@ -17,13 +17,16 @@ limitations under the License.
+ package cgroups
+ 
+ import (
++	"context"
+ 	"errors"
+ 	"sync"
+ 	"testing"
++	"time"
+ 
+ 	"github.com/stretchr/testify/assert"
+ 	"github.com/stretchr/testify/require"
+ 	"k8s.io/apimachinery/pkg/api/resource"
++	"k8s.io/client-go/util/exec"
+ )
+ 
+ func TestIsPodOnCgroupv2Node(t *testing.T) {
+@@ -134,6 +137,52 @@ func TestIsPodOnCgroupv2NodeCache(t *testing.T) {
+ 	}
+ }
+ 
++func TestIsPodOnCgroupv2NodeWithRetry(t *testing.T) {
++	v2Output := "cgroup2 on /sys/fs/cgroup type cgroup2 (ro,nosuid,nodev,noexec,relatime)"
++
++	t.Run("retries transient exec errors and caches eventual success", func(t *testing.T) {
++		cache := &sync.Map{}
++		attempts := 0
++		onCgroupV2, err := isPodOnCgroupv2NodeWithRetry(context.Background(), cache, "node-a", 5*time.Second, 10*time.Millisecond, func() (string, string, error) {
++			attempts++
++			if attempts < 3 {
++				return "", "", errors.New("read: connection reset by peer")
++			}
++			return v2Output, "", nil
++		})
++		require.NoError(t, err)
++		assert.True(t, onCgroupV2)
++		assert.Equal(t, 3, attempts)
++
++		cached, ok := cache.Load("node-a")
++		require.True(t, ok)
++		assert.Equal(t, true, cached)
++	})
++
++	t.Run("stops immediately on command exit error without caching", func(t *testing.T) {
++		cache := &sync.Map{}
++		attempts := 0
++		_, err := isPodOnCgroupv2NodeWithRetry(context.Background(), cache, "node-b", 5*time.Second, 10*time.Millisecond, func() (string, string, error) {
++			attempts++
++			return "", "mount: not found", exec.CodeExitError{Err: errors.New("exit status 127"), Code: 127}
++		})
++		require.Error(t, err)
++		assert.Equal(t, 1, attempts)
++		_, ok := cache.Load("node-b")
++		assert.False(t, ok)
++	})
++
++	t.Run("fails after timeout on persistent transient error without caching", func(t *testing.T) {
++		cache := &sync.Map{}
++		_, err := isPodOnCgroupv2NodeWithRetry(context.Background(), cache, "node-c", 50*time.Millisecond, 10*time.Millisecond, func() (string, string, error) {
++			return "", "", errors.New("read: connection reset by peer")
++		})
++		require.Error(t, err)
++		_, ok := cache.Load("node-c")
++		assert.False(t, ok)
++	})
++}
++
+ func TestGetCPULimitCgroupExpectations(t *testing.T) {
+ 	testCases := []struct {
+ 		name              string
+diff --git a/test/e2e/common/node/framework/podexec/exec.go b/test/e2e/common/node/framework/podexec/exec.go
+new file mode 100644
+index 0000000000000..1355838e26f5c
+--- /dev/null
++++ b/test/e2e/common/node/framework/podexec/exec.go
+@@ -0,0 +1,61 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package podexec
++
++import (
++	"context"
++	"errors"
++	"fmt"
++	"time"
++
++	"github.com/onsi/gomega"
++
++	"k8s.io/client-go/util/exec"
++	"k8s.io/kubernetes/test/e2e/framework"
++	e2epod "k8s.io/kubernetes/test/e2e/framework/pod"
++)
++
++// ExecCommandInContainerWithRetry executes a command in the specified container,
++// polling until PollShortTimeout on errors unless the command itself exited with
++// a non-zero status code (exec.CodeExitError).
++func ExecCommandInContainerWithRetry(ctx context.Context, f *framework.Framework, podName, containerName string, cmd ...string) (string, string, error) {
++	return ExecWithRetry(ctx, framework.PollShortTimeout, framework.Poll, func() (string, string, error) {
++		return e2epod.ExecCommandInContainerWithFullOutput(f, podName, containerName, cmd...)
++	})
++}
++
++// ExecWithRetry invokes execFn, polling until timeout at pollInterval on errors
++// unless execFn returns an exec.CodeExitError (indicating the command ran and
++// exited non-zero), which fails immediately without retrying.
++func ExecWithRetry(ctx context.Context, timeout, pollInterval time.Duration, execFn func() (string, string, error)) (string, string, error) {
++	var stdout, stderr string
++	err := framework.Gomega().Eventually(ctx, framework.HandleRetry(func(ctx context.Context) (error, error) {
++		var execErr error
++		stdout, stderr, execErr = execFn()
++		if execErr != nil {
++			if _, ok := errors.AsType[exec.CodeExitError](execErr); ok {
++				return nil, fmt.Errorf("command failed (stderr: %q): %w", stderr, execErr)
++			}
++			return fmt.Errorf("exec failed (stderr: %q): %w", stderr, execErr), nil
++		}
++		return nil, nil
++	})).WithTimeout(timeout).WithPolling(pollInterval).Should(gomega.Succeed())
++	if err != nil {
++		return stdout, stderr, err
++	}
++	return stdout, stderr, nil
++}
+diff --git a/test/e2e/common/node/framework/podexec/exec_test.go b/test/e2e/common/node/framework/podexec/exec_test.go
+new file mode 100644
+index 0000000000000..7d4f87c26c70f
+--- /dev/null
++++ b/test/e2e/common/node/framework/podexec/exec_test.go
+@@ -0,0 +1,74 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package podexec
++
++import (
++	"context"
++	"errors"
++	"testing"
++	"time"
++
++	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/require"
++
++	"k8s.io/client-go/util/exec"
++)
++
++func TestExecWithRetry(t *testing.T) {
++	t.Run("succeeds on first attempt", func(t *testing.T) {
++		attempts := 0
++		stdout, stderr, err := ExecWithRetry(context.Background(), 5*time.Second, 10*time.Millisecond, func() (string, string, error) {
++			attempts++
++			return "tmpfs 64 0 64 0% /cache", "", nil
++		})
++		require.NoError(t, err)
++		assert.Equal(t, "tmpfs 64 0 64 0% /cache", stdout)
++		assert.Empty(t, stderr)
++		assert.Equal(t, 1, attempts)
++	})
++
++	t.Run("retries error until recovery", func(t *testing.T) {
++		attempts := 0
++		stdout, _, err := ExecWithRetry(context.Background(), 5*time.Second, 10*time.Millisecond, func() (string, string, error) {
++			attempts++
++			if attempts < 3 {
++				return "", "", errors.New("error reading from error stream: read: connection reset by peer")
++			}
++			return "tmpfs 128 0 128 0% /cache", "", nil
++		})
++		require.NoError(t, err)
++		assert.Equal(t, "tmpfs 128 0 128 0% /cache", stdout)
++		assert.Equal(t, 3, attempts)
++	})
++
++	t.Run("stops immediately on non-zero command exit code", func(t *testing.T) {
++		attempts := 0
++		_, _, err := ExecWithRetry(context.Background(), 5*time.Second, 10*time.Millisecond, func() (string, string, error) {
++			attempts++
++			return "", "dd: /cache/largefile: No space left on device", exec.CodeExitError{Err: errors.New("command terminated with exit code 1"), Code: 1}
++		})
++		require.Error(t, err)
++		assert.Equal(t, 1, attempts)
++	})
++
++	t.Run("fails after timeout when errors persist", func(t *testing.T) {
++		_, _, err := ExecWithRetry(context.Background(), 50*time.Millisecond, 10*time.Millisecond, func() (string, string, error) {
++			return "", "", errors.New("error reading from error stream: read: connection reset by peer")
++		})
++		require.Error(t, err)
++	})
++}
+diff --git a/test/e2e/common/node/framework/podresize/resize.go b/test/e2e/common/node/framework/podresize/resize.go
+index 0e89d95a67e69..4c109c6957d39 100644
+--- a/test/e2e/common/node/framework/podresize/resize.go
++++ b/test/e2e/common/node/framework/podresize/resize.go
+@@ -33,6 +33,7 @@ import (
+ 	"k8s.io/kubectl/pkg/util/podutils"
+ 	kubeqos "k8s.io/kubernetes/pkg/kubelet/qos"
+ 	"k8s.io/kubernetes/test/e2e/common/node/framework/cgroups"
++	"k8s.io/kubernetes/test/e2e/common/node/framework/podexec"
+ 	"k8s.io/kubernetes/test/e2e/framework"
+ 	e2epod "k8s.io/kubernetes/test/e2e/framework/pod"
+ 
+@@ -318,7 +319,7 @@ func addResourceList(des, src v1.ResourceList) {
+ func VerifyPodContainersCgroupValues(ctx context.Context, f *framework.Framework, pod *v1.Pod, tcInfo []ResizableContainerInfo) error {
+ 	ginkgo.GinkgoHelper()
+ 
+-	onCgroupv2, err := cgroups.IsPodOnCgroupv2Node(f, pod, pod.Spec.Containers[0].Name)
++	onCgroupv2, err := cgroups.IsPodOnCgroupv2Node(ctx, f, pod, pod.Spec.Containers[0].Name)
+ 	if err != nil {
+ 		return err
+ 	}
+@@ -383,7 +384,7 @@ func verifyOomScoreAdj(ctx context.Context, f *framework.Framework, pod *v1.Pod,
+ 	expectedOomScoreAdj := strconv.FormatInt(int64(oomScoreAdj), 10)
+ 
+ 	return framework.Gomega().Eventually(ctx, framework.HandleRetry(func(ctx context.Context) (error, error) {
+-		return cgroups.VerifyOomScoreAdjValue(f, pod, container.Name, expectedOomScoreAdj), nil
++		return cgroups.VerifyOomScoreAdjValue(ctx, f, pod, container.Name, expectedOomScoreAdj), nil
+ 	})).WithTimeout(framework.PollShortTimeout).Should(gomega.Succeed())
+ }
+ 
+@@ -543,3 +544,10 @@ func formatErrors(err error) error {
+ 	}
+ 	return fmt.Errorf("[\n%s\n]", strings.Join(errStrings, ",\n"))
+ }
++
++// RunDfInContainer executes `df -m <mountPath>` inside the specified container,
++// retrying exec errors (other than non-zero command exit codes) up to PollShortTimeout.
++func RunDfInContainer(ctx context.Context, f *framework.Framework, podName, containerName, mountPath string) (string, error) {
++	stdout, _, err := podexec.ExecCommandInContainerWithRetry(ctx, f, podName, containerName, "df", "-m", mountPath)
++	return stdout, err
++}
+diff --git a/test/e2e/common/node/pod_level_resources.go b/test/e2e/common/node/pod_level_resources.go
+index 72bd8a112ba82..bbb5fea54bb34 100644
+--- a/test/e2e/common/node/pod_level_resources.go
++++ b/test/e2e/common/node/pod_level_resources.go
+@@ -113,7 +113,7 @@ func isCgroupv2Node(f *framework.Framework, ctx context.Context) (bool, error) {
+ 		framework.ExpectNoError(delErr, "delete pod %s", delErr)
+ 	}()
+ 
+-	return cgroups.IsPodOnCgroupv2Node(f, pod, pod.Spec.Containers[0].Name)
++	return cgroups.IsPodOnCgroupv2Node(ctx, f, pod, pod.Spec.Containers[0].Name)
+ }
+ 
+ func makeObjectMetadata(name, namespace string) metav1.ObjectMeta {
+diff --git a/test/e2e/common/node/pod_level_resources_resize.go b/test/e2e/common/node/pod_level_resources_resize.go
+index da17a5dbcc8c3..07234ddd5dd1e 100644
+--- a/test/e2e/common/node/pod_level_resources_resize.go
++++ b/test/e2e/common/node/pod_level_resources_resize.go
+@@ -717,7 +717,7 @@ func doPatchAndRollbackPLR(ctx context.Context, f *framework.Framework, original
+ }
+ 
+ func patchAndVerifyPLR(ctx context.Context, f *framework.Framework, podClient *e2epod.PodClient, newPod *v1.Pod, originalContainers, expectedContainers []podresize.ResizableContainerInfo, originalPodResources, expectedPodResources *v1.ResourceRequirements, opStr string, mountPodCgroup bool) {
+-	onCgroupv2, err := cgroups.IsPodOnCgroupv2Node(f, newPod, newPod.Spec.Containers[0].Name)
++	onCgroupv2, err := cgroups.IsPodOnCgroupv2Node(ctx, f, newPod, newPod.Spec.Containers[0].Name)
+ 	framework.ExpectNoError(err)
+ 	oldWeights := make(map[string]int64)
+ 	for _, ci := range originalContainers {
+diff --git a/test/e2e/common/node/pod_resize.go b/test/e2e/common/node/pod_resize.go
+index fbd472d34369b..7e865cb74ef8f 100644
+--- a/test/e2e/common/node/pod_resize.go
++++ b/test/e2e/common/node/pod_resize.go
+@@ -32,6 +32,7 @@ import (
+ 	"k8s.io/apimachinery/pkg/types"
+ 	"k8s.io/kubernetes/pkg/features"
+ 	"k8s.io/kubernetes/test/e2e/common/node/framework/cgroups"
++	"k8s.io/kubernetes/test/e2e/common/node/framework/podexec"
+ 	"k8s.io/kubernetes/test/e2e/common/node/framework/podresize"
+ 	"k8s.io/kubernetes/test/e2e/feature"
+ 	"k8s.io/kubernetes/test/e2e/framework"
+@@ -883,7 +884,7 @@ func doPodResizeMemoryVolumeTests(f *framework.Framework) {
+ 			podresize.VerifyPodResources(newPod, originalContainers, nil)
+ 
+ 			ginkgo.By("verifying initial volume mount size via df inside the container")
+-			stdout, _, err := e2epod.ExecCommandInContainerWithFullOutput(f, newPod.Name, "c1", "df", "-m", "/cache")
++			stdout, err := podresize.RunDfInContainer(ctx, f, newPod.Name, "c1", "/cache")
+ 			framework.ExpectNoError(err, "run df inside container")
+ 			origMB := calculateExpectedVolumeSizeLimit(origSizeLimit, origMem)
+ 			gomega.Expect(stdout).To(gomega.ContainSubstring(strconv.FormatInt(origMB, 10)))
+@@ -923,7 +924,7 @@ func doPodResizeMemoryVolumeTests(f *framework.Framework) {
+ 			resizedPod := podresize.WaitForPodResizeActuation(ctx, f, podClient, patchedPod, expected)
+ 
+ 			ginkgo.By("verifying new volume mount size via df inside the container")
+-			stdout, _, err = e2epod.ExecCommandInContainerWithFullOutput(f, resizedPod.Name, "c1", "df", "-m", "/cache")
++			stdout, err = podresize.RunDfInContainer(ctx, f, resizedPod.Name, "c1", "/cache")
+ 			framework.ExpectNoError(err, "run df inside container after resize")
+ 			desiredMB := calculateExpectedVolumeSizeLimit(desiredSizeLimit, desiredMem)
+ 			gomega.Expect(stdout).To(gomega.ContainSubstring(strconv.FormatInt(desiredMB, 10)))
+@@ -961,7 +962,7 @@ func doPodResizeMemoryVolumeTests(f *framework.Framework) {
+ 			expectedRollback := podresize.UpdateExpectedContainerRestarts(ctx, rolledBackPod, originalContainers)
+ 			finalPod := podresize.WaitForPodResizeActuation(ctx, f, podClient, rolledBackPod, expectedRollback)
+ 
+-			stdout, _, err = e2epod.ExecCommandInContainerWithFullOutput(f, finalPod.Name, "c1", "df", "-m", "/cache")
++			stdout, err = podresize.RunDfInContainer(ctx, f, finalPod.Name, "c1", "/cache")
+ 			framework.ExpectNoError(err, "run df after rollback")
+ 			gomega.Expect(stdout).To(gomega.ContainSubstring(strconv.FormatInt(origMB, 10)))
+ 
+@@ -1035,12 +1036,12 @@ func doPodResizeMemoryVolumeSizeLimitDecreaseTest(f *framework.Framework) {
+ 		podresize.VerifyPodResources(newPod, original, nil)
+ 
+ 		ginkgo.By("verifying new volume mount size via df inside the container")
+-		stdout, _, err := e2epod.ExecCommandInContainerWithFullOutput(f, newPod.Name, "c1", "df", "-m", "/cache")
++		stdout, err := podresize.RunDfInContainer(ctx, f, newPod.Name, "c1", "/cache")
+ 		framework.ExpectNoError(err, "run df inside container")
+ 		gomega.Expect(stdout).To(gomega.ContainSubstring(strconv.FormatInt(qty128Mi.Value()/(1024*1024), 10)))
+ 
+ 		ginkgo.By(fmt.Sprintf("writing a %s file to the volume to ensure active usage", qty100Mi.String()))
+-		_, _, err = e2epod.ExecCommandInContainerWithFullOutput(f, newPod.Name, "c1", "dd", "if=/dev/zero", "of=/cache/largefile", "bs=1M", fmt.Sprintf("count=%d", qty100Mi.Value()/(1024*1024)))
++		_, _, err = podexec.ExecCommandInContainerWithRetry(ctx, f, newPod.Name, "c1", "dd", "if=/dev/zero", "of=/cache/largefile", "bs=1M", fmt.Sprintf("count=%d", qty100Mi.Value()/(1024*1024)))
+ 		framework.ExpectNoError(err, "write large file inside container")
+ 
+ 		ginkgo.By(fmt.Sprintf("patching pod spec's emptyDir sizeLimit down to %s", qty50Mi.String()))
+@@ -1088,7 +1089,7 @@ func doPodResizeMemoryVolumeSizeLimitDecreaseTest(f *framework.Framework) {
+ 		)
+ 
+ 		ginkgo.By("verifying the volume still holds the original size and c1 didn't restart")
+-		stdout, _, err = e2epod.ExecCommandInContainerWithFullOutput(f, newPod.Name, "c1", "df", "-m", "/cache")
++		stdout, err = podresize.RunDfInContainer(ctx, f, newPod.Name, "c1", "/cache")
+ 		framework.ExpectNoError(err, "run df inside container")
+ 		gomega.Expect(stdout).To(gomega.ContainSubstring(strconv.FormatInt(qty128Mi.Value()/(1024*1024), 10)))
+ 
+@@ -1140,7 +1141,7 @@ func doPodResizeMemoryVolumeSizeLimitDecreaseTest(f *framework.Framework) {
+ 		podresize.VerifyPodResources(newPod, original, nil)
+ 
+ 		ginkgo.By(fmt.Sprintf("writing a %s file to the volume to ensure active usage", qty100Mi.String()))
+-		_, _, err := e2epod.ExecCommandInContainerWithFullOutput(f, newPod.Name, "c1", "dd", "if=/dev/zero", "of=/cache/largefile", "bs=1M", fmt.Sprintf("count=%d", qty100Mi.Value()/(1024*1024)))
++		_, _, err := podexec.ExecCommandInContainerWithRetry(ctx, f, newPod.Name, "c1", "dd", "if=/dev/zero", "of=/cache/largefile", "bs=1M", fmt.Sprintf("count=%d", qty100Mi.Value()/(1024*1024)))
+ 		framework.ExpectNoError(err, "failed to write large file inside container")
+ 
+ 		ginkgo.By("waiting for stats scraping to reflect memory-backed volume usage")
+@@ -1246,7 +1247,7 @@ func doPodResizeMemoryVolumeSizeLimitDecreaseTest(f *framework.Framework) {
+ 			podresize.VerifyPodResources(newPod, containers, originalPLR)
+ 
+ 			ginkgo.By(fmt.Sprintf("writing a %s file to the volume to ensure active usage", qty100Mi.String()))
+-			_, _, err := e2epod.ExecCommandInContainerWithFullOutput(f, newPod.Name, "c1", "dd", "if=/dev/zero", "of=/cache/largefile", "bs=1M", fmt.Sprintf("count=%d", qty100Mi.Value()/(1024*1024)))
++			_, _, err := podexec.ExecCommandInContainerWithRetry(ctx, f, newPod.Name, "c1", "dd", "if=/dev/zero", "of=/cache/largefile", "bs=1M", fmt.Sprintf("count=%d", qty100Mi.Value()/(1024*1024)))
+ 			framework.ExpectNoError(err, "failed to write large file inside container")
+ 
+ 			ginkgo.By("waiting for stats scraping to reflect memory-backed volume usage")
+@@ -1384,7 +1385,7 @@ func doPatchAndRollback(ctx context.Context, f *framework.Framework, originalCon
+ }
+ 
+ func patchAndVerify(ctx context.Context, f *framework.Framework, podClient *e2epod.PodClient, newPod *v1.Pod, originalContainers, expectedContainers []podresize.ResizableContainerInfo, originalPodResources, expectedPodResources *v1.ResourceRequirements, opStr string) {
+-	onCgroupv2, err := cgroups.IsPodOnCgroupv2Node(f, newPod, newPod.Spec.Containers[0].Name)
++	onCgroupv2, err := cgroups.IsPodOnCgroupv2Node(ctx, f, newPod, newPod.Spec.Containers[0].Name)
+ 	framework.ExpectNoError(err)
+ 	oldWeights := make(map[string]int64)
+ 	for _, ci := range originalContainers {
+@@ -1575,7 +1576,7 @@ func verifyInitContainerResources(ctx context.Context, f *framework.Framework, p
+ 					return fmt.Sprintf("init container status resources don't match expected: %v", err)
+ 				}, nil
+ 			}
+-			onCgroupv2, err := cgroups.IsPodOnCgroupv2Node(f, pod, pod.Spec.InitContainers[0].Name)
++			onCgroupv2, err := cgroups.IsPodOnCgroupv2Node(ctx, f, pod, pod.Spec.InitContainers[0].Name)
+ 			if err != nil {
+ 				return nil, err
+ 			}
+diff --git a/test/e2e/dra/dra_node_allocatable_resources.go b/test/e2e/dra/dra_node_allocatable_resources.go
+index 2396767f5e29f..35992ddc267fb 100644
+--- a/test/e2e/dra/dra_node_allocatable_resources.go
++++ b/test/e2e/dra/dra_node_allocatable_resources.go
+@@ -672,7 +672,7 @@ func doNodeAllocatableCgroupsTests(f *framework.Framework) {
+ 			framework.ExpectNoError(err, "verify pod cgroup values for Pod %q", pod.Name)
+ 
+ 			ginkgo.By("verifying containers cgroup limits on the node")
+-			onCgroupV2, err := cgroups.IsPodOnCgroupv2Node(f, pod, pod.Spec.Containers[0].Name)
++			onCgroupV2, err := cgroups.IsPodOnCgroupv2Node(ctx, f, pod, pod.Spec.Containers[0].Name)
+ 			framework.ExpectNoError(err)
+ 			for i, container := range pod.Spec.Containers {
+ 				expectedContainer := &v1.Container{
+@@ -715,7 +715,7 @@ func doNodeAllocatableCgroupsTests(f *framework.Framework) {
+ 				case v1.PodQOSBurstable:
+ 					expectedScore = computeExpectedOomScoreAdj(tc.expectedContainersScoreMemRequest[i], nodeMemBytes)
+ 				}
+-				err = cgroups.VerifyOomScoreAdjValue(f, pod, container.Name, fmt.Sprintf("%d", expectedScore))
++				err = cgroups.VerifyOomScoreAdjValue(ctx, f, pod, container.Name, fmt.Sprintf("%d", expectedScore))
+ 				framework.ExpectNoError(err, "verify container OOM score adjustment for Pod %q", pod.Name)
+ 			}
+ 
+@@ -944,7 +944,7 @@ func doNodeAllocatableResizeTests(f *framework.Framework) {
+ 			framework.ExpectNoError(err, "verify pod cgroup values for Pod %q", resizedPod.Name)
+ 
+ 			ginkgo.By("verifying updated container cgroup limits after resize")
+-			onCgroupV2, err := cgroups.IsPodOnCgroupv2Node(f, resizedPod, resizedPod.Spec.Containers[0].Name)
++			onCgroupV2, err := cgroups.IsPodOnCgroupv2Node(ctx, f, resizedPod, resizedPod.Spec.Containers[0].Name)
+ 			framework.ExpectNoError(err)
+ 			for i, container := range resizedPod.Spec.Containers {
+ 				expectedContainer := &v1.Container{
+diff --git a/test/e2e/node/pod_resize.go b/test/e2e/node/pod_resize.go
+index cf8a845293e37..88ed867001d53 100644
+--- a/test/e2e/node/pod_resize.go
++++ b/test/e2e/node/pod_resize.go
+@@ -1516,7 +1516,7 @@ func doPodResizeMemoryVolumeDeferredTests(f *framework.Framework) {
+ 		gomega.Expect(podB.Status.Phase).To(gomega.Equal(v1.PodRunning))
+ 
+ 		ginkgo.By("verifying initial mounted emptyDir volume size via df inside container")
+-		stdout, _, err := e2epod.ExecCommandInContainerWithFullOutput(f, podB.Name, "c1", "df", "-m", "/cache")
++		stdout, err := podresize.RunDfInContainer(ctx, f, podB.Name, "c1", "/cache")
+ 		framework.ExpectNoError(err, "failed to run df")
+ 		gomega.Expect(stdout).To(gomega.ContainSubstring(strconv.FormatInt(qty64Mi.Value()/(1024*1024), 10)))
+ 
+@@ -1556,7 +1556,7 @@ func doPodResizeMemoryVolumeDeferredTests(f *framework.Framework) {
+ 		waitForPodDeferred(ctx, f, patchedPod)
+ 
+ 		ginkgo.By("verifying that the volume mount inside the container remains at 64Mi (atomic isolation)")
+-		stdout, _, err = e2epod.ExecCommandInContainerWithFullOutput(f, patchedPod.Name, "c1", "df", "-m", "/cache")
++		stdout, err = podresize.RunDfInContainer(ctx, f, patchedPod.Name, "c1", "/cache")
+ 		framework.ExpectNoError(err, "failed to run df inside container")
+ 		gomega.Expect(stdout).To(gomega.ContainSubstring(strconv.FormatInt(qty64Mi.Value()/(1024*1024), 10)))
+ 		gomega.Expect(stdout).ToNot(gomega.ContainSubstring(strconv.FormatInt(qty128Mi.Value()/(1024*1024), 10)))

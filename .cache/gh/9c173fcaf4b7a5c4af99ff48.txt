@@ -1,0 +1,702 @@
+diff --git a/go.mod b/go.mod
+index 71ccf3a7814a3..179292db2f01c 100644
+--- a/go.mod
++++ b/go.mod
+@@ -12,7 +12,7 @@ godebug default=go1.27
+ 
+ require (
+ 	bitbucket.org/bertimus9/systemstat v0.5.0
+-	cel.dev/cel-go v0.33.2
++	cel.dev/cel-go v0.33.4
+ 	github.com/JeffAshton/win_pdh v0.0.0-20161109143554-76bb4ee9f0ab
+ 	github.com/Microsoft/go-winio v0.6.2
+ 	github.com/Microsoft/hnslib v0.1.3
+diff --git a/go.sum b/go.sum
+index 3b9d7e737dffe..457026d1f1480 100644
+--- a/go.sum
++++ b/go.sum
+@@ -2,8 +2,8 @@ bitbucket.org/bertimus9/systemstat v0.5.0 h1:n0aLnh2Jo4nBUBym9cE5PJDG8GT6g+4VuS2
+ bitbucket.org/bertimus9/systemstat v0.5.0/go.mod h1:EkUWPp8lKFPMXP8vnbpT5JDI0W/sTiLZAvN8ONWErHY=
+ buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.6-20250425153114-8976f5be98c1.1/go.mod h1:avRlCjnFzl98VPaeCtJ24RrV/wwHFzB8sWXhj26+n/U=
+ buf.build/go/protovalidate v0.12.0/go.mod h1:q3PFfbzI05LeqxSwq+begW2syjy2Z6hLxZSkP1OH/D0=
+-cel.dev/cel-go v0.33.2 h1:eAcEdBguc6AFrGbPOyE0g168Uey4kKFW9J6qsBLSeMU=
+-cel.dev/cel-go v0.33.2/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
++cel.dev/cel-go v0.33.4 h1:9hd5BRPQZwj81qOddEXh0WhE1N3shkG3ad89pSqk+iU=
++cel.dev/cel-go v0.33.4/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
+ cel.dev/expr v0.25.3 h1:A2jO8jwOugrrovveCWfj0KEZOfqiLgAcwjpHPhzIGw0=
+ cel.dev/expr v0.25.3/go.mod h1:hrXvqGP6G6gyx8UAHSHJ5RGk//1Oj5nXQ2NI02Nrsg4=
+ cloud.google.com/go/compute/metadata v0.9.0/go.mod h1:E0bWwX5wTnLPedCKqk3pJmVgCBSM6qQI1yTBdEb3C10=
+diff --git a/staging/src/k8s.io/apiextensions-apiserver/go.mod b/staging/src/k8s.io/apiextensions-apiserver/go.mod
+index 709516283873f..c1bfcfbcb91b6 100644
+--- a/staging/src/k8s.io/apiextensions-apiserver/go.mod
++++ b/staging/src/k8s.io/apiextensions-apiserver/go.mod
+@@ -7,7 +7,7 @@ go 1.27.0
+ godebug default=go1.27
+ 
+ require (
+-	cel.dev/cel-go v0.33.2
++	cel.dev/cel-go v0.33.4
+ 	github.com/emicklei/go-restful/v3 v3.14.0
+ 	github.com/google/gnostic-models v0.7.1
+ 	github.com/google/go-cmp v0.7.0
+diff --git a/staging/src/k8s.io/apiextensions-apiserver/go.sum b/staging/src/k8s.io/apiextensions-apiserver/go.sum
+index 013eb697cbc68..e5be8e3520201 100644
+--- a/staging/src/k8s.io/apiextensions-apiserver/go.sum
++++ b/staging/src/k8s.io/apiextensions-apiserver/go.sum
+@@ -1,7 +1,7 @@
+ buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.6-20250425153114-8976f5be98c1.1/go.mod h1:avRlCjnFzl98VPaeCtJ24RrV/wwHFzB8sWXhj26+n/U=
+ buf.build/go/protovalidate v0.12.0/go.mod h1:q3PFfbzI05LeqxSwq+begW2syjy2Z6hLxZSkP1OH/D0=
+-cel.dev/cel-go v0.33.2 h1:eAcEdBguc6AFrGbPOyE0g168Uey4kKFW9J6qsBLSeMU=
+-cel.dev/cel-go v0.33.2/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
++cel.dev/cel-go v0.33.4 h1:9hd5BRPQZwj81qOddEXh0WhE1N3shkG3ad89pSqk+iU=
++cel.dev/cel-go v0.33.4/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
+ cel.dev/expr v0.25.3 h1:A2jO8jwOugrrovveCWfj0KEZOfqiLgAcwjpHPhzIGw0=
+ cel.dev/expr v0.25.3/go.mod h1:hrXvqGP6G6gyx8UAHSHJ5RGk//1Oj5nXQ2NI02Nrsg4=
+ cloud.google.com/go/compute/metadata v0.9.0/go.mod h1:E0bWwX5wTnLPedCKqk3pJmVgCBSM6qQI1yTBdEb3C10=
+diff --git a/staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/celcoststability_test.go b/staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/celcoststability_test.go
+index 9a2fe71a37178..0b2163276c4e9 100644
+--- a/staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/celcoststability_test.go
++++ b/staging/src/k8s.io/apiextensions-apiserver/pkg/apiserver/schema/cel/celcoststability_test.go
+@@ -1350,21 +1350,24 @@ func TestCelEstimatedCostStability(t *testing.T) {
+ 				"self.val1.lowerAscii() == self.val1.lowerAscii()": 943723,
+ 			},
+ 		},
++		// At cost model version 0, the element of an indexed split() or findAll() result is sized from the
++		// schema path hint of the rule's root (as in cel-go v0.29), not from the element size that the
++		// Kubernetes cost estimator reports for the call result. These are the Kubernetes 1.37 estimates.
+ 		{name: "split result elements",
+ 			schema: schemas(stringType),
+ 			expectCost: map[string]uint64{
+-				`self.val1.split('/')[1].matches('^[a-z]+$')`:                                   1258295,
+-				`self.val1.split('/', 2)[1].matches('^[a-z]+$')`:                                1258295,
+-				`self.val1.split('/')[1].trim().matches('^[a-z]+$')`:                            1572868,
+-				`self.val1.split('/')[1].matches('^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$')`: 4089452,
++				`self.val1.split('/')[1].matches('^[a-z]+$')`:                                   629151,
++				`self.val1.split('/', 2)[1].matches('^[a-z]+$')`:                                629151,
++				`self.val1.split('/')[1].trim().matches('^[a-z]+$')`:                            629151,
++				`self.val1.split('/')[1].matches('^[A-Za-z0-9]([-A-Za-z0-9_.]*[A-Za-z0-9])?$')`: 629160,
+ 			},
+ 		},
+ 		{name: "split result elements with bounded string",
+ 			schema: schemas(withMaxLength(stringType, ptr.To[int64](10))),
+ 			expectCost: map[string]uint64{
+-				`self.val1.split('/')[1].matches('^[a-z]+$')`:        21,
+-				`self.val1.split('/', 2)[1].matches('^[a-z]+$')`:     21,
+-				`self.val1.split('/')[1].trim().matches('^[a-z]+$')`: 25,
++				`self.val1.split('/')[1].matches('^[a-z]+$')`:        13,
++				`self.val1.split('/', 2)[1].matches('^[a-z]+$')`:     13,
++				`self.val1.split('/')[1].trim().matches('^[a-z]+$')`: 13,
+ 			},
+ 		},
+ 		{name: "split result elements at root",
+@@ -1376,17 +1379,17 @@ func TestCelEstimatedCostStability(t *testing.T) {
+ 		{name: "findAll result elements",
+ 			schema: schemas(stringType),
+ 			expectCost: map[string]uint64{
+-				`self.val1.findAll('[a-z]+')[0].matches('^[a-z]+$')`:        1258295,
+-				`self.val1.findAll('[a-z]+', 1)[0].matches('^[a-z]+$')`:     1258295,
+-				`self.val1.findAll('[a-z]+')[0].trim().matches('^[a-z]+$')`: 1572868,
++				`self.val1.findAll('[a-z]+')[0].matches('^[a-z]+$')`:        629151,
++				`self.val1.findAll('[a-z]+', 1)[0].matches('^[a-z]+$')`:     629151,
++				`self.val1.findAll('[a-z]+')[0].trim().matches('^[a-z]+$')`: 629151,
+ 			},
+ 		},
+ 		{name: "findAll result elements with bounded string",
+ 			schema: schemas(withMaxLength(stringType, ptr.To[int64](10))),
+ 			expectCost: map[string]uint64{
+-				`self.val1.findAll('[a-z]+')[0].matches('^[a-z]+$')`:        23,
+-				`self.val1.findAll('[a-z]+', 1)[0].matches('^[a-z]+$')`:     23,
+-				`self.val1.findAll('[a-z]+')[0].trim().matches('^[a-z]+$')`: 27,
++				`self.val1.findAll('[a-z]+')[0].matches('^[a-z]+$')`:        15,
++				`self.val1.findAll('[a-z]+', 1)[0].matches('^[a-z]+$')`:     15,
++				`self.val1.findAll('[a-z]+')[0].trim().matches('^[a-z]+$')`: 15,
+ 			},
+ 		},
+ 		{name: "findAll result elements at root",
+diff --git a/staging/src/k8s.io/apiserver/go.mod b/staging/src/k8s.io/apiserver/go.mod
+index 77fa7eb5560af..b0efb5f265dfd 100644
+--- a/staging/src/k8s.io/apiserver/go.mod
++++ b/staging/src/k8s.io/apiserver/go.mod
+@@ -7,7 +7,7 @@ go 1.27.0
+ godebug default=go1.27
+ 
+ require (
+-	cel.dev/cel-go v0.33.2
++	cel.dev/cel-go v0.33.4
+ 	github.com/blang/semver/v4 v4.0.0
+ 	github.com/coreos/go-oidc/v3 v3.21.0
+ 	github.com/coreos/go-systemd/v22 v22.7.0
+diff --git a/staging/src/k8s.io/apiserver/go.sum b/staging/src/k8s.io/apiserver/go.sum
+index 6a45ea6667c99..0942dd1caa5bf 100644
+--- a/staging/src/k8s.io/apiserver/go.sum
++++ b/staging/src/k8s.io/apiserver/go.sum
+@@ -1,7 +1,7 @@
+ buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.6-20250425153114-8976f5be98c1.1/go.mod h1:avRlCjnFzl98VPaeCtJ24RrV/wwHFzB8sWXhj26+n/U=
+ buf.build/go/protovalidate v0.12.0/go.mod h1:q3PFfbzI05LeqxSwq+begW2syjy2Z6hLxZSkP1OH/D0=
+-cel.dev/cel-go v0.33.2 h1:eAcEdBguc6AFrGbPOyE0g168Uey4kKFW9J6qsBLSeMU=
+-cel.dev/cel-go v0.33.2/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
++cel.dev/cel-go v0.33.4 h1:9hd5BRPQZwj81qOddEXh0WhE1N3shkG3ad89pSqk+iU=
++cel.dev/cel-go v0.33.4/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
+ cel.dev/expr v0.25.3 h1:A2jO8jwOugrrovveCWfj0KEZOfqiLgAcwjpHPhzIGw0=
+ cel.dev/expr v0.25.3/go.mod h1:hrXvqGP6G6gyx8UAHSHJ5RGk//1Oj5nXQ2NI02Nrsg4=
+ cloud.google.com/go/compute/metadata v0.9.0/go.mod h1:E0bWwX5wTnLPedCKqk3pJmVgCBSM6qQI1yTBdEb3C10=
+diff --git a/staging/src/k8s.io/apiserver/pkg/cel/library/cost.go b/staging/src/k8s.io/apiserver/pkg/cel/library/cost.go
+index a0d9d3b9b8c6c..1538d7a1df8ed 100644
+--- a/staging/src/k8s.io/apiserver/pkg/cel/library/cost.go
++++ b/staging/src/k8s.io/apiserver/pkg/cel/library/cost.go
+@@ -607,11 +607,6 @@ func (l *CostEstimator) listElementNode(list celcost.AstNode) celcost.AstNode {
+ }
+ 
+ func (l *CostEstimator) EstimateSize(element celcost.AstNode) *celcost.SizeEstimate {
+-	// Check if this is a has() style presence check (IsTestOnly()). If so, the result is a bool, which has a fixed size of 1.
+-	// Return nil to defer to cel-go's type-based size estimate.
+-	if e := element.Expr(); e != nil && e.Kind() == ast.SelectKind && e.AsSelect().IsTestOnly() {
+-		return nil
+-	}
+ 	if l.SizeEstimator != nil {
+ 		return l.SizeEstimator.EstimateSize(element)
+ 	}
+diff --git a/staging/src/k8s.io/cloud-provider/go.mod b/staging/src/k8s.io/cloud-provider/go.mod
+index 6b754a7888c41..b2d8477e8f0d5 100644
+--- a/staging/src/k8s.io/cloud-provider/go.mod
++++ b/staging/src/k8s.io/cloud-provider/go.mod
+@@ -24,7 +24,7 @@ require (
+ )
+ 
+ require (
+-	cel.dev/cel-go v0.33.2 // indirect
++	cel.dev/cel-go v0.33.4 // indirect
+ 	cel.dev/expr v0.25.3 // indirect
+ 	github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c // indirect
+ 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
+diff --git a/staging/src/k8s.io/cloud-provider/go.sum b/staging/src/k8s.io/cloud-provider/go.sum
+index bce8fcd2c1580..db828888137f6 100644
+--- a/staging/src/k8s.io/cloud-provider/go.sum
++++ b/staging/src/k8s.io/cloud-provider/go.sum
+@@ -1,7 +1,7 @@
+ buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.6-20250425153114-8976f5be98c1.1/go.mod h1:avRlCjnFzl98VPaeCtJ24RrV/wwHFzB8sWXhj26+n/U=
+ buf.build/go/protovalidate v0.12.0/go.mod h1:q3PFfbzI05LeqxSwq+begW2syjy2Z6hLxZSkP1OH/D0=
+-cel.dev/cel-go v0.33.2 h1:eAcEdBguc6AFrGbPOyE0g168Uey4kKFW9J6qsBLSeMU=
+-cel.dev/cel-go v0.33.2/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
++cel.dev/cel-go v0.33.4 h1:9hd5BRPQZwj81qOddEXh0WhE1N3shkG3ad89pSqk+iU=
++cel.dev/cel-go v0.33.4/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
+ cel.dev/expr v0.25.3 h1:A2jO8jwOugrrovveCWfj0KEZOfqiLgAcwjpHPhzIGw0=
+ cel.dev/expr v0.25.3/go.mod h1:hrXvqGP6G6gyx8UAHSHJ5RGk//1Oj5nXQ2NI02Nrsg4=
+ cloud.google.com/go/compute/metadata v0.9.0/go.mod h1:E0bWwX5wTnLPedCKqk3pJmVgCBSM6qQI1yTBdEb3C10=
+diff --git a/staging/src/k8s.io/controller-manager/go.mod b/staging/src/k8s.io/controller-manager/go.mod
+index 3c3f7b7de7e98..c75211e33e8bc 100644
+--- a/staging/src/k8s.io/controller-manager/go.mod
++++ b/staging/src/k8s.io/controller-manager/go.mod
+@@ -20,7 +20,7 @@ require (
+ )
+ 
+ require (
+-	cel.dev/cel-go v0.33.2 // indirect
++	cel.dev/cel-go v0.33.4 // indirect
+ 	cel.dev/expr v0.25.3 // indirect
+ 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
+ 	github.com/beorn7/perks v1.0.1 // indirect
+diff --git a/staging/src/k8s.io/controller-manager/go.sum b/staging/src/k8s.io/controller-manager/go.sum
+index 0600a1014a584..e0321c1508ae5 100644
+--- a/staging/src/k8s.io/controller-manager/go.sum
++++ b/staging/src/k8s.io/controller-manager/go.sum
+@@ -1,7 +1,7 @@
+ buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.6-20250425153114-8976f5be98c1.1/go.mod h1:avRlCjnFzl98VPaeCtJ24RrV/wwHFzB8sWXhj26+n/U=
+ buf.build/go/protovalidate v0.12.0/go.mod h1:q3PFfbzI05LeqxSwq+begW2syjy2Z6hLxZSkP1OH/D0=
+-cel.dev/cel-go v0.33.2 h1:eAcEdBguc6AFrGbPOyE0g168Uey4kKFW9J6qsBLSeMU=
+-cel.dev/cel-go v0.33.2/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
++cel.dev/cel-go v0.33.4 h1:9hd5BRPQZwj81qOddEXh0WhE1N3shkG3ad89pSqk+iU=
++cel.dev/cel-go v0.33.4/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
+ cel.dev/expr v0.25.3 h1:A2jO8jwOugrrovveCWfj0KEZOfqiLgAcwjpHPhzIGw0=
+ cel.dev/expr v0.25.3/go.mod h1:hrXvqGP6G6gyx8UAHSHJ5RGk//1Oj5nXQ2NI02Nrsg4=
+ cloud.google.com/go/compute/metadata v0.9.0/go.mod h1:E0bWwX5wTnLPedCKqk3pJmVgCBSM6qQI1yTBdEb3C10=
+diff --git a/staging/src/k8s.io/dynamic-resource-allocation/cel/compile_test.go b/staging/src/k8s.io/dynamic-resource-allocation/cel/compile_test.go
+index 0343ff3fd20fc..2a33869321fc8 100644
+--- a/staging/src/k8s.io/dynamic-resource-allocation/cel/compile_test.go
++++ b/staging/src/k8s.io/dynamic-resource-allocation/cel/compile_test.go
+@@ -19,6 +19,7 @@ package cel
+ import (
+ 	"context"
+ 	"fmt"
++	"math"
+ 	"strings"
+ 	"testing"
+ 	"time"
+@@ -585,14 +586,15 @@ device.attributes["dra.example.com"]["version"].isGreaterThan(semver("0.0.1"))
+ 		expectCost:  18,
+ 	},
+ 	"split_driver_index_regexp": {
+-		// Indexing a split() result and running a string operation on the
+-		// element must stay bounded by the size of the input string. Before
+-		// the element size was propagated, this estimate saturated at
+-		// math.MaxUint64 and the selector was rejected as too complex.
++		// At cost model version 0, the element of an indexed split() result is
++		// sized from the path hint of the operand rather than from the element
++		// size reported for the call result. The split() result has no path the
++		// sizeEstimator can resolve, so the estimate is unbounded and the
++		// selector is rejected as too complex, as it was in Kubernetes 1.37.
+ 		expression:  `device.driver.split(".")[0].matches("^[a-z]+$")`,
+ 		driver:      "dra.example.com",
+ 		expectMatch: true,
+-		expectCost:  30,
++		expectCost:  math.MaxUint64,
+ 	},
+ 	"check_capacity_domains": {
+ 		expression:  `device.capacity.exists_one(x, x == "dra.example.com")`,
+diff --git a/staging/src/k8s.io/dynamic-resource-allocation/go.mod b/staging/src/k8s.io/dynamic-resource-allocation/go.mod
+index 72fd58c5e7c25..2aa9bf772aa05 100644
+--- a/staging/src/k8s.io/dynamic-resource-allocation/go.mod
++++ b/staging/src/k8s.io/dynamic-resource-allocation/go.mod
+@@ -7,7 +7,7 @@ go 1.27.0
+ godebug default=go1.27
+ 
+ require (
+-	cel.dev/cel-go v0.33.2
++	cel.dev/cel-go v0.33.4
+ 	github.com/blang/semver/v4 v4.0.0
+ 	github.com/go-logr/logr v1.4.4
+ 	github.com/google/go-cmp v0.7.0
+diff --git a/staging/src/k8s.io/dynamic-resource-allocation/go.sum b/staging/src/k8s.io/dynamic-resource-allocation/go.sum
+index fc49345c8d763..2f98cd5c28f15 100644
+--- a/staging/src/k8s.io/dynamic-resource-allocation/go.sum
++++ b/staging/src/k8s.io/dynamic-resource-allocation/go.sum
+@@ -1,5 +1,5 @@
+-cel.dev/cel-go v0.33.2 h1:eAcEdBguc6AFrGbPOyE0g168Uey4kKFW9J6qsBLSeMU=
+-cel.dev/cel-go v0.33.2/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
++cel.dev/cel-go v0.33.4 h1:9hd5BRPQZwj81qOddEXh0WhE1N3shkG3ad89pSqk+iU=
++cel.dev/cel-go v0.33.4/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
+ cel.dev/expr v0.25.3 h1:A2jO8jwOugrrovveCWfj0KEZOfqiLgAcwjpHPhzIGw0=
+ cel.dev/expr v0.25.3/go.mod h1:hrXvqGP6G6gyx8UAHSHJ5RGk//1Oj5nXQ2NI02Nrsg4=
+ cloud.google.com/go/compute/metadata v0.9.0/go.mod h1:E0bWwX5wTnLPedCKqk3pJmVgCBSM6qQI1yTBdEb3C10=
+diff --git a/staging/src/k8s.io/kube-aggregator/go.mod b/staging/src/k8s.io/kube-aggregator/go.mod
+index 5b5c1e6bdfaf0..4771f50bf778d 100644
+--- a/staging/src/k8s.io/kube-aggregator/go.mod
++++ b/staging/src/k8s.io/kube-aggregator/go.mod
+@@ -31,7 +31,7 @@ require (
+ )
+ 
+ require (
+-	cel.dev/cel-go v0.33.2 // indirect
++	cel.dev/cel-go v0.33.4 // indirect
+ 	cel.dev/expr v0.25.3 // indirect
+ 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
+ 	github.com/beorn7/perks v1.0.1 // indirect
+diff --git a/staging/src/k8s.io/kube-aggregator/go.sum b/staging/src/k8s.io/kube-aggregator/go.sum
+index 43d0ec30e6303..ff055b3524415 100644
+--- a/staging/src/k8s.io/kube-aggregator/go.sum
++++ b/staging/src/k8s.io/kube-aggregator/go.sum
+@@ -1,7 +1,7 @@
+ buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.6-20250425153114-8976f5be98c1.1/go.mod h1:avRlCjnFzl98VPaeCtJ24RrV/wwHFzB8sWXhj26+n/U=
+ buf.build/go/protovalidate v0.12.0/go.mod h1:q3PFfbzI05LeqxSwq+begW2syjy2Z6hLxZSkP1OH/D0=
+-cel.dev/cel-go v0.33.2 h1:eAcEdBguc6AFrGbPOyE0g168Uey4kKFW9J6qsBLSeMU=
+-cel.dev/cel-go v0.33.2/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
++cel.dev/cel-go v0.33.4 h1:9hd5BRPQZwj81qOddEXh0WhE1N3shkG3ad89pSqk+iU=
++cel.dev/cel-go v0.33.4/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
+ cel.dev/expr v0.25.3 h1:A2jO8jwOugrrovveCWfj0KEZOfqiLgAcwjpHPhzIGw0=
+ cel.dev/expr v0.25.3/go.mod h1:hrXvqGP6G6gyx8UAHSHJ5RGk//1Oj5nXQ2NI02Nrsg4=
+ cloud.google.com/go/compute/metadata v0.9.0/go.mod h1:E0bWwX5wTnLPedCKqk3pJmVgCBSM6qQI1yTBdEb3C10=
+diff --git a/staging/src/k8s.io/kube-controller-manager/go.sum b/staging/src/k8s.io/kube-controller-manager/go.sum
+index dbd175409977c..04325fb657fad 100644
+--- a/staging/src/k8s.io/kube-controller-manager/go.sum
++++ b/staging/src/k8s.io/kube-controller-manager/go.sum
+@@ -1,4 +1,4 @@
+-cel.dev/cel-go v0.33.2/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
++cel.dev/cel-go v0.33.4/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
+ cel.dev/expr v0.25.3/go.mod h1:hrXvqGP6G6gyx8UAHSHJ5RGk//1Oj5nXQ2NI02Nrsg4=
+ github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c/go.mod h1:xomTg63KZ2rFqZQzSB4Vz2SUXa1BpHTVz9L5PTmPC4E=
+ github.com/antlr4-go/antlr/v4 v4.13.1/go.mod h1:GKmUxMtwp6ZgGwZSva4eWPC5mS6vUAmOABFgjdkM7Nw=
+diff --git a/staging/src/k8s.io/kube-scheduler/go.sum b/staging/src/k8s.io/kube-scheduler/go.sum
+index 2221d8a04454f..3bd8d56f30dae 100644
+--- a/staging/src/k8s.io/kube-scheduler/go.sum
++++ b/staging/src/k8s.io/kube-scheduler/go.sum
+@@ -1,4 +1,4 @@
+-cel.dev/cel-go v0.33.2/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
++cel.dev/cel-go v0.33.4/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
+ cel.dev/expr v0.25.3/go.mod h1:hrXvqGP6G6gyx8UAHSHJ5RGk//1Oj5nXQ2NI02Nrsg4=
+ cloud.google.com/go/compute/metadata v0.3.0/go.mod h1:zFmK7XCadkQkj6TtorcaGlCW1hT1fIilQDwofLpJ20k=
+ github.com/Azure/go-ansiterm v0.0.0-20250102033503-faa5f7b0171c/go.mod h1:xomTg63KZ2rFqZQzSB4Vz2SUXa1BpHTVz9L5PTmPC4E=
+diff --git a/staging/src/k8s.io/pod-security-admission/go.mod b/staging/src/k8s.io/pod-security-admission/go.mod
+index 06fe601ed9851..69e2608850a2b 100644
+--- a/staging/src/k8s.io/pod-security-admission/go.mod
++++ b/staging/src/k8s.io/pod-security-admission/go.mod
+@@ -23,7 +23,7 @@ require (
+ )
+ 
+ require (
+-	cel.dev/cel-go v0.33.2 // indirect
++	cel.dev/cel-go v0.33.4 // indirect
+ 	cel.dev/expr v0.25.3 // indirect
+ 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
+ 	github.com/beorn7/perks v1.0.1 // indirect
+diff --git a/staging/src/k8s.io/pod-security-admission/go.sum b/staging/src/k8s.io/pod-security-admission/go.sum
+index 0600a1014a584..e0321c1508ae5 100644
+--- a/staging/src/k8s.io/pod-security-admission/go.sum
++++ b/staging/src/k8s.io/pod-security-admission/go.sum
+@@ -1,7 +1,7 @@
+ buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.6-20250425153114-8976f5be98c1.1/go.mod h1:avRlCjnFzl98VPaeCtJ24RrV/wwHFzB8sWXhj26+n/U=
+ buf.build/go/protovalidate v0.12.0/go.mod h1:q3PFfbzI05LeqxSwq+begW2syjy2Z6hLxZSkP1OH/D0=
+-cel.dev/cel-go v0.33.2 h1:eAcEdBguc6AFrGbPOyE0g168Uey4kKFW9J6qsBLSeMU=
+-cel.dev/cel-go v0.33.2/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
++cel.dev/cel-go v0.33.4 h1:9hd5BRPQZwj81qOddEXh0WhE1N3shkG3ad89pSqk+iU=
++cel.dev/cel-go v0.33.4/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
+ cel.dev/expr v0.25.3 h1:A2jO8jwOugrrovveCWfj0KEZOfqiLgAcwjpHPhzIGw0=
+ cel.dev/expr v0.25.3/go.mod h1:hrXvqGP6G6gyx8UAHSHJ5RGk//1Oj5nXQ2NI02Nrsg4=
+ cloud.google.com/go/compute/metadata v0.9.0/go.mod h1:E0bWwX5wTnLPedCKqk3pJmVgCBSM6qQI1yTBdEb3C10=
+diff --git a/staging/src/k8s.io/sample-apiserver/go.mod b/staging/src/k8s.io/sample-apiserver/go.mod
+index f4de9018f5c2c..175e7c8949f9a 100644
+--- a/staging/src/k8s.io/sample-apiserver/go.mod
++++ b/staging/src/k8s.io/sample-apiserver/go.mod
+@@ -21,7 +21,7 @@ require (
+ )
+ 
+ require (
+-	cel.dev/cel-go v0.33.2 // indirect
++	cel.dev/cel-go v0.33.4 // indirect
+ 	cel.dev/expr v0.25.3 // indirect
+ 	github.com/antlr4-go/antlr/v4 v4.13.1 // indirect
+ 	github.com/beorn7/perks v1.0.1 // indirect
+diff --git a/staging/src/k8s.io/sample-apiserver/go.sum b/staging/src/k8s.io/sample-apiserver/go.sum
+index 63982e4ed1590..390f6433f682a 100644
+--- a/staging/src/k8s.io/sample-apiserver/go.sum
++++ b/staging/src/k8s.io/sample-apiserver/go.sum
+@@ -1,7 +1,7 @@
+ buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.6-20250425153114-8976f5be98c1.1/go.mod h1:avRlCjnFzl98VPaeCtJ24RrV/wwHFzB8sWXhj26+n/U=
+ buf.build/go/protovalidate v0.12.0/go.mod h1:q3PFfbzI05LeqxSwq+begW2syjy2Z6hLxZSkP1OH/D0=
+-cel.dev/cel-go v0.33.2 h1:eAcEdBguc6AFrGbPOyE0g168Uey4kKFW9J6qsBLSeMU=
+-cel.dev/cel-go v0.33.2/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
++cel.dev/cel-go v0.33.4 h1:9hd5BRPQZwj81qOddEXh0WhE1N3shkG3ad89pSqk+iU=
++cel.dev/cel-go v0.33.4/go.mod h1:DnVip7tpJSsgZymwfT+m1tnEVy3ivAjSMXPx12YrMkU=
+ cel.dev/expr v0.25.3 h1:A2jO8jwOugrrovveCWfj0KEZOfqiLgAcwjpHPhzIGw0=
+ cel.dev/expr v0.25.3/go.mod h1:hrXvqGP6G6gyx8UAHSHJ5RGk//1Oj5nXQ2NI02Nrsg4=
+ cloud.google.com/go/compute/metadata v0.9.0/go.mod h1:E0bWwX5wTnLPedCKqk3pJmVgCBSM6qQI1yTBdEb3C10=
+diff --git a/vendor/cel.dev/cel-go/common/cost/estimator.go b/vendor/cel.dev/cel-go/common/cost/estimator.go
+index 69e25f12d0043..6bbf3c0a0bd0c 100644
+--- a/vendor/cel.dev/cel-go/common/cost/estimator.go
++++ b/vendor/cel.dev/cel-go/common/cost/estimator.go
+@@ -204,6 +204,8 @@ type coster struct {
+ 	localVars scopes
+ 	// computedSizes tracks the computed sizes of call results.
+ 	computedSizes map[int64]SizeEstimate
++	// legacyTracked records expression IDs whose element size was derived from expression shape.
++	legacyTracked map[int64]struct{}
+ 
+ 	checkedAST *ast.AST
+ 	estimator  Estimator
+@@ -223,6 +225,9 @@ type localVar struct {
+ 	exprID int64
+ 	path   []string
+ 	size   *SizeEstimate
++	// legacyElem records whether cost-model 0 tracked the element size of the value bound to
++	// the variable. See legacyTracksElem.
++	legacyElem bool
+ }
+ 
+ // scopes is a stack of variable name to integer id stack to handle scopes created by cel.bind() like macros
+@@ -262,7 +267,7 @@ func (c *coster) pushIterKey(varName string, rangeExpr ast.Expr) {
+ 		s := FixedSizeEstimate(1)
+ 		size = &s
+ 		subpath = "@indices"
+-	} else if rangeSize.Key != nil {
++	} else if rangeSize.Key != nil && (c.modelVersion >= 1 || c.isLegacyTracked(rangeExpr)) {
+ 		size = rangeSize.Key
+ 	}
+ 	var varPath []string
+@@ -276,7 +281,7 @@ func (c *coster) pushIterKey(varName string, rangeExpr ast.Expr) {
+ func (c *coster) pushIterValue(varName string, rangeExpr ast.Expr) {
+ 	rangeSize := c.sizeOrUnknown(rangeExpr)
+ 	var size *SizeEstimate
+-	if rangeSize.Elem != nil {
++	if rangeSize.Elem != nil && (c.modelVersion >= 1 || c.isLegacyTracked(rangeExpr)) {
+ 		size = rangeSize.Elem
+ 	}
+ 	container := c.getType(rangeExpr).Kind()
+@@ -303,6 +308,11 @@ func (c *coster) pushIterSingle(varName string, rangeExpr ast.Expr) {
+ 	} else {
+ 		size = rangeSize.Key
+ 	}
++	// Before ModelVersion(1), the cost model only sized the iteration variable from the range's
++	// entries for tracked expression shapes, falling back to the path hint otherwise.
++	if c.modelVersion < 1 && !c.isLegacyTracked(rangeExpr) {
++		size = nil
++	}
+ 	var varPath []string
+ 	if path := c.getPath(rangeExpr); len(path) > 0 || c.modelVersion < 1 {
+ 		varPath = append(path, subpath)
+@@ -314,6 +324,11 @@ func (c *coster) pushIterSingle(varName string, rangeExpr ast.Expr) {
+ func (c *coster) pushLocalVar(varName string, e ast.Expr) {
+ 	path := c.getPath(e)
+ 	c.localVars.push(varName, e, path, ownedSize(c.computeSize(e)))
++	if c.modelVersion < 1 {
++		if v, ok := c.localVars.peek(varName); ok {
++			v.legacyElem = c.isLegacyTracked(e)
++		}
++	}
+ }
+ 
+ // peekLocalVar looks up the top of the scope stack for a local variable name.
+@@ -379,6 +394,11 @@ func (c *coster) costSelect(e ast.Expr) CostEstimate {
+ 	}
+ 	sum = sum.Add(c.cost(sel.Operand()))
+ 	sum = sum.Add(c.relativeAttributeCost(sel.Operand()))
++	if sel.IsTestOnly() {
++		// A presence test yields a bool, not the field it tests, so it must not carry the field's
++		// path: an Estimator would otherwise report the field's size as the size of the bool.
++		return sum
++	}
+ 	targetPath := c.getPath(sel.Operand())
+ 	if len(targetPath) > 0 {
+ 		c.addPath(e, append(targetPath, sel.FieldName()))
+@@ -476,28 +496,29 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
+ 	// Continue estimating the cost of all other calls.
+ 	call := e.AsCall()
+ 	args := call.Args()
++	argCount := len(args)
+ 	var sum CostEstimate
+ 
+ 	// Index-like operators qualify their first argument, which requires a relative attribute
+ 	// when the operand is a computed value rather than a named one.
+ 	switch call.FunctionName() {
+ 	case operators.Index, operators.OptIndex, operators.OptSelect:
+-		if len(args) > 0 {
++		if argCount > 0 {
+ 			sum = sum.Add(c.relativeAttributeCost(args[0]))
+ 		}
+ 	}
+ 
+ 	var argCostBuf [4]CostEstimate
+ 	var argCosts []CostEstimate
+-	if len(args) <= len(argCostBuf) {
+-		argCosts = argCostBuf[:len(args)]
++	if argCount <= len(argCostBuf) {
++		argCosts = argCostBuf[:argCount]
+ 	} else {
+-		argCosts = make([]CostEstimate, len(args))
++		argCosts = make([]CostEstimate, argCount)
+ 	}
+ 	for i, arg := range args {
+ 		argCosts[i] = c.cost(arg)
+ 	}
+-	if call.FunctionName() == operators.Conditional && len(args) == 3 && c.modelVersion >= 1 {
++	if call.FunctionName() == operators.Conditional && argCount == 3 && c.modelVersion >= 1 {
+ 		argCosts[1] = conditionalBranchCost(args[1], argCosts[1])
+ 		argCosts[2] = conditionalBranchCost(args[2], argCosts[2])
+ 	}
+@@ -518,10 +539,10 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
+ 	var targetNode AstNode
+ 	var targetType *AstNode
+ 	if c.needsCallNodes(overloadIDs) {
+-		if len(args) <= len(argTypeBuf) {
+-			argTypes = argTypeBuf[:len(args)]
++		if argCount <= len(argTypeBuf) {
++			argTypes = argTypeBuf[:argCount]
+ 		} else {
+-			argTypes = make([]AstNode, len(args))
++			argTypes = make([]AstNode, argCount)
+ 		}
+ 		for i, arg := range args {
+ 			argTypes[i] = c.newAstNode(arg)
+@@ -540,13 +561,8 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
+ 		overloadSize := overloadCost.ResultSize
+ 		optIndex := c.modelVersion >= 1 && isOptionalIndex(overload)
+ 		// build and track the field path for index operations
+-		if field, ok := c.indexFieldPath(overload); ok && len(args) > 0 {
+-			if targetPath := c.getPath(args[0]); len(targetPath) > 0 {
+-				c.addPath(e, append(targetPath, field))
+-			} else if containerSize := c.indexedContainerSize(overload, args[0]); containerSize != nil && containerSize.Elem != nil {
+-				elemSize := *containerSize.Elem
+-				overloadSize = &elemSize
+-			}
++		if field, ok := c.indexFieldPath(overload); ok && argCount > 0 {
++			overloadSize = c.indexResultSize(e, args[0], overload, field, overloadSize)
+ 		}
+ 		if overloadSize == nil {
+ 			if optIndex {
+@@ -562,9 +578,73 @@ func (c *coster) costCall(e ast.Expr) CostEstimate {
+ 		resultSize = mergeSizeEstimatePtr(resultSize, overloadSize)
+ 	}
+ 	c.setSize(e, resultSize)
++	if c.modelVersion < 1 {
++		switch call.FunctionName() {
++		case operators.Conditional:
++			if argCount == 3 && c.isLegacyTracked(args[1]) && c.isLegacyTracked(args[2]) {
++				c.markLegacyTracked(e)
++			}
++		case operators.Add:
++			if argCount == 2 && c.isLegacyTracked(args[0]) && c.isLegacyTracked(args[1]) {
++				c.markLegacyTracked(e)
++			}
++		}
++	}
+ 	return sum.Add(fnCost)
+ }
+ 
++// indexResultSize tracks the field path and resolves the element size of an index operation
++// (l[i], m[k], or their optional variants).
++//
++// Under legacy behavior (ModelVersion(0)), the operand's path is always qualified even when it
++// is empty (producing a bare `@items` / `@values` path), the container's element size is taken
++// only for tracked expression shapes (see isLegacyTracked), and otherwise it falls back to the
++// path hint.
++func (c *coster) indexResultSize(e, operand ast.Expr, overloadID, field string, fallback *SizeEstimate) *SizeEstimate {
++	targetPath := c.getPath(operand)
++	if c.modelVersion < 1 {
++		c.addPath(e, append(targetPath, field))
++		if c.isLegacyTracked(operand) {
++			if container := c.indexedContainerSize(overloadID, operand); container != nil && container.Elem != nil {
++				size := *container.Elem
++				return &size
++			}
++		}
++		return c.computeSize(e)
++	}
++	if len(targetPath) > 0 {
++		c.addPath(e, append(targetPath, field))
++		return fallback
++	}
++	if container := c.indexedContainerSize(overloadID, operand); container != nil && container.Elem != nil {
++		size := *container.Elem
++		return &size
++	}
++	return fallback
++}
++
++func (c *coster) markLegacyTracked(e ast.Expr) {
++	if c.legacyTracked == nil {
++		c.legacyTracked = map[int64]struct{}{}
++	}
++	c.legacyTracked[e.ID()] = struct{}{}
++}
++
++// isLegacyTracked reports whether the legacy cost model derived the element size of the container
++// from the shape of the expression, rather than from a size hint for its path.
++func (c *coster) isLegacyTracked(e ast.Expr) bool {
++	switch e.Kind() {
++	case ast.ListKind, ast.MapKind:
++		return true
++	case ast.IdentKind:
++		v, ok := c.peekLocalVar(e.AsIdent())
++		return ok && v.legacyElem
++	default:
++		_, ok := c.legacyTracked[e.ID()]
++		return ok
++	}
++}
++
+ // isOptionalIndex reports whether an overload is an optional index operation, l[?i] or m[?k], which
+ // returns an optional holding the element it selects.
+ func isOptionalIndex(overloadID string) bool {
+@@ -649,6 +729,9 @@ func (c *coster) maybeUnwrapDynCall(e ast.Expr) *CostEstimate {
+ 	arg := call.Args()[0]
+ 	argCost := c.cost(arg)
+ 	c.copySizeEstimates(e, arg)
++	if c.modelVersion < 1 && c.isLegacyTracked(arg) {
++		c.markLegacyTracked(e)
++	}
+ 	callCost := FixedCostEstimate(1).Add(argCost)
+ 	return &callCost
+ }
+@@ -778,6 +861,9 @@ func (c *coster) costComprehension(e ast.Expr) CostEstimate {
+ 		sized.Key, sized.Elem = accuSize.Key, accuSize.Elem
+ 		accuSize = sized
+ 		c.setSize(e, &accuSize)
++		if c.modelVersion < 1 && c.isLegacyTracked(comp.LoopStep()) {
++			c.markLegacyTracked(e)
++		}
+ 	}
+ 	return sum
+ }
+@@ -847,11 +933,27 @@ func (c *coster) costBind(e ast.Expr) CostEstimate {
+ 
+ 	c.pushLocalVar(comp.AccuVar(), comp.AccuInit())
+ 	sum = sum.Add(c.cost(comp.Result()))
+-	if p := c.getPath(comp.Result()); len(p) > 0 {
+-		c.addPath(e, p)
++	// Under legacy behavior (ModelVersion(0)), the bind has no path of its own, so indexing
++	// its result falls back to a bare path, as for any other value without one.
++	if c.modelVersion >= 1 {
++		if p := c.getPath(comp.Result()); len(p) > 0 {
++			c.addPath(e, p)
++		}
+ 	}
+ 	// Associate the bind output size with the result size before popping the bound variable.
+ 	c.copySizeEstimates(e, comp.Result())
++	if c.modelVersion < 1 {
++		// Under legacy behavior, a bind whose result is the bound variable itself did not
++		// propagate the variable's element size to the outer bind expression (though uses of the
++		// variable inside the body still saw it). Clear legacyElem so only shapes independent of
++		// the bound variable mark the bind result as tracked.
++		if v, ok := c.peekLocalVar(comp.AccuVar()); ok {
++			v.legacyElem = false
++		}
++		if c.isLegacyTracked(comp.Result()) {
++			c.markLegacyTracked(e)
++		}
++	}
+ 	c.popLocalVar(comp.AccuVar())
+ 
+ 	return sum
+diff --git a/vendor/cel.dev/cel-go/ext/lists.go b/vendor/cel.dev/cel-go/ext/lists.go
+index cd679b9663b0c..9a1fa9f54de70 100644
+--- a/vendor/cel.dev/cel-go/ext/lists.go
++++ b/vendor/cel.dev/cel-go/ext/lists.go
+@@ -1112,12 +1112,19 @@ func unknownSize() *cost.SizeEstimate {
+ 	return &u
+ }
+ 
+-// estimateListDistinct estimates l.distinct() under ModelVersion0.
++// estimateListDistinct estimates l.distinct() in the legacy cost model.
++//
++// When legacy is true (ModelVersion(0)), lists v3 estimates a flat factor of 2 per pair of
++// elements (note that the runtime tracker charges StringTraversalCostFactor for string and bytes
++// elements). Otherwise, it scales by the element equality cost.
+ func estimateListDistinct(legacy bool) cost.FunctionEstimator {
+ 	return func(estimator cost.Estimator, target *cost.AstNode, args []cost.AstNode) *cost.CallEstimate {
+ 		if target == nil || len(args) != 0 {
+ 			return nil
+ 		}
++		if legacy {
++			return estimateLegacySelfCompareCost(estimator, *target, *target, 2)
++		}
+ 		elemType := types.DynType
+ 		if t := (*target).Type(); t.Kind() == types.ListKind && len(t.Parameters()) > 0 {
+ 			elemType = t.Parameters()[0]
+@@ -1151,8 +1158,7 @@ func estimateSelfCompareCost(estimator cost.Estimator, keysNode, targetNode cost
+ 	targetSize := cost.EstimateSize(estimator, targetNode)
+ 	costSize := sz.Multiply(sz)
+ 	if legacy {
+-		costSize.Elem = targetSize.Elem
+-		return cost.NewListCallEstimate(costSize.MultiplyByCostFactor(selfCompareFactor(elemType)), costSize)
++		return estimateLegacySelfCompareCost(estimator, keysNode, targetNode, selfCompareFactor(elemType))
+ 	}
+ 	elemCost := estimateElementEqualityCost(elemType, estimateItemSize(estimator, targetNode))
+ 	c := costSize.MultiplyByCost(elemCost).MultiplyByCostFactor(2.0)
+@@ -1164,6 +1170,16 @@ func estimateSelfCompareCost(estimator cost.Estimator, keysNode, targetNode cost
+ 	return cost.NewListCallEstimate(c, resSize)
+ }
+ 
++// estimateLegacySelfCompareCost is the lists v3 ModelVersion0 estimate of comparing every pair of
++// keysNode's elements at the given factor per pair. Its result size is the number of pairs, with
++// the elements of targetNode.
++func estimateLegacySelfCompareCost(estimator cost.Estimator, keysNode, targetNode cost.AstNode, factor float64) *cost.CallEstimate {
++	sz := cost.EstimateSize(estimator, keysNode)
++	costSize := sz.Multiply(sz)
++	costSize.Elem = cost.EstimateSize(estimator, targetNode).Elem
++	return cost.NewListCallEstimate(costSize.MultiplyByCostFactor(factor), costSize)
++}
++
+ func estimateItemSize(estimator cost.Estimator, node cost.AstNode) cost.SizeEstimate {
+ 	if len(node.Path()) == 0 {
+ 		return cost.UnknownSizeEstimate()
+diff --git a/vendor/modules.txt b/vendor/modules.txt
+index 72d233e10be5c..82211e8747faf 100644
+--- a/vendor/modules.txt
++++ b/vendor/modules.txt
+@@ -2,7 +2,7 @@
+ # bitbucket.org/bertimus9/systemstat v0.5.0
+ ## explicit; go 1.17
+ bitbucket.org/bertimus9/systemstat
+-# cel.dev/cel-go v0.33.2
++# cel.dev/cel-go v0.33.4
+ ## explicit; go 1.23.0
+ cel.dev/cel-go/cel
+ cel.dev/cel-go/cel/async

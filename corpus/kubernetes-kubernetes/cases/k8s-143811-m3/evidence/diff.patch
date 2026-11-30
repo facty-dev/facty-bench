@@ -1,0 +1,152 @@
+diff --git a/cmd/kube-proxy/app/server.go b/cmd/kube-proxy/app/server.go
+index a3fc9e905792b..ed5771ce692cb 100644
+--- a/cmd/kube-proxy/app/server.go
++++ b/cmd/kube-proxy/app/server.go
+@@ -629,8 +629,9 @@ func (s *ProxyServer) Run(ctx context.Context) error {
+ 	if s.NodeManager != nil {
+ 		nodeConfig := config.NewNodeConfig(ctx, s.NodeManager.NodeInformer(), s.Config.ConfigSyncPeriod.Duration)
+ 		nodeConfig.RegisterEventHandler(s.NodeManager)
+-		nodeTopologyConfig := config.NewNodeTopologyConfig(ctx, s.NodeManager.NodeInformer(), s.Config.ConfigSyncPeriod.Duration)
+-		nodeTopologyConfig.RegisterEventHandler(s.Proxier)
++		// NodeManager has already started and synced the node informer, so the handler must be attached in one step
++		// Ref: https://issues.k8s.io/143275
++		config.NewNodeTopologyConfig(ctx, s.NodeManager.NodeInformer(), s.Config.ConfigSyncPeriod.Duration, s.Proxier)
+ 
+ 		go nodeConfig.Run(wait.NeverStop)
+ 	}
+diff --git a/pkg/proxy/config/config.go b/pkg/proxy/config/config.go
+index ca21332935461..ffac876484b69 100644
+--- a/pkg/proxy/config/config.go
++++ b/pkg/proxy/config/config.go
+@@ -458,21 +458,23 @@ type NodeTopologyHandler interface {
+ // NodeTopologyConfig tracks node topology labels.
+ type NodeTopologyConfig struct {
+ 	listerSynced   cache.InformerSynced
+-	eventHandlers  []NodeTopologyHandler
++	eventHandler   NodeTopologyHandler
+ 	topologyLabels map[string]string
+ 	logger         klog.Logger
+ }
+ 
+-// NewNodeTopologyConfig creates a new NodeTopologyConfig.
+-func NewNodeTopologyConfig(ctx context.Context, nodeInformer v1informers.NodeInformer, resyncPeriod time.Duration) *NodeTopologyConfig {
+-	return newNodeTopologyConfig(ctx, nodeInformer, resyncPeriod, nil)
++// NewNodeTopologyConfig creates a new NodeTopologyConfig. The handler is provided during construction
++// so a running informer cannot replay its cached Node before the handler is registered.
++func NewNodeTopologyConfig(ctx context.Context, nodeInformer v1informers.NodeInformer, resyncPeriod time.Duration, handler NodeTopologyHandler) *NodeTopologyConfig {
++	return newNodeTopologyConfig(ctx, nodeInformer, resyncPeriod, handler, nil)
+ }
+ 
+ // newNodeTopologyConfig implements NewNodeTopologyConfig by additionally consuming a callback function which is invoked when
+ // event handler completes processing and is only used for testing.
+-func newNodeTopologyConfig(ctx context.Context, nodeInformer v1informers.NodeInformer, resyncPeriod time.Duration, callback func()) *NodeTopologyConfig {
++func newNodeTopologyConfig(ctx context.Context, nodeInformer v1informers.NodeInformer, resyncPeriod time.Duration, handler NodeTopologyHandler, callback func()) *NodeTopologyConfig {
+ 	result := &NodeTopologyConfig{
+ 		logger:         klog.FromContext(ctx),
++		eventHandler:   handler,
+ 		topologyLabels: make(map[string]string),
+ 	}
+ 
+@@ -499,11 +501,6 @@ func newNodeTopologyConfig(ctx context.Context, nodeInformer v1informers.NodeInf
+ 	return result
+ }
+ 
+-// RegisterEventHandler registers a handler which is called on Node object change.
+-func (n *NodeTopologyConfig) RegisterEventHandler(handler NodeTopologyHandler) {
+-	n.eventHandlers = append(n.eventHandlers, handler)
+-}
+-
+ // handleNodeEvent is a helper function to handle Add, Update and Delete
+ // events on Node objects and call downstream event handlers.
+ func (n *NodeTopologyConfig) handleNodeEvent(obj interface{}) {
+@@ -524,8 +521,6 @@ func (n *NodeTopologyConfig) handleNodeEvent(obj interface{}) {
+ 	}
+ 
+ 	n.topologyLabels = topologyLabels
+-	for i := range n.eventHandlers {
+-		n.logger.V(4).Info("Calling handler.OnTopologyChange")
+-		n.eventHandlers[i].OnTopologyChange(n.topologyLabels)
+-	}
++	n.logger.V(4).Info("Calling handler.OnTopologyChange")
++	n.eventHandler.OnTopologyChange(n.topologyLabels)
+ }
+diff --git a/pkg/proxy/config/config_test.go b/pkg/proxy/config/config_test.go
+index e52b2c2773de3..99a5604bd7c2c 100644
+--- a/pkg/proxy/config/config_test.go
++++ b/pkg/proxy/config/config_test.go
+@@ -37,6 +37,7 @@ import (
+ 	informers "k8s.io/client-go/informers"
+ 	"k8s.io/client-go/kubernetes/fake"
+ 	ktesting "k8s.io/client-go/testing"
++	"k8s.io/client-go/tools/cache"
+ 	klogtesting "k8s.io/klog/v2/ktesting"
+ 	"k8s.io/utils/ptr"
+ )
+@@ -757,17 +758,15 @@ func TestNewNodeTopologyConfig(t *testing.T) {
+ 	sharedInformers := informers.NewSharedInformerFactory(client, time.Minute)
+ 	nodeInformer := sharedInformers.Core().V1().Nodes()
+ 	invoked := make(chan struct{})
+-	config := newNodeTopologyConfig(ctx, nodeInformer, time.Minute, func() {
++	handler := &nodeTopologyHandlerMock{
++		topologyLabels: make(map[string]string),
++	}
++	newNodeTopologyConfig(ctx, nodeInformer, time.Minute, handler, func() {
+ 		// The callback is invoked after the event has been processed by the
+ 		// handlers. For this unit test, we write to the channel here and wait
+ 		// for it in waitForInvocation() which is called before doing assertions.
+ 		invoked <- struct{}{}
+ 	})
+-
+-	handler := &nodeTopologyHandlerMock{
+-		topologyLabels: make(map[string]string),
+-	}
+-	config.RegisterEventHandler(handler)
+ 	sharedInformers.Start(stopCh)
+ 
+ 	testNodeName := "test-node"
+@@ -857,4 +856,38 @@ func TestNewNodeTopologyConfig(t *testing.T) {
+ 	require.Len(t, handler.topologyLabels, 1)
+ }
+ 
++func TestNewNodeTopologyConfigWithRunningInformer(t *testing.T) {
++	_, ctx := klogtesting.NewTestContext(t)
++	client := fake.NewClientset(&v1.Node{
++		ObjectMeta: metav1.ObjectMeta{
++			Name: "test-node",
++			Labels: map[string]string{
++				v1.LabelTopologyZone: "us-west-2a",
++			},
++		},
++	})
++
++	stopCh := make(chan struct{})
++	defer close(stopCh)
++
++	sharedInformers := informers.NewSharedInformerFactory(client, time.Minute)
++	nodeInformer := sharedInformers.Core().V1().Nodes()
++	informer := nodeInformer.Informer()
++	sharedInformers.Start(stopCh)
++	require.True(t, cache.WaitForCacheSync(stopCh, informer.HasSynced))
++
++	handler := &nodeTopologyHandlerMock{
++		topologyLabels: make(map[string]string),
++	}
++	invoked := make(chan struct{})
++	newNodeTopologyConfig(ctx, nodeInformer, time.Minute, handler, func() {
++		invoked <- struct{}{}
++	})
++
++	require.NoError(t, waitForInvocation(invoked))
++	require.Equal(t, map[string]string{
++		v1.LabelTopologyZone: "us-west-2a",
++	}, handler.topologyLabels)
++}
++
+ // TODO: Add a unittest for interrupts getting processed in a timely manner.
+
+diff --git a/src/ajax.js b/src/ajax.js
+--- a/src/ajax.js
++++ b/src/ajax.js
+@@ -10,3 +10,3 @@
+-	timeout: 0,
++	timeout: 30000,

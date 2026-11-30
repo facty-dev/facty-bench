@@ -1,0 +1,436 @@
+diff --git a/pkg/kubelet/kubelet_pod_level_resources_status_test.go b/pkg/kubelet/kubelet_pod_level_resources_status_test.go
+index ce1eda54ae0aa..d843569848bf8 100644
+--- a/pkg/kubelet/kubelet_pod_level_resources_status_test.go
++++ b/pkg/kubelet/kubelet_pod_level_resources_status_test.go
+@@ -42,6 +42,7 @@ func TestConvertToAPIPodLevelResourcesStatus(t *testing.T) {
+ 	testCases := []struct {
+ 		name             string
+ 		allocatedCPU     string
++		overheadCPU      string
+ 		readbackShares   uint64
+ 		expectedMilliCPU int64
+ 	}{
+@@ -53,6 +54,15 @@ func TestConvertToAPIPodLevelResourcesStatus(t *testing.T) {
+ 			readbackShares:   28,
+ 			expectedMilliCPU: 50,
+ 		},
++		{
++			// 40m spec + 10m overhead = 50m -> shares=51 -> weight=2 -> shares(readback)=28.
++			// Round-trip match: preserve allocated 50m (spec + overhead).
++			name:             "preserve allocated request with overhead for lossy v2 roundtrip readback",
++			allocatedCPU:     "40m",
++			overheadCPU:      "10m",
++			readbackShares:   28,
++			expectedMilliCPU: 50,
++		},
+ 		{
+ 			// Readback shares do not match the round-tripped allocated shares:
+ 			// treat as a real actuation and report the readback milliCPU.
+@@ -83,6 +93,11 @@ func TestConvertToAPIPodLevelResourcesStatus(t *testing.T) {
+ 				},
+ 				Status: v1.PodStatus{Phase: v1.PodRunning},
+ 			}
++			if tc.overheadCPU != "" {
++				pod.Spec.Overhead = v1.ResourceList{
++					v1.ResourceCPU: resource.MustParse(tc.overheadCPU),
++				}
++			}
+ 
+ 			cpuPeriod := uint64(100000)
+ 			cpuQuota := int64(0)
+diff --git a/pkg/kubelet/kubelet_pods.go b/pkg/kubelet/kubelet_pods.go
+index 154327da4cbbc..f625d6cd07d87 100644
+--- a/pkg/kubelet/kubelet_pods.go
++++ b/pkg/kubelet/kubelet_pods.go
+@@ -2274,24 +2274,12 @@ func (kl *Kubelet) convertToAPIPodLevelResourcesStatus(logger klog.Logger, alloc
+ 		}
+ 	}
+ 
+-	resources := allocatedPod.Spec.Resources.DeepCopy()
++	resources := getEffectiveAllocatedResources(allocatedPod)
+ 
+ 	if oldPodStatus.Resources == nil {
+ 		oldPodStatus.Resources = &v1.ResourceRequirements{}
+ 	}
+ 
+-	if resources == nil {
+-		resources = &v1.ResourceRequirements{}
+-	}
+-
+-	if resources.Requests == nil {
+-		resources.Requests = make(v1.ResourceList)
+-	}
+-
+-	if resources.Limits == nil {
+-		resources.Limits = make(v1.ResourceList)
+-	}
+-
+ 	if cpuRequest != nil {
+ 		// If both the allocated and actual values are at or below MinShares,
+ 		// preserve the allocated value in the API to avoid confusion and simplify
+@@ -2317,17 +2305,6 @@ func (kl *Kubelet) convertToAPIPodLevelResourcesStatus(logger klog.Logger, alloc
+ 		preserveOldResourcesValue(v1.ResourceCPU, oldPodStatus.Resources.Requests, resources.Requests)
+ 	}
+ 
+-	if _, found := resources.Requests[v1.ResourceMemory]; !found {
+-		opts := resourcehelper.PodResourcesOptions{
+-			SkipPodLevelResources:                    !utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources),
+-			UseDRANodeAllocatableResourceClaimStatus: utilfeature.DefaultFeatureGate.Enabled(features.DRANodeAllocatableResources),
+-		}
+-		aggregatedResources := resourcehelper.PodRequests(allocatedPod, opts)
+-		if val, ok := aggregatedResources[v1.ResourceMemory]; ok {
+-			resources.Requests[v1.ResourceMemory] = val
+-		}
+-	}
+-
+ 	if cpuLimit != nil {
+ 		// If both the allocated & actual resources are at
+ 		// or below the minimum effective limit, preserve the
+@@ -2337,7 +2314,6 @@ func (kl *Kubelet) convertToAPIPodLevelResourcesStatus(logger klog.Logger, alloc
+ 		}
+ 	} else {
+ 		preserveOldResourcesValue(v1.ResourceCPU, oldPodStatus.Resources.Limits, resources.Limits)
+-
+ 	}
+ 
+ 	if memoryLimit != nil {
+diff --git a/pkg/kubelet/kubelet_pods_test.go b/pkg/kubelet/kubelet_pods_test.go
+index aa56dd3a6f102..144b4cb05bfa1 100644
+--- a/pkg/kubelet/kubelet_pods_test.go
++++ b/pkg/kubelet/kubelet_pods_test.go
+@@ -33,6 +33,7 @@ import (
+ 
+ 	"github.com/google/go-cmp/cmp"
+ 	"github.com/stretchr/testify/assert"
++	"github.com/stretchr/testify/mock"
+ 	"github.com/stretchr/testify/require"
+ 	v1 "k8s.io/api/core/v1"
+ 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+@@ -52,11 +53,13 @@ import (
+ 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
+ 	"k8s.io/cri-streaming/pkg/streaming/portforward"
+ 	"k8s.io/cri-streaming/pkg/streaming/remotecommand"
++	"k8s.io/klog/v2"
+ 	"k8s.io/ktesting"
+ 	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
+ 	_ "k8s.io/kubernetes/pkg/apis/core/install"
+ 	"k8s.io/kubernetes/pkg/features"
+ 	"k8s.io/kubernetes/pkg/kubelet/cm"
++	cmtesting "k8s.io/kubernetes/pkg/kubelet/cm/testing"
+ 	kubecontainer "k8s.io/kubernetes/pkg/kubelet/container"
+ 	containertest "k8s.io/kubernetes/pkg/kubelet/container/testing"
+ 	"k8s.io/kubernetes/pkg/kubelet/metrics"
+@@ -4702,6 +4705,313 @@ func TestConvertToAPIContainerStatusesVolumeMounts(t *testing.T) {
+ 	}
+ }
+ 
++func TestConvertToAPIPodLevelResourcesStatusWithOverhead(t *testing.T) {
++	featuregatetesting.SetFeatureGatesDuringTest(t, utilfeature.DefaultFeatureGate, featuregatetesting.FeatureOverrides{
++		features.PodLevelResources:                       true,
++		features.InPlacePodLevelResourcesVerticalScaling: true,
++	})
++
++	testKubelet := newTestKubelet(t, false)
++	defer testKubelet.Cleanup()
++	kl := testKubelet.kubelet
++
++	mockPCM := cmtesting.NewMockPodContainerManager(t)
++	mockCM := cmtesting.NewMockContainerManager(t)
++	mockCM.EXPECT().NewPodContainerManager().Return(mockPCM).Maybe()
++	kl.containerManager = mockCM
++
++	mockPCM.EXPECT().GetPodCgroupConfig(mock.Anything, v1.ResourceMemory).Return(nil, errors.New("cgroup not found")).Maybe()
++	mockPCM.EXPECT().GetPodCgroupConfig(mock.Anything, v1.ResourceCPU).Return(nil, errors.New("cgroup not found")).Maybe()
++
++	cases := []struct {
++		name        string
++		pod         *v1.Pod
++		oldStatus   v1.PodStatus
++		expectedRes *v1.ResourceRequirements
++	}{
++		{
++			name: "running pod with overhead adds overhead to fallback requests and limits",
++			pod: &v1.Pod{
++				Status: v1.PodStatus{Phase: v1.PodRunning},
++				Spec: v1.PodSpec{
++					Overhead: v1.ResourceList{
++						v1.ResourceCPU:    resource.MustParse("500m"),
++						v1.ResourceMemory: resource.MustParse("200Mi"),
++					},
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{
++							v1.ResourceCPU:    resource.MustParse("1"),
++							v1.ResourceMemory: resource.MustParse("1Gi"),
++						},
++						Limits: v1.ResourceList{
++							v1.ResourceCPU:    resource.MustParse("2"),
++							v1.ResourceMemory: resource.MustParse("2Gi"),
++						},
++					},
++				},
++			},
++			oldStatus: v1.PodStatus{Phase: v1.PodRunning},
++			expectedRes: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{
++					v1.ResourceCPU:    resource.MustParse("1.5"),
++					v1.ResourceMemory: resource.MustParse("1224Mi"),
++				},
++				Limits: v1.ResourceList{
++					v1.ResourceCPU:    resource.MustParse("2.5"),
++					v1.ResourceMemory: resource.MustParse("2248Mi"),
++				},
++			},
++		},
++		{
++			name: "running pod preserves old status resources without double-adding overhead",
++			pod: &v1.Pod{
++				Status: v1.PodStatus{
++					Phase: v1.PodRunning,
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{
++							v1.ResourceCPU:    resource.MustParse("1.5"),
++							v1.ResourceMemory: resource.MustParse("1224Mi"),
++						},
++						Limits: v1.ResourceList{
++							v1.ResourceCPU:    resource.MustParse("2.5"),
++							v1.ResourceMemory: resource.MustParse("2248Mi"),
++						},
++					},
++					AllocatedResources: v1.ResourceList{
++						v1.ResourceCPU:    resource.MustParse("1.5"),
++						v1.ResourceMemory: resource.MustParse("1224Mi"),
++					},
++				},
++				Spec: v1.PodSpec{
++					Overhead: v1.ResourceList{
++						v1.ResourceCPU:    resource.MustParse("500m"),
++						v1.ResourceMemory: resource.MustParse("200Mi"),
++					},
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{
++							v1.ResourceCPU:    resource.MustParse("1"),
++							v1.ResourceMemory: resource.MustParse("1Gi"),
++						},
++						Limits: v1.ResourceList{
++							v1.ResourceCPU:    resource.MustParse("2"),
++							v1.ResourceMemory: resource.MustParse("2Gi"),
++						},
++					},
++				},
++			},
++			oldStatus: v1.PodStatus{
++				Phase: v1.PodRunning,
++				Resources: &v1.ResourceRequirements{
++					Requests: v1.ResourceList{
++						v1.ResourceCPU:    resource.MustParse("1.5"),
++						v1.ResourceMemory: resource.MustParse("1224Mi"),
++					},
++					Limits: v1.ResourceList{
++						v1.ResourceCPU:    resource.MustParse("2.5"),
++						v1.ResourceMemory: resource.MustParse("2248Mi"),
++					},
++				},
++			},
++			expectedRes: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{
++					v1.ResourceCPU:    resource.MustParse("1.5"),
++					v1.ResourceMemory: resource.MustParse("1224Mi"),
++				},
++				Limits: v1.ResourceList{
++					v1.ResourceCPU:    resource.MustParse("2.5"),
++					v1.ResourceMemory: resource.MustParse("2248Mi"),
++				},
++			},
++		},
++		{
++			name: "running pod memory request upsize updates status to new spec value rather than preserving old status",
++			pod: &v1.Pod{
++				Status: v1.PodStatus{
++					Phase: v1.PodRunning,
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{
++							v1.ResourceMemory: resource.MustParse("1224Mi"),
++						},
++					},
++					AllocatedResources: v1.ResourceList{
++						v1.ResourceMemory: resource.MustParse("1224Mi"),
++					},
++				},
++				Spec: v1.PodSpec{
++					Overhead: v1.ResourceList{
++						v1.ResourceMemory: resource.MustParse("200Mi"),
++					},
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{
++							v1.ResourceMemory: resource.MustParse("2Gi"),
++						},
++					},
++				},
++			},
++			oldStatus: v1.PodStatus{
++				Phase: v1.PodRunning,
++				Resources: &v1.ResourceRequirements{
++					Requests: v1.ResourceList{
++						v1.ResourceMemory: resource.MustParse("1224Mi"),
++					},
++				},
++			},
++			expectedRes: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{
++					v1.ResourceMemory: resource.MustParse("2248Mi"),
++				},
++				Limits: v1.ResourceList{},
++			},
++		},
++		{
++			name: "running pod memory request downsize updates status to new spec value rather than preserving old status",
++			pod: &v1.Pod{
++				Status: v1.PodStatus{
++					Phase: v1.PodRunning,
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{
++							v1.ResourceMemory: resource.MustParse("2248Mi"),
++						},
++					},
++					AllocatedResources: v1.ResourceList{
++						v1.ResourceMemory: resource.MustParse("2248Mi"),
++					},
++				},
++				Spec: v1.PodSpec{
++					Overhead: v1.ResourceList{
++						v1.ResourceMemory: resource.MustParse("200Mi"),
++					},
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{
++							v1.ResourceMemory: resource.MustParse("1Gi"),
++						},
++					},
++				},
++			},
++			oldStatus: v1.PodStatus{
++				Phase: v1.PodRunning,
++				Resources: &v1.ResourceRequirements{
++					Requests: v1.ResourceList{
++						v1.ResourceMemory: resource.MustParse("2248Mi"),
++					},
++				},
++			},
++			expectedRes: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{
++					v1.ResourceMemory: resource.MustParse("1224Mi"),
++				},
++				Limits: v1.ResourceList{},
++			},
++		},
++		{
++			name: "running pod without memory request clears memory request from status",
++			pod: &v1.Pod{
++				Status: v1.PodStatus{
++					Phase: v1.PodRunning,
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{
++							v1.ResourceMemory: resource.MustParse("1224Mi"),
++						},
++					},
++					AllocatedResources: v1.ResourceList{
++						v1.ResourceMemory: resource.MustParse("1224Mi"),
++					},
++				},
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{
++						{Name: "c1"},
++					},
++				},
++			},
++			oldStatus: v1.PodStatus{
++				Phase: v1.PodRunning,
++				Resources: &v1.ResourceRequirements{
++					Requests: v1.ResourceList{
++						v1.ResourceMemory: resource.MustParse("1224Mi"),
++					},
++				},
++			},
++			expectedRes: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{},
++				Limits:   v1.ResourceList{},
++			},
++		},
++		{
++			name: "running pod with container-level resources and overhead (spec.resources nil) adds overhead to fallback requests and limits",
++			pod: &v1.Pod{
++				Status: v1.PodStatus{Phase: v1.PodRunning},
++				Spec: v1.PodSpec{
++					Overhead: v1.ResourceList{
++						v1.ResourceCPU:    resource.MustParse("500m"),
++						v1.ResourceMemory: resource.MustParse("200Mi"),
++					},
++					Containers: []v1.Container{
++						{
++							Name: "c1",
++							Resources: v1.ResourceRequirements{
++								Requests: v1.ResourceList{
++									v1.ResourceCPU:    resource.MustParse("1"),
++									v1.ResourceMemory: resource.MustParse("1Gi"),
++								},
++								Limits: v1.ResourceList{
++									v1.ResourceCPU:    resource.MustParse("2"),
++									v1.ResourceMemory: resource.MustParse("2Gi"),
++								},
++							},
++						},
++					},
++				},
++			},
++			oldStatus: v1.PodStatus{Phase: v1.PodRunning},
++			expectedRes: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{
++					v1.ResourceCPU:    resource.MustParse("1.5"),
++					v1.ResourceMemory: resource.MustParse("1224Mi"),
++				},
++				Limits: v1.ResourceList{
++					v1.ResourceCPU:    resource.MustParse("2.5"),
++					v1.ResourceMemory: resource.MustParse("2248Mi"),
++				},
++			},
++		},
++		{
++			name: "running pod with requests and overhead but no limits does not add overhead as a limit",
++			pod: &v1.Pod{
++				Status: v1.PodStatus{Phase: v1.PodRunning},
++				Spec: v1.PodSpec{
++					Overhead: v1.ResourceList{
++						v1.ResourceCPU:    resource.MustParse("500m"),
++						v1.ResourceMemory: resource.MustParse("200Mi"),
++					},
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{
++							v1.ResourceCPU:    resource.MustParse("1"),
++							v1.ResourceMemory: resource.MustParse("1Gi"),
++						},
++					},
++				},
++			},
++			oldStatus: v1.PodStatus{Phase: v1.PodRunning},
++			expectedRes: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{
++					v1.ResourceCPU:    resource.MustParse("1.5"),
++					v1.ResourceMemory: resource.MustParse("1224Mi"),
++				},
++				Limits: v1.ResourceList{},
++			},
++		},
++	}
++
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			got := kl.convertToAPIPodLevelResourcesStatus(klog.Background(), tc.pod, tc.oldStatus)
++			if !apiequality.Semantic.DeepEqual(tc.expectedRes, got) {
++				t.Errorf("Unexpected resources (-want,+got):\n%s", cmp.Diff(tc.expectedRes, got))
++			}
++		})
++	}
++}
++
+ func Test_generateAPIPodStatus(t *testing.T) {
+ 	desiredState := v1.PodSpec{
+ 		NodeName: "machine",

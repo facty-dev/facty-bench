@@ -1,0 +1,57 @@
+diff --git a/staging/src/k8s.io/csi-translation-lib/plugins/vsphere_volume.go b/staging/src/k8s.io/csi-translation-lib/plugins/vsphere_volume.go
+index ecee6ae8b5c4a..aa3d7ed58c9b9 100644
+--- a/staging/src/k8s.io/csi-translation-lib/plugins/vsphere_volume.go
++++ b/staging/src/k8s.io/csi-translation-lib/plugins/vsphere_volume.go
+@@ -146,8 +146,8 @@ func (t *vSphereCSITranslator) TranslateInTreeInlineVolumeToCSI(logger klog.Logg
+ 			AccessModes: []v1.PersistentVolumeAccessMode{v1.ReadWriteOnce},
+ 		},
+ 	}
+-	if volume.VsphereVolume.StoragePolicyName != "" {
+-		pv.Spec.CSI.VolumeAttributes[paramStoragePolicyName] = pv.Spec.VsphereVolume.StoragePolicyName
++	if policyName := volume.VsphereVolume.StoragePolicyName; policyName != "" {
++		pv.Spec.CSI.VolumeAttributes[paramStoragePolicyName] = policyName
+ 	}
+ 	return pv, nil
+ }
+diff --git a/staging/src/k8s.io/csi-translation-lib/plugins/vsphere_volume_test.go b/staging/src/k8s.io/csi-translation-lib/plugins/vsphere_volume_test.go
+index 130ee764f69aa..f46a8cdc04b9d 100644
+--- a/staging/src/k8s.io/csi-translation-lib/plugins/vsphere_volume_test.go
++++ b/staging/src/k8s.io/csi-translation-lib/plugins/vsphere_volume_test.go
+@@ -524,6 +524,37 @@ func TestTranslatevSphereInTreeInlineVolumeToCSI(t *testing.T) {
+ 			},
+ 			expErr: false,
+ 		},
++		{
++			name: "translate in-tree vsphere volume with storage policy to vSphere CSI PV",
++			inlinevolume: &v1.Volume{
++				Name: "inlinevolume",
++				VolumeSource: v1.VolumeSource{
++					VsphereVolume: &v1.VsphereVirtualDiskVolumeSource{
++						VolumePath:        "[vsanDatastore] volume/inlinevolume.vmdk",
++						FSType:            "ext4",
++						StoragePolicyName: "vSAN Default Storage Policy",
++					},
++				},
++			},
++			csiPV: &v1.PersistentVolume{
++				ObjectMeta: metav1.ObjectMeta{
++					Name: fmt.Sprintf("%s-%s", VSphereDriverName, "[vsanDatastore] volume/inlinevolume.vmdk"),
++				},
++				Spec: v1.PersistentVolumeSpec{
++					PersistentVolumeSource: v1.PersistentVolumeSource{
++						CSI: &v1.CSIPersistentVolumeSource{
++							Driver:       VSphereDriverName,
++							VolumeHandle: "[vsanDatastore] volume/inlinevolume.vmdk",
++							FSType:       "ext4",
++							VolumeAttributes: map[string]string{
++								paramStoragePolicyName: "vSAN Default Storage Policy",
++							},
++						},
++					},
++					AccessModes: []v1.PersistentVolumeAccessMode{v1.ReadWriteOnce},
++				},
++			},
++		},
+ 	}
+ 
+ 	for _, tc := range cases {

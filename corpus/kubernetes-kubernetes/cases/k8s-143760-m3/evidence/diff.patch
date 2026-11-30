@@ -1,0 +1,3532 @@
+diff --git a/cmd/kubelet/app/server.go b/cmd/kubelet/app/server.go
+index dcd25b1dc8755..ad37c720436c3 100644
+--- a/cmd/kubelet/app/server.go
++++ b/cmd/kubelet/app/server.go
+@@ -952,6 +952,7 @@ func run(ctx context.Context, s *options.KubeletServer, kubeDeps *kubelet.Depend
+ 				MemoryManagerReservedMemory:  s.ReservedMemory,
+ 				MemoryReservationPolicy:      s.MemoryReservationPolicy,
+ 				MemoryThrottlingFactor:       s.MemoryThrottlingFactor,
++				MemorySwapBehavior:           kubelettypes.SwapBehavior(s.MemorySwap.SwapBehavior),
+ 				PodPidsLimit:                 s.PodPidsLimit,
+ 				EnforceCPULimits:             s.CPUCFSQuota,
+ 				CPUCFSQuotaPeriod:            s.CPUCFSQuotaPeriod.Duration,
+diff --git a/pkg/kubelet/allocation/allocation_manager_test.go b/pkg/kubelet/allocation/allocation_manager_test.go
+index 1479f613b32d4..d10b2d6b6c58a 100644
+--- a/pkg/kubelet/allocation/allocation_manager_test.go
++++ b/pkg/kubelet/allocation/allocation_manager_test.go
+@@ -1988,6 +1988,369 @@ func TestRetryPendingResizesWithSwap(t *testing.T) {
+ 	}
+ }
+ 
++func TestRetryPendingPodLevelResizesWithSwap(t *testing.T) {
++	if goruntime.GOOS != "linux" {
++		t.Skip("In-place pod-level resources resize is only supported on Linux")
++	}
++	metrics.Register()
++
++	featuregatetesting.SetFeatureGatesDuringTest(t, utilfeature.DefaultFeatureGate, featuregatetesting.FeatureOverrides{
++		features.PodLevelResources:                       true,
++		features.InPlacePodLevelResourcesVerticalScaling: true,
++	})
++	logger, tCtx := ktesting.NewTestContext(t)
++	noSwapContainerName, swapContainerName := "plr-noswap", "plr-limitedswap"
++
++	cpu500m := resource.MustParse("500m")
++	cpu1 := resource.MustParse("1")
++	mem1Gi := resource.MustParse("1Gi")
++	mem2Gi := resource.MustParse("2Gi")
++	mem4Gi := resource.MustParse("4Gi")
++	mem6Gi := resource.MustParse("6Gi")
++
++	basePod := &v1.Pod{
++		ObjectMeta: metav1.ObjectMeta{
++			UID:       "plr-swap-resize-1",
++			Name:      "pod-plr",
++			Namespace: "ns1",
++		},
++		Spec: v1.PodSpec{
++			Resources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu500m, v1.ResourceMemory: mem1Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem4Gi},
++			},
++			Containers: []v1.Container{
++				{
++					Name:  swapContainerName,
++					Image: "i1",
++					ResizePolicy: []v1.ContainerResizePolicy{
++						{ResourceName: v1.ResourceMemory, RestartPolicy: v1.RestartContainer},
++					},
++				},
++			},
++		},
++		Status: v1.PodStatus{
++			Phase: v1.PodRunning,
++			ContainerStatuses: []v1.ContainerStatus{
++				{
++					Name:      swapContainerName,
++					Resources: &v1.ResourceRequirements{},
++				},
++			},
++		},
++	}
++
++	tests := []struct {
++		name               string
++		disablePLRScaling  bool
++		swapBehavior       kubetypes.SwapBehavior
++		origPodResources   *v1.ResourceRequirements
++		newPodResources    *v1.ResourceRequirements
++		origCtrResources   *v1.ResourceRequirements
++		newCtrResources    *v1.ResourceRequirements
++		expectInfeasible   bool
++		expectedConditions []*v1.PodCondition
++		expectedMetrics    string
++	}{
++		{
++			name:         "LimitedSwap pod-level memory request resize is rejected even with container RestartContainer policy",
++			swapBehavior: kubetypes.LimitedSwap,
++			newPodResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu500m, v1.ResourceMemory: mem2Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem4Gi},
++			},
++			expectInfeasible: true,
++			expectedConditions: []*v1.PodCondition{
++				{
++					Type:    v1.PodResizePending,
++					Status:  v1.ConditionTrue,
++					Reason:  v1.PodReasonInfeasible,
++					Message: "In-place resize of containers with swap is not supported",
++				},
++			},
++			expectedMetrics: `
++				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods.
++				# TYPE kubelet_pod_infeasible_resizes_total counter
++				kubelet_pod_infeasible_resizes_total{reason_detail="swap_limitation"} 1
++			`,
++		},
++		{
++			name:         "LimitedSwap pod-level memory limit resize keeping req < lim is allowed",
++			swapBehavior: kubetypes.LimitedSwap,
++			newPodResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu500m, v1.ResourceMemory: mem1Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem6Gi},
++			},
++			expectInfeasible: false,
++			expectedConditions: []*v1.PodCondition{
++				{
++					Type:   v1.PodResizeInProgress,
++					Status: v1.ConditionTrue,
++				},
++			},
++		},
++		{
++			name:         "LimitedSwap pod-level memory limit resize flipping eligibility (req < lim to req == lim) is rejected",
++			swapBehavior: kubetypes.LimitedSwap,
++			origPodResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu500m, v1.ResourceMemory: mem2Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem4Gi},
++			},
++			newPodResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu500m, v1.ResourceMemory: mem2Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem2Gi},
++			},
++			expectInfeasible: true,
++			expectedConditions: []*v1.PodCondition{
++				{
++					Type:    v1.PodResizePending,
++					Status:  v1.ConditionTrue,
++					Reason:  v1.PodReasonInfeasible,
++					Message: "In-place resize of containers with swap is not supported",
++				},
++			},
++			expectedMetrics: `
++				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods.
++				# TYPE kubelet_pod_infeasible_resizes_total counter
++				kubelet_pod_infeasible_resizes_total{reason_detail="swap_limitation"} 1
++			`,
++		},
++		{
++			name:         "LimitedSwap pod-level memory limit resize flipping eligibility (req == lim to req < lim) is rejected",
++			swapBehavior: kubetypes.LimitedSwap,
++			origPodResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu500m, v1.ResourceMemory: mem2Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem2Gi},
++			},
++			newPodResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu500m, v1.ResourceMemory: mem2Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem4Gi},
++			},
++			expectInfeasible: true,
++			expectedConditions: []*v1.PodCondition{
++				{
++					Type:    v1.PodResizePending,
++					Status:  v1.ConditionTrue,
++					Reason:  v1.PodReasonInfeasible,
++					Message: "In-place resize of containers with swap is not supported",
++				},
++			},
++			expectedMetrics: `
++				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods.
++				# TYPE kubelet_pod_infeasible_resizes_total counter
++				kubelet_pod_infeasible_resizes_total{reason_detail="swap_limitation"} 1
++			`,
++		},
++		{
++			name:         "LimitedSwap pod-level memory request resize flipping eligibility (req < lim to req == lim) is rejected",
++			swapBehavior: kubetypes.LimitedSwap,
++			origPodResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu500m, v1.ResourceMemory: mem2Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem4Gi},
++			},
++			newPodResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu500m, v1.ResourceMemory: mem4Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem4Gi},
++			},
++			expectInfeasible: true,
++			expectedConditions: []*v1.PodCondition{
++				{
++					Type:    v1.PodResizePending,
++					Status:  v1.ConditionTrue,
++					Reason:  v1.PodReasonInfeasible,
++					Message: "In-place resize of containers with swap is not supported",
++				},
++			},
++			expectedMetrics: `
++				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods.
++				# TYPE kubelet_pod_infeasible_resizes_total counter
++				kubelet_pod_infeasible_resizes_total{reason_detail="swap_limitation"} 1
++			`,
++		},
++		{
++			name:         "LimitedSwap pod-level memory request and limit resize keeping req == lim (NoSwap -> NoSwap) is allowed",
++			swapBehavior: kubetypes.LimitedSwap,
++			origPodResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu500m, v1.ResourceMemory: mem2Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem2Gi},
++			},
++			newPodResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu500m, v1.ResourceMemory: mem4Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem4Gi},
++			},
++			expectInfeasible: false,
++			expectedConditions: []*v1.PodCondition{
++				{
++					Type:   v1.PodResizeInProgress,
++					Status: v1.ConditionTrue,
++				},
++			},
++		},
++		{
++			name:         "LimitedSwap pod-level CPU-only resize is allowed",
++			swapBehavior: kubetypes.LimitedSwap,
++			newPodResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem1Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem4Gi},
++			},
++			expectInfeasible: false,
++			expectedConditions: []*v1.PodCondition{
++				{
++					Type:   v1.PodResizeInProgress,
++					Status: v1.ConditionTrue,
++				},
++			},
++		},
++		{
++			name:         "NoSwap pod-level memory request resize is allowed",
++			swapBehavior: kubetypes.NoSwap,
++			newPodResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu500m, v1.ResourceMemory: mem2Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem4Gi},
++			},
++			expectInfeasible: false,
++			expectedConditions: []*v1.PodCondition{
++				{
++					Type:   v1.PodResizeInProgress,
++					Status: v1.ConditionTrue,
++				},
++			},
++		},
++		{
++			name:             "LimitedSwap container-only pod resizing container memory request with RestartContainer is allowed",
++			swapBehavior:     kubetypes.LimitedSwap,
++			origPodResources: nil,
++			newPodResources:  nil,
++			origCtrResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu500m, v1.ResourceMemory: mem1Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem4Gi},
++			},
++			newCtrResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu500m, v1.ResourceMemory: mem2Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem4Gi},
++			},
++			expectInfeasible: false,
++			expectedConditions: []*v1.PodCondition{
++				{
++					Type:   v1.PodResizeInProgress,
++					Status: v1.ConditionTrue,
++				},
++			},
++		},
++		{
++			name:              "Pod-level memory request resize reports plr_feature_gate_off when InPlacePodLevelResourcesVerticalScaling is disabled",
++			disablePLRScaling: true,
++			swapBehavior:      kubetypes.LimitedSwap,
++			newPodResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu500m, v1.ResourceMemory: mem2Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem4Gi},
++			},
++			expectInfeasible: true,
++			expectedConditions: []*v1.PodCondition{
++				{
++					Type:    v1.PodResizePending,
++					Status:  v1.ConditionTrue,
++					Reason:  v1.PodReasonInfeasible,
++					Message: "InPlacePodLevelResourcesVerticalScaling is disabled",
++				},
++			},
++			expectedMetrics: `
++				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods.
++				# TYPE kubelet_pod_infeasible_resizes_total counter
++				kubelet_pod_infeasible_resizes_total{reason_detail="plr_feature_gate_off"} 1
++			`,
++		},
++		{
++			name:             "container-only pod transitioning to pod-level resources with same effective memory request - Infeasible",
++			swapBehavior:     kubetypes.LimitedSwap,
++			origPodResources: nil,
++			origCtrResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu500m, v1.ResourceMemory: mem1Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem2Gi},
++			},
++			newPodResources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: cpu500m, v1.ResourceMemory: mem1Gi},
++				Limits:   v1.ResourceList{v1.ResourceCPU: cpu1, v1.ResourceMemory: mem4Gi},
++			},
++			expectInfeasible: true,
++			expectedConditions: []*v1.PodCondition{
++				{
++					Type:    v1.PodResizePending,
++					Status:  v1.ConditionTrue,
++					Reason:  v1.PodReasonInfeasible,
++					Message: "In-place resize of containers with swap is not supported.",
++				},
++			},
++			expectedMetrics: `
++				# HELP kubelet_pod_infeasible_resizes_total [ALPHA] Number of infeasible resizes for pods.
++				# TYPE kubelet_pod_infeasible_resizes_total counter
++				kubelet_pod_infeasible_resizes_total{reason_detail="swap_limitation"} 1
++			`,
++		},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			if tt.disablePLRScaling {
++				featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodLevelResourcesVerticalScaling, false)
++			}
++			metrics.PodInfeasibleResizes.Reset()
++			originalPod := basePod.DeepCopy()
++			if tt.origPodResources != nil || tt.origCtrResources != nil {
++				originalPod.Spec.Resources = tt.origPodResources.DeepCopy()
++			}
++			if tt.origCtrResources != nil {
++				originalPod.Spec.Containers[0].Resources = *tt.origCtrResources.DeepCopy()
++			}
++			ctrName := swapContainerName
++			if tt.swapBehavior == kubetypes.NoSwap {
++				ctrName = noSwapContainerName
++			}
++			originalPod.Spec.Containers[0].Name = ctrName
++			originalPod.Status.ContainerStatuses[0].Name = ctrName
++
++			newPod := originalPod.DeepCopy()
++			newPod.Spec.Resources = tt.newPodResources.DeepCopy()
++			if tt.newCtrResources != nil {
++				newPod.Spec.Containers[0].Resources = *tt.newCtrResources.DeepCopy()
++			}
++
++			podStatus := &kubecontainer.PodStatus{
++				ID:                originalPod.UID,
++				Name:              originalPod.Name,
++				Namespace:         originalPod.Namespace,
++				ContainerStatuses: make([]*kubecontainer.Status, 1),
++			}
++			setContainerStatus(podStatus, &originalPod.Spec.Containers[0], 0)
++
++			runtime := &containertest.FakeRuntime{
++				SwapBehavior: map[string]kubetypes.SwapBehavior{
++					noSwapContainerName: kubetypes.NoSwap,
++					swapContainerName:   kubetypes.LimitedSwap,
++				},
++				PodStatus: *podStatus,
++			}
++			allocationManager := makeAllocationManager(t, runtime, []*v1.Pod{originalPod}, nil)
++			require.NoError(t, allocationManager.SetAllocatedPod(logger, originalPod))
++			t.Cleanup(func() { allocationManager.RemovePod(logger, originalPod.UID) })
++
++			allocationManager.(*manager).podProvider.(*fakePodProvider).getPodByUID = func(uid types.UID) (*v1.Pod, bool) {
++				return newPod, true
++			}
++			allocationManager.PushPendingAllocation(logger, originalPod.UID)
++			allocationManager.RetryPendingAllocations(tCtx, TriggerReasonPodUpdated)
++
++			require.Equal(t, tt.expectInfeasible, allocationManager.(*manager).statusManager.IsPodResizeInfeasible(newPod.UID))
++			verifyResizeConditions(t, tt.expectedConditions, allocationManager.(*manager).statusManager.GetPodResizeConditions(newPod.UID))
++			if tt.expectedMetrics != "" {
++				assert.NoError(t, testutil.GatherAndCompare(
++					legacyregistry.DefaultGatherer, strings.NewReader(tt.expectedMetrics), "kubelet_pod_infeasible_resizes_total",
++				))
++			}
++		})
++	}
++}
++
+ func TestRetryPendingResizesMultipleConditions(t *testing.T) {
+ 	if goruntime.GOOS == "windows" {
+ 		t.Skip("InPlacePodVerticalScaling is not currently supported for Windows")
+diff --git a/pkg/kubelet/allocation/handlers.go b/pkg/kubelet/allocation/handlers.go
+index ef1a208b98e2b..aa9c77f16dc74 100644
+--- a/pkg/kubelet/allocation/handlers.go
++++ b/pkg/kubelet/allocation/handlers.go
+@@ -141,9 +141,20 @@ func disallowResizeForMemoryBackedVolumes(desiredPod, allocatedPod *v1.Pod, cgro
+ }
+ 
+ func disallowResizeForSwappableContainers(runtime kubecontainer.Runtime, desiredPod, allocatedPod *v1.Pod) (bool, string) {
+-	if desiredPod == nil || allocatedPod == nil {
++	if runtime == nil || desiredPod == nil || allocatedPod == nil {
+ 		return false, ""
+ 	}
++	// When pod-level resources are set, pod cgroup memory.swap.max is only configured on
++	// creation, so any transition to/from pod-level resources or change to pod swap
++	// eligibility or pod memory request is infeasible even if containers specify
++	// RestartContainer resize policies.
++	_, desiredPodSwapMemReq := cm.IsPodEligibleForSwap(desiredPod)
++	_, allocatedPodSwapMemReq := cm.IsPodEligibleForSwap(allocatedPod)
++	desiredPLR := resourcehelper.IsPodLevelResourcesSet(desiredPod)
++	allocatedPLR := resourcehelper.IsPodLevelResourcesSet(allocatedPod)
++	podSwapChanged := utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodLevelResourcesVerticalScaling) &&
++		(desiredPLR || allocatedPLR) &&
++		(desiredPLR != allocatedPLR || desiredPodSwapMemReq != allocatedPodSwapMemReq)
+ 	restartableMemoryResizePolicy := func(resizePolicies []v1.ContainerResizePolicy) bool {
+ 		for _, policy := range resizePolicies {
+ 			if policy.ResourceName == v1.ResourceMemory {
+@@ -167,7 +178,8 @@ func disallowResizeForSwappableContainers(runtime kubecontainer.Runtime, desired
+ 		default:
+ 			origMemRequest := desiredContainer.Resources.Requests[v1.ResourceMemory]
+ 			newMemRequest := allocatedContainer.Resources.Requests[v1.ResourceMemory]
+-			if !origMemRequest.Equal(newMemRequest) && !restartableMemoryResizePolicy(allocatedContainer.ResizePolicy) {
++			containerSwapChanged := !origMemRequest.Equal(newMemRequest) && !restartableMemoryResizePolicy(allocatedContainer.ResizePolicy)
++			if podSwapChanged || containerSwapChanged {
+ 				aSwapBehavior := runtime.GetContainerSwapBehavior(desiredPod, desiredContainer)
+ 				bSwapBehavior := runtime.GetContainerSwapBehavior(allocatedPod, allocatedContainer)
+ 				if aSwapBehavior != kubetypes.NoSwap || bSwapBehavior != kubetypes.NoSwap {
+diff --git a/pkg/kubelet/cm/cgroup_manager_linux.go b/pkg/kubelet/cm/cgroup_manager_linux.go
+index 3df5a94802ebb..04e270bbd7d68 100644
+--- a/pkg/kubelet/cm/cgroup_manager_linux.go
++++ b/pkg/kubelet/cm/cgroup_manager_linux.go
+@@ -51,6 +51,7 @@ const (
+ 	Cgroup2MemoryHigh      string = "memory.high"
+ 	Cgroup2MaxCpuLimit     string = "max"
+ 	Cgroup2MaxSwapFilename string = "memory.swap.max"
++	Cgroup2MaxSwapLimit    string = "max"
+ 	Cgroup2MaxDescendants  string = "cgroup.max.descendants"
+ 	Cgroup2MaxDepth        string = "cgroup.max.depth"
+ 
+diff --git a/pkg/kubelet/cm/container_manager.go b/pkg/kubelet/cm/container_manager.go
+index 436248502743c..6e372f389be71 100644
+--- a/pkg/kubelet/cm/container_manager.go
++++ b/pkg/kubelet/cm/container_manager.go
+@@ -43,6 +43,7 @@ import (
+ 	"k8s.io/kubernetes/pkg/kubelet/lifecycle"
+ 	"k8s.io/kubernetes/pkg/kubelet/pluginmanager/cache"
+ 	"k8s.io/kubernetes/pkg/kubelet/status"
++	kubetypes "k8s.io/kubernetes/pkg/kubelet/types"
+ 	schedulerframework "k8s.io/kubernetes/pkg/scheduler/framework"
+ 	"k8s.io/utils/cpuset"
+ )
+@@ -198,6 +199,7 @@ type NodeConfig struct {
+ 	MemoryManagerReservedMemory  []kubeletconfig.MemoryReservation
+ 	MemoryReservationPolicy      kubeletconfig.MemoryReservationPolicy
+ 	MemoryThrottlingFactor       *float64
++	MemorySwapBehavior           kubetypes.SwapBehavior
+ 	PodPidsLimit                 int64
+ 	EnforceCPULimits             bool
+ 	CPUCFSQuotaPeriod            time.Duration
+diff --git a/pkg/kubelet/cm/container_manager_linux.go b/pkg/kubelet/cm/container_manager_linux.go
+index f00e440e741b8..dd22cb7862dac 100644
+--- a/pkg/kubelet/cm/container_manager_linux.go
++++ b/pkg/kubelet/cm/container_manager_linux.go
+@@ -74,6 +74,11 @@ import (
+ 	"k8s.io/kubernetes/pkg/util/oom"
+ )
+ 
++const (
++	// internalSwapResourceName is the internal ResourceName key used to track node swap capacity in internalCapacity.
++	internalSwapResourceName v1.ResourceName = "swap"
++)
++
+ // A non-user container tracked by the Kubelet.
+ type systemContainer struct {
+ 	// Absolute name of the container.
+@@ -120,6 +125,8 @@ type containerManagerImpl struct {
+ 	capacity v1.ResourceList
+ 	// Capacity of this node, including internal resources.
+ 	internalCapacity v1.ResourceList
++	// getSwapControllerAvailable reports whether the swap cgroup controller is available on the host.
++	getSwapControllerAvailable func() bool
+ 	// Absolute cgroupfs path to a cgroup that Kubelet needs to place all pods under.
+ 	// This path include a top level container for enforcing Node Allocatable.
+ 	cgroupRoot CgroupName
+@@ -247,6 +254,9 @@ func NewContainerManager(ctx context.Context, mountUtil mount.Interface, cadviso
+ 	for k, v := range capacity {
+ 		internalCapacity[k] = v
+ 	}
++	internalCapacity[internalSwapResourceName] = *resource.NewQuantity(
++		int64(machineInfo.SwapCapacity),
++		resource.BinarySI)
+ 	pidlimits, err := pidlimit.Stats()
+ 	if err == nil && pidlimits != nil && pidlimits.MaxPID != nil {
+ 		internalCapacity[pidlimit.PIDs] = *resource.NewQuantity(
+@@ -292,16 +302,17 @@ func NewContainerManager(ctx context.Context, mountUtil mount.Interface, cadviso
+ 	}
+ 
+ 	cm := &containerManagerImpl{
+-		cadvisorInterface:   cadvisorInterface,
+-		mountUtil:           mountUtil,
+-		NodeConfig:          nodeConfig,
+-		subsystems:          subsystems,
+-		cgroupManager:       cgroupManager,
+-		capacity:            capacity,
+-		internalCapacity:    internalCapacity,
+-		cgroupRoot:          cgroupRoot,
+-		recorder:            recorder,
+-		qosContainerManager: qosContainerManager,
++		cadvisorInterface:          cadvisorInterface,
++		mountUtil:                  mountUtil,
++		NodeConfig:                 nodeConfig,
++		subsystems:                 subsystems,
++		cgroupManager:              cgroupManager,
++		capacity:                   capacity,
++		internalCapacity:           internalCapacity,
++		getSwapControllerAvailable: sync.OnceValue(func() bool { return CheckSwapControllerAvailability(ctx, cgroups.IsCgroup2UnifiedMode()) }),
++		cgroupRoot:                 cgroupRoot,
++		recorder:                   recorder,
++		qosContainerManager:        qosContainerManager,
+ 	}
+ 
+ 	cm.topologyManager, err = topologymanager.NewManager(
+@@ -411,10 +422,14 @@ func (cm *containerManagerImpl) NewPodContainerManager() PodContainerManager {
+ 			enforceCPULimits:  cm.EnforceCPULimits,
+ 			// cpuCFSQuotaPeriod is in microseconds. NodeConfig.CPUCFSQuotaPeriod is time.Duration (measured in nano seconds).
+ 			// Convert (cm.CPUCFSQuotaPeriod) [nanoseconds] / time.Microsecond (1000) to get cpuCFSQuotaPeriod in microseconds.
+-			cpuCFSQuotaPeriod:       uint64(cm.CPUCFSQuotaPeriod / time.Microsecond),
+-			podContainerManager:     cm,
+-			memoryReservationPolicy: cm.MemoryReservationPolicy,
+-			memoryThrottlingFactor:  cm.MemoryThrottlingFactor,
++			cpuCFSQuotaPeriod:          uint64(cm.CPUCFSQuotaPeriod / time.Microsecond),
++			podContainerManager:        cm,
++			memoryReservationPolicy:    cm.MemoryReservationPolicy,
++			memoryThrottlingFactor:     cm.MemoryThrottlingFactor,
++			memorySwapBehavior:         cm.MemorySwapBehavior,
++			memoryCapacity:             cm.internalCapacity.Memory().Value(),
++			swapCapacity:               cm.internalCapacity.Name(internalSwapResourceName, resource.BinarySI).Value(),
++			getSwapControllerAvailable: cm.getSwapControllerAvailable,
+ 		}
+ 	}
+ 	return &podContainerManagerNoop{
+diff --git a/pkg/kubelet/cm/container_manager_linux_test.go b/pkg/kubelet/cm/container_manager_linux_test.go
+index 5e131381b67b9..bff948fcbe366 100644
+--- a/pkg/kubelet/cm/container_manager_linux_test.go
++++ b/pkg/kubelet/cm/container_manager_linux_test.go
+@@ -39,6 +39,7 @@ import (
+ 	cadvisortest "k8s.io/kubernetes/pkg/kubelet/cadvisor/testing"
+ 	"k8s.io/kubernetes/pkg/kubelet/cm/cpumanager"
+ 	cmqos "k8s.io/kubernetes/pkg/kubelet/cm/qos"
++	kubetypes "k8s.io/kubernetes/pkg/kubelet/types"
+ 	"k8s.io/mount-utils"
+ 	"k8s.io/utils/cpuset"
+ )
+@@ -305,7 +306,8 @@ func TestNewPodContainerManager(t *testing.T) {
+ 		Burstable:  CgroupName{"burstable"},
+ 	}
+ 	QosEnabled := NodeConfig{
+-		CgroupsPerQOS: true,
++		CgroupsPerQOS:      true,
++		MemorySwapBehavior: kubetypes.LimitedSwap,
+ 	}
+ 	QosDisabled := NodeConfig{
+ 		CgroupsPerQOS: false,
+@@ -333,7 +335,10 @@ func TestNewPodContainerManager(t *testing.T) {
+ 					qosContainersInfo: info,
+ 					cgroupManager:     NewCgroupManager(logger, &CgroupSubsystems{}, ""),
+ 				},
+-
++				internalCapacity: v1.ResourceList{
++					v1.ResourceMemory:        *resource.NewQuantity(40*1024*1024*1024, resource.BinarySI),
++					internalSwapResourceName: *resource.NewQuantity(5*1024*1024*1024, resource.BinarySI),
++				},
+ 				NodeConfig: QosEnabled,
+ 			},
+ 		},
+@@ -344,7 +349,10 @@ func TestNewPodContainerManager(t *testing.T) {
+ 					qosContainersInfo: info,
+ 					cgroupManager:     NewCgroupManager(logger, &CgroupSubsystems{}, "systemd"),
+ 				},
+-
++				internalCapacity: v1.ResourceList{
++					v1.ResourceMemory:        *resource.NewQuantity(40*1024*1024*1024, resource.BinarySI),
++					internalSwapResourceName: *resource.NewQuantity(5*1024*1024*1024, resource.BinarySI),
++				},
+ 				NodeConfig: QosEnabled,
+ 			},
+ 		},
+@@ -373,6 +381,9 @@ func TestNewPodContainerManager(t *testing.T) {
+ 				assert.Equal(t, c.cm.PodPidsLimit, got.podPidsLimit)
+ 				assert.Equal(t, c.cm.EnforceCPULimits, got.enforceCPULimits)
+ 				assert.Equal(t, uint64(c.cm.CPUCFSQuotaPeriod/time.Microsecond), got.cpuCFSQuotaPeriod)
++				assert.Equal(t, c.cm.MemorySwapBehavior, got.memorySwapBehavior)
++				assert.Equal(t, c.cm.internalCapacity.Memory().Value(), got.memoryCapacity)
++				assert.Equal(t, c.cm.internalCapacity.Name(internalSwapResourceName, resource.BinarySI).Value(), got.swapCapacity)
+ 
+ 			} else {
+ 				assert.IsType(t, &podContainerManagerNoop{}, pcm)
+diff --git a/pkg/kubelet/cm/helpers.go b/pkg/kubelet/cm/helpers.go
+index fc86ca92a1a49..698c82e8f6779 100644
+--- a/pkg/kubelet/cm/helpers.go
++++ b/pkg/kubelet/cm/helpers.go
+@@ -22,12 +22,18 @@ import (
+ 	v1 "k8s.io/api/core/v1"
+ 	"k8s.io/apimachinery/pkg/types"
+ 	"k8s.io/apimachinery/pkg/util/sets"
++	utilfeature "k8s.io/apiserver/pkg/util/feature"
++	resourcehelper "k8s.io/component-helpers/resource"
+ 	internalapi "k8s.io/cri-api/pkg/apis"
+ 	runtimeapi "k8s.io/cri-api/pkg/apis/runtime/v1"
+ 	"k8s.io/klog/v2"
++	v1qos "k8s.io/kubernetes/pkg/apis/core/v1/helper/qos"
++	kubefeatures "k8s.io/kubernetes/pkg/features"
+ 	kubeletconfig "k8s.io/kubernetes/pkg/kubelet/apis/config"
+ 	"k8s.io/kubernetes/pkg/kubelet/cm/containermap"
++	kubecontainer "k8s.io/kubernetes/pkg/kubelet/container"
+ 	evictionapi "k8s.io/kubernetes/pkg/kubelet/eviction/api"
++	kubetypes "k8s.io/kubernetes/pkg/kubelet/types"
+ )
+ 
+ // for typecheck across platforms
+@@ -41,6 +47,77 @@ var _ func(types.UID) string = GetPodCgroupNameSuffix
+ var _ func(string, bool, string) string = NodeAllocatableRoot
+ var _ func(klog.Logger, string) (string, error) = GetKubeletContainer
+ 
++func isBurstableNonCriticalPod(pod *v1.Pod) bool {
++	return pod != nil && !kubetypes.IsCriticalPod(pod) && v1qos.GetPodQOS(pod) == v1.PodQOSBurstable
++}
++
++func isMemoryRangeEligibleForSwap(memRequest, memLimit int64) bool {
++	return memRequest > 0 && memRequest != memLimit
++}
++
++// IsPodEligibleForSwap reports whether the pod is eligible for swap under LimitedSwap
++// and returns its effective memory request. Pod overhead is excluded so swap is sized
++// from the workload memory request.
++func IsPodEligibleForSwap(pod *v1.Pod) (bool, int64) {
++	if !isBurstableNonCriticalPod(pod) {
++		return false, 0
++	}
++	opts := resourcehelper.PodResourcesOptions{
++		ExcludeOverhead:                          true,
++		SkipPodLevelResources:                    !utilfeature.DefaultFeatureGate.Enabled(kubefeatures.PodLevelResources),
++		UseDRANodeAllocatableResourceClaimStatus: utilfeature.DefaultFeatureGate.Enabled(kubefeatures.DRANodeAllocatableResources),
++	}
++	reqs := resourcehelper.PodRequests(pod, opts)
++	limits := resourcehelper.PodLimits(pod, opts)
++
++	podMemoryRequest := reqs.Memory().Value()
++	podMemoryLimit := limits.Memory().Value()
++	if !isMemoryRangeEligibleForSwap(podMemoryRequest, podMemoryLimit) {
++		return false, 0
++	}
++	return true, podMemoryRequest
++}
++
++// IsContainerEligibleForSwap reports whether the container's pod/container resource spec
++// is eligible for swap under LimitedSwap (assuming node-level LimitedSwap is enabled).
++func IsContainerEligibleForSwap(pod *v1.Pod, container *v1.Container) bool {
++	if container == nil || !isBurstableNonCriticalPod(pod) {
++		return false
++	}
++
++	plrActive := utilfeature.DefaultFeatureGate.Enabled(kubefeatures.PodLevelResources) &&
++		pod.Spec.Resources != nil && !pod.Spec.Resources.Requests.Memory().IsZero()
++	if plrActive {
++		// Ephemeral debug containers cannot specify resource requests/limits in the API,
++		// and ephemeralContainerStartSpec casts EphemeralContainerCommon to v1.Container
++		// with empty Resources, so guard against treating them as pod-level unbounded swap.
++		for i := range pod.Spec.EphemeralContainers {
++			if pod.Spec.EphemeralContainers[i].Name == container.Name {
++				return false
++			}
++		}
++		if eligible, _ := IsPodEligibleForSwap(pod); !eligible {
++			return false
++		}
++	}
++
++	memReq := container.Resources.Requests.Memory().Value()
++	memLimit := container.Resources.Limits.Memory().Value()
++	if plrActive && memLimit != 0 {
++		// During in-place pod resize, updatePodContainerResources populates omitted
++		// container memory limits from pod.Spec.Resources.Limits[memory] on a synthetic
++		// v1.Container copy. Ignore that inherited limit when the container in pod.Spec
++		// did not declare a container-level memory limit.
++		if origContainer := kubecontainer.GetContainerSpec(pod, container.Name); origContainer != nil && origContainer.Resources.Limits.Memory().IsZero() {
++			memLimit = 0
++		}
++	}
++	if memReq == 0 && memLimit == 0 {
++		return plrActive
++	}
++	return isMemoryRangeEligibleForSwap(memReq, memLimit)
++}
++
+ // hardEvictionReservation returns a resourcelist that includes reservation of resources based on hard eviction thresholds.
+ func hardEvictionReservation(thresholds []evictionapi.Threshold, capacity v1.ResourceList) v1.ResourceList {
+ 	if len(thresholds) == 0 {
+diff --git a/pkg/kubelet/cm/helpers_linux.go b/pkg/kubelet/cm/helpers_linux.go
+index fec9197b11346..1490ce416c77a 100644
+--- a/pkg/kubelet/cm/helpers_linux.go
++++ b/pkg/kubelet/cm/helpers_linux.go
+@@ -18,6 +18,8 @@ package cm
+ 
+ import (
+ 	"bufio"
++	"context"
++	"errors"
+ 	"fmt"
+ 	"math"
+ 	"os"
+@@ -36,8 +38,82 @@ import (
+ 	kubefeatures "k8s.io/kubernetes/pkg/features"
+ 	kubeletconfig "k8s.io/kubernetes/pkg/kubelet/apis/config"
+ 	"k8s.io/kubernetes/pkg/kubelet/cm/util"
++	kubetypes "k8s.io/kubernetes/pkg/kubelet/types"
+ )
+ 
++// CheckSwapControllerAvailability reports whether the swap cgroup controller is available on the host.
++func CheckSwapControllerAvailability(ctx context.Context, isCgroup2 bool) bool {
++	return checkSwapControllerAvailability(ctx, isCgroup2, util.CgroupRoot, "/proc/self/cgroup")
++}
++
++func checkSwapControllerAvailability(ctx context.Context, isCgroup2 bool, cgroupRoot, procCgroupPath string) bool {
++	// See https://github.com/containerd/containerd/pull/7838/
++	logger := klog.FromContext(ctx)
++	p := filepath.Join(cgroupRoot, "memory", "memory.memsw.limit_in_bytes")
++	if isCgroup2 {
++		// memory.swap.max does not exist in the cgroup root, so check /sys/fs/cgroup/<SELF>/memory.swap.max.
++		cgroupsMap, err := libcontainercgroups.ParseCgroupFile(procCgroupPath)
++		if err != nil {
++			logger.V(5).Info("Failed to detect the availability of the swap controller, assuming not available", "err", fmt.Errorf("failed to parse %s: %w", procCgroupPath, err))
++			return false
++		}
++		p = filepath.Join(cgroupRoot, cgroupsMap[""], Cgroup2MaxSwapFilename)
++	}
++	if _, err := os.Stat(p); err != nil {
++		if !errors.Is(err, os.ErrNotExist) {
++			logger.V(5).Info("Failed to detect the availability of the swap controller, assuming not available", "err", err)
++		}
++		return false
++	}
++	return true
++}
++
++// CalcSwapForBurstablePods calculates the proportional swap limit per KEP-2400:
++// (memoryRequest / nodeTotalMemory) * totalPodsSwapAvailable.
++func CalcSwapForBurstablePods(memoryRequest, nodeTotalMemory, totalPodsSwapAvailable int64) (int64, error) {
++	if nodeTotalMemory <= 0 {
++		return 0, fmt.Errorf("total node memory is 0")
++	}
++	if memoryRequest > nodeTotalMemory {
++		return 0, fmt.Errorf("memory request %d is larger than total node memory %d", memoryRequest, nodeTotalMemory)
++	}
++
++	memoryProportion := float64(memoryRequest) / float64(nodeTotalMemory)
++	swapAllocation := memoryProportion * float64(totalPodsSwapAvailable)
++	return int64(swapAllocation), nil
++}
++
++// ApplyPodLevelSwapConfig sets memory.swap.max on the pod cgroup when PodLevelResources
++// is enabled and pod-level resources are set on cgroup v2 with the swap controller available.
++// This is only invoked from EnsureExists when creating a new pod cgroup; existing pod cgroups
++// do not have memory.swap.max recomputed.
++// Container-only pods leave pod cgroup memory.swap.max untouched ("max") per KEP-2400.
++// Skipping when the swap controller is absent avoids libcontainer Unified write failures on swapless kernels.
++func ApplyPodLevelSwapConfig(logger klog.Logger, pod *v1.Pod, rc *ResourceConfig, memorySwapBehavior kubetypes.SwapBehavior, nodeTotalMemory, totalPodsSwapAvailable int64, isCgroup2, swapControllerAvailable bool) {
++	if rc == nil || pod == nil || !isCgroup2 || !swapControllerAvailable ||
++		!utilfeature.DefaultFeatureGate.Enabled(kubefeatures.PodLevelResources) ||
++		!resourcehelper.IsPodLevelResourcesSet(pod) {
++		return
++	}
++
++	swapValue := "0"
++	if memorySwapBehavior == kubetypes.LimitedSwap {
++		if eligible, podMemoryRequest := IsPodEligibleForSwap(pod); eligible {
++			swapLimit, err := CalcSwapForBurstablePods(podMemoryRequest, nodeTotalMemory, totalPodsSwapAvailable)
++			if err != nil {
++				logger.Error(err, "Cannot calculate pod swap allocation amount; disallowing swap", "pod", klog.KObj(pod))
++			} else {
++				swapValue = strconv.FormatInt(swapLimit, 10)
++			}
++		}
++	}
++
++	if rc.Unified == nil {
++		rc.Unified = map[string]string{}
++	}
++	rc.Unified[Cgroup2MaxSwapFilename] = swapValue
++}
++
+ // ApplyPodLevelMemoryHigh sets memory.high on the pod cgroup using the KEP-2570 formula.
+ // Applies when PodLevelResources is enabled and the pod has memory limits declared
+ // (either pod-level or all containers). Skips Guaranteed-like pods where request == limit.
+diff --git a/pkg/kubelet/cm/helpers_linux_test.go b/pkg/kubelet/cm/helpers_linux_test.go
+index 44f1b856b73c6..9173db1a18911 100644
+--- a/pkg/kubelet/cm/helpers_linux_test.go
++++ b/pkg/kubelet/cm/helpers_linux_test.go
+@@ -19,6 +19,8 @@ limitations under the License.
+ package cm
+ 
+ import (
++	"os"
++	"path/filepath"
+ 	"reflect"
+ 	"strconv"
+ 	"testing"
+@@ -28,8 +30,11 @@ import (
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
++	"k8s.io/klog/v2/ktesting"
++	"k8s.io/kubernetes/pkg/apis/scheduling"
+ 	pkgfeatures "k8s.io/kubernetes/pkg/features"
+ 	kubeletconfig "k8s.io/kubernetes/pkg/kubelet/apis/config"
++	kubetypes "k8s.io/kubernetes/pkg/kubelet/types"
+ 	"k8s.io/utils/ptr"
+ )
+ 
+@@ -1505,3 +1510,861 @@ func TestCPUSharesEqualAfterV2RoundTrip(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestIsPodEligibleForSwap(t *testing.T) {
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.PodLevelResources, true)
++
++	gi := int64(1024 * 1024 * 1024)
++	mi := int64(1024 * 1024)
++
++	testCases := []struct {
++		name            string
++		pod             *v1.Pod
++		plrEnabled      *bool
++		expectedElig    bool
++		expectedRequest int64
++	}{
++		{
++			name:         "nil pod is ineligible",
++			pod:          nil,
++			expectedElig: false,
++		},
++		{
++			name:         "BestEffort pod is ineligible",
++			pod:          &v1.Pod{Spec: v1.PodSpec{Containers: []v1.Container{{Name: "c1"}}}},
++			expectedElig: false,
++		},
++		{
++			name: "Guaranteed pod with pod-level resources is ineligible",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("1", "2Gi"),
++						Limits:   getResourceList("1", "2Gi"),
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			expectedElig: false,
++		},
++		{
++			name: "critical Burstable pod is ineligible",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Priority: ptr.To(scheduling.SystemCriticalPriority),
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("", "2Gi"),
++						Limits:   getResourceList("", "4Gi"),
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			expectedElig: false,
++		},
++		{
++			name: "Burstable CPU-only pod with zero memory request is ineligible",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Overhead: v1.ResourceList{v1.ResourceMemory: resource.MustParse("64Mi")},
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("500m", ""),
++						Limits:   getResourceList("1", ""),
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			expectedElig: false,
++		},
++		{
++			name: "Case 1a: pod-level resources only with req < lim is eligible and excludes overhead",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Overhead: v1.ResourceList{v1.ResourceMemory: resource.MustParse("64Mi")},
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("", "2Gi"),
++						Limits:   getResourceList("", "4Gi"),
++					},
++					Containers: []v1.Container{{Name: "c1"}, {Name: "c2"}},
++				},
++			},
++			expectedElig:    true,
++			expectedRequest: 2 * gi,
++		},
++		{
++			name: "Case 1b: pod-level memory request without memory limit is eligible",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("", "2Gi"),
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			expectedElig:    true,
++			expectedRequest: 2 * gi,
++		},
++		{
++			name: "Case 2: mixed pod uses pod-level memory request",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("", "4Gi"),
++						Limits:   getResourceList("", "8Gi"),
++					},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "2Gi"), getResourceList("", "3Gi"))},
++						{Name: "c2"},
++					},
++				},
++			},
++			expectedElig:    true,
++			expectedRequest: 4 * gi,
++		},
++		{
++			name: "container-only pod aggregates container memory requests",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "500Mi"), getResourceList("", ""))},
++						{Name: "c2"},
++					},
++				},
++			},
++			expectedElig:    true,
++			expectedRequest: 500 * mi,
++		},
++		{
++			name: "pod-level CPU with container c1 req == lim and c2 unbounded is eligible via aggregated request",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("500m", ""),
++						Limits:   getResourceList("1", ""),
++					},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "2Gi"), getResourceList("", "2Gi"))},
++						{Name: "c2"},
++					},
++				},
++			},
++			expectedElig:    true,
++			expectedRequest: 2 * gi,
++		},
++		{
++			name: "pod-level CPU with single container req == lim is ineligible because aggregated PodMemoryRequest == PodMemoryLimit",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("500m", ""),
++						Limits:   getResourceList("1", ""),
++					},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "2Gi"), getResourceList("", "2Gi"))},
++					},
++				},
++			},
++			expectedElig: false,
++		},
++		{
++			name: "Case 6: Burstable pod via CPU where PodMemoryRequest == PodMemoryLimit is ineligible",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("1", "4Gi"),
++						Limits:   getResourceList("2", "4Gi"),
++					},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "1Gi"), getResourceList("", "2Gi"))},
++					},
++				},
++			},
++			expectedElig: false,
++		},
++		{
++			name: "PodLevelResources disabled ignores pod.spec.resources",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("", "4Gi"),
++						Limits:   getResourceList("", "8Gi"),
++					},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "1Gi"), getResourceList("", "2Gi"))},
++					},
++				},
++			},
++			plrEnabled:      new(false),
++			expectedElig:    true,
++			expectedRequest: 1 * gi,
++		},
++	}
++
++	for _, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			if tc.plrEnabled != nil {
++				featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.PodLevelResources, *tc.plrEnabled)
++			}
++			elig, req := IsPodEligibleForSwap(tc.pod)
++			if elig != tc.expectedElig || req != tc.expectedRequest {
++				t.Fatalf("IsPodEligibleForSwap() = (%t, %d), want (%t, %d)", elig, req, tc.expectedElig, tc.expectedRequest)
++			}
++		})
++	}
++}
++
++func TestApplyPodLevelSwapConfig(t *testing.T) {
++	logger, _ := ktesting.NewTestContext(t)
++	const (
++		gi                   = 1024 * 1024 * 1024
++		nodeMem        int64 = 40 * gi
++		nodeSwap       int64 = 5 * gi
++		expectedSwap2G int64 = (2 * gi * 5 * gi) / (40 * gi)
++		expectedSwap4G int64 = (4 * gi * 5 * gi) / (40 * gi)
++		expectedSwap6G int64 = (6 * gi * 5 * gi) / (40 * gi)
++	)
++
++	burstablePod2Gi := &v1.Pod{
++		Spec: v1.PodSpec{
++			Resources: &v1.ResourceRequirements{
++				Requests: getResourceList("", "2Gi"),
++				Limits:   getResourceList("", "4Gi"),
++			},
++			Containers: []v1.Container{{Name: "c1"}},
++		},
++	}
++
++	testCases := []struct {
++		name                    string
++		plrEnabled              bool
++		pod                     *v1.Pod
++		initialUnified          map[string]string
++		swapBehavior            kubetypes.SwapBehavior
++		nodeTotalMemory         int64
++		totalPodsSwapAvailable  int64
++		isCgroup2               bool
++		swapControllerAvailable bool
++		expectedUnified         map[string]string
++	}{
++		{
++			name:                    "PodLevelResources disabled leaves Unified untouched",
++			plrEnabled:              false,
++			pod:                     burstablePod2Gi,
++			swapBehavior:            kubetypes.LimitedSwap,
++			nodeTotalMemory:         nodeMem,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedUnified:         nil,
++		},
++		{
++			name:                    "nil pod leaves Unified untouched",
++			plrEnabled:              true,
++			pod:                     nil,
++			swapBehavior:            kubetypes.LimitedSwap,
++			nodeTotalMemory:         nodeMem,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedUnified:         nil,
++		},
++		{
++			name:       "container-only pod (pod.spec.resources nil) leaves Unified untouched",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "2Gi"), getResourceList("", "4Gi"))},
++					},
++				},
++			},
++			swapBehavior:            kubetypes.LimitedSwap,
++			nodeTotalMemory:         nodeMem,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedUnified:         nil,
++		},
++		{
++			name:       "container-only pod with empty pod.spec.resources leaves Unified untouched",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "2Gi"), getResourceList("", "4Gi"))},
++					},
++				},
++			},
++			swapBehavior:            kubetypes.LimitedSwap,
++			nodeTotalMemory:         nodeMem,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedUnified:         nil,
++		},
++		{
++			name:       "pod-level CPU only with no memory anywhere sets pod memory.swap.max to 0",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("500m", ""),
++						Limits:   getResourceList("1", ""),
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			swapBehavior:            kubetypes.LimitedSwap,
++			nodeTotalMemory:         nodeMem,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedUnified:         map[string]string{Cgroup2MaxSwapFilename: "0"},
++		},
++		{
++			name:       "pod-level CPU with c1 req == lim and c2 unbounded gets PodSwapLimit from aggregated memory request",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("500m", ""),
++						Limits:   getResourceList("1", ""),
++					},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "2Gi"), getResourceList("", "2Gi"))},
++						{Name: "c2"},
++					},
++				},
++			},
++			swapBehavior:            kubetypes.LimitedSwap,
++			nodeTotalMemory:         nodeMem,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedUnified:         map[string]string{Cgroup2MaxSwapFilename: strconv.FormatInt(expectedSwap2G, 10)},
++		},
++		{
++			name:       "pod-level CPU with single container req == lim sets pod memory.swap.max to 0",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("500m", ""),
++						Limits:   getResourceList("1", ""),
++					},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "2Gi"), getResourceList("", "2Gi"))},
++					},
++				},
++			},
++			swapBehavior:            kubetypes.LimitedSwap,
++			nodeTotalMemory:         nodeMem,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedUnified:         map[string]string{Cgroup2MaxSwapFilename: "0"},
++		},
++		{
++			name:       "Guaranteed pod with pod-level resources sets pod memory.swap.max to 0",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("1", "2Gi"),
++						Limits:   getResourceList("1", "2Gi"),
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			swapBehavior:            kubetypes.LimitedSwap,
++			nodeTotalMemory:         nodeMem,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedUnified:         map[string]string{Cgroup2MaxSwapFilename: "0"},
++		},
++		{
++			name:       "critical Burstable pod with pod-level resources sets pod memory.swap.max to 0",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Priority: ptr.To(scheduling.SystemCriticalPriority),
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("", "2Gi"),
++						Limits:   getResourceList("", "4Gi"),
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			swapBehavior:            kubetypes.LimitedSwap,
++			nodeTotalMemory:         nodeMem,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedUnified:         map[string]string{Cgroup2MaxSwapFilename: "0"},
++		},
++		{
++			name:                    "cgroup v1 leaves Unified untouched",
++			plrEnabled:              true,
++			pod:                     burstablePod2Gi,
++			swapBehavior:            kubetypes.LimitedSwap,
++			nodeTotalMemory:         nodeMem,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               false,
++			swapControllerAvailable: true,
++			expectedUnified:         nil,
++		},
++		{
++			name:                    "swap controller unavailable leaves Unified untouched",
++			plrEnabled:              true,
++			pod:                     burstablePod2Gi,
++			swapBehavior:            kubetypes.LimitedSwap,
++			nodeTotalMemory:         nodeMem,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: false,
++			expectedUnified:         nil,
++		},
++		{
++			name:                    "NoSwap sets pod memory.swap.max to 0",
++			plrEnabled:              true,
++			pod:                     burstablePod2Gi,
++			swapBehavior:            kubetypes.NoSwap,
++			nodeTotalMemory:         nodeMem,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedUnified:         map[string]string{Cgroup2MaxSwapFilename: "0"},
++		},
++		{
++			name:                    "empty SwapBehavior defaults to NoSwap (0)",
++			plrEnabled:              true,
++			pod:                     burstablePod2Gi,
++			swapBehavior:            "",
++			nodeTotalMemory:         nodeMem,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedUnified:         map[string]string{Cgroup2MaxSwapFilename: "0"},
++		},
++		{
++			name:                    "Case 1: pod-only Burstable pod gets proportional PodSwapLimit",
++			plrEnabled:              true,
++			pod:                     burstablePod2Gi,
++			swapBehavior:            kubetypes.LimitedSwap,
++			nodeTotalMemory:         nodeMem,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedUnified:         map[string]string{Cgroup2MaxSwapFilename: strconv.FormatInt(expectedSwap2G, 10)},
++		},
++		{
++			name:       "Case 2 & 3: mixed pod gets PodSwapLimit proportional to pod-level request and preserves MemoryQoS keys",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("", "4Gi"),
++						Limits:   getResourceList("", "8Gi"),
++					},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "2Gi"), getResourceList("", "3Gi"))},
++						{Name: "c2"},
++					},
++				},
++			},
++			initialUnified:          map[string]string{Cgroup2MemoryLow: "4294967296"},
++			swapBehavior:            kubetypes.LimitedSwap,
++			nodeTotalMemory:         nodeMem,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedUnified: map[string]string{
++				Cgroup2MemoryLow:       "4294967296",
++				Cgroup2MaxSwapFilename: strconv.FormatInt(expectedSwap4G, 10),
++			},
++		},
++		{
++			name:       "Case 4: container opt-out keeps pod cgroup swap proportional to full pod request",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("", "6Gi"),
++						Limits:   getResourceList("", "10Gi"),
++					},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "2Gi"), getResourceList("", "2Gi"))},
++						{Name: "c2"},
++					},
++				},
++			},
++			swapBehavior:            kubetypes.LimitedSwap,
++			nodeTotalMemory:         nodeMem,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedUnified:         map[string]string{Cgroup2MaxSwapFilename: strconv.FormatInt(expectedSwap6G, 10)},
++		},
++		{
++			name:       "Case 6: Burstable pod with PodMemoryRequest == PodMemoryLimit sets pod memory.swap.max to 0",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("1", "4Gi"),
++						Limits:   getResourceList("2", "4Gi"),
++					},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "1Gi"), getResourceList("", "2Gi"))},
++					},
++				},
++			},
++			swapBehavior:            kubetypes.LimitedSwap,
++			nodeTotalMemory:         nodeMem,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedUnified:         map[string]string{Cgroup2MaxSwapFilename: "0"},
++		},
++		{
++			name:                    "calculation error (zero node memory) falls back to 0",
++			plrEnabled:              true,
++			pod:                     burstablePod2Gi,
++			swapBehavior:            kubetypes.LimitedSwap,
++			nodeTotalMemory:         0,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedUnified:         map[string]string{Cgroup2MaxSwapFilename: "0"},
++		},
++		{
++			name:                    "calculation error (pod memory request exceeds node memory) falls back to 0",
++			plrEnabled:              true,
++			pod:                     burstablePod2Gi,
++			swapBehavior:            kubetypes.LimitedSwap,
++			nodeTotalMemory:         1 * gi,
++			totalPodsSwapAvailable:  nodeSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedUnified:         map[string]string{Cgroup2MaxSwapFilename: "0"},
++		},
++	}
++
++	t.Run("nil ResourceConfig is a no-op", func(t *testing.T) {
++		ApplyPodLevelSwapConfig(logger, burstablePod2Gi, nil, kubetypes.LimitedSwap, nodeMem, nodeSwap, true, true)
++	})
++
++	for _, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.PodLevelResources, tc.plrEnabled)
++			rc := &ResourceConfig{Unified: tc.initialUnified}
++			ApplyPodLevelSwapConfig(logger, tc.pod, rc, tc.swapBehavior, tc.nodeTotalMemory, tc.totalPodsSwapAvailable, tc.isCgroup2, tc.swapControllerAvailable)
++			if !reflect.DeepEqual(rc.Unified, tc.expectedUnified) {
++				t.Fatalf("rc.Unified = %v, want %v", rc.Unified, tc.expectedUnified)
++			}
++		})
++	}
++}
++
++func TestIsContainerEligibleForSwap(t *testing.T) {
++	testCases := []struct {
++		name       string
++		plrEnabled bool
++		pod        *v1.Pod
++		container  *v1.Container
++		expected   bool
++	}{
++		{
++			name:       "nil container is ineligible",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("", "1Gi"),
++						Limits:   getResourceList("", "2Gi"),
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			container: nil,
++			expected:  false,
++		},
++		{
++			name:       "Guaranteed pod container is ineligible",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("1", "2Gi"),
++						Limits:   getResourceList("1", "2Gi"),
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			container: &v1.Container{Name: "c1"},
++			expected:  false,
++		},
++		{
++			name:       "resource-less container in eligible PLR pod is eligible",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("", "1Gi"),
++						Limits:   getResourceList("", "2Gi"),
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			container: &v1.Container{Name: "c1"},
++			expected:  true,
++		},
++		{
++			name:       "resource-less container in pod without pod-level memory request is ineligible",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Limits: getResourceList("", "4Gi"),
++					},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "1Gi"), getResourceList("", "2Gi"))},
++						{Name: "c2"},
++					},
++				},
++			},
++			container: &v1.Container{Name: "c2"},
++			expected:  false,
++		},
++		{
++			name:       "resource-less container in container-only pod is ineligible",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "1Gi"), getResourceList("", "2Gi"))},
++						{Name: "c2"},
++					},
++				},
++			},
++			container: &v1.Container{Name: "c2"},
++			expected:  false,
++		},
++		{
++			name:       "container with request == limit in eligible PLR pod is ineligible",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("", "2Gi"),
++						Limits:   getResourceList("", "4Gi"),
++					},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "1Gi"), getResourceList("", "1Gi"))},
++					},
++				},
++			},
++			container: &v1.Container{Name: "c1", Resources: getResourceRequirements(getResourceList("", "1Gi"), getResourceList("", "1Gi"))},
++			expected:  false,
++		},
++		{
++			name:       "ephemeral container in eligible PLR pod is ineligible",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("", "2Gi"),
++						Limits:   getResourceList("", "4Gi"),
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++					EphemeralContainers: []v1.EphemeralContainer{
++						{EphemeralContainerCommon: v1.EphemeralContainerCommon{Name: "debug"}},
++					},
++				},
++			},
++			container: &v1.Container{Name: "debug"},
++			expected:  false,
++		},
++		{
++			name:       "synthetic resize container with inherited pod memory limit for resource-less container in pod.Spec remains eligible",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("100m", "1Gi"),
++						Limits:   getResourceList("200m", "2Gi"),
++					},
++					Containers: []v1.Container{
++						{
++							Name:      "c1",
++							Resources: getResourceRequirements(getResourceList("100m", ""), getResourceList("200m", "")),
++						},
++					},
++				},
++			},
++			// Simulates updatePodContainerResources populating Limits[memory] from pod.Spec.Resources.Limits[memory]
++			// while Requests[memory] is 0.
++			container: &v1.Container{
++				Name:      "c1",
++				Resources: getResourceRequirements(getResourceList("150m", "0"), getResourceList("200m", "2Gi")),
++			},
++			expected: true,
++		},
++		{
++			name:       "synthetic resize initContainer with inherited pod memory limit for resource-less sidecar in pod.Spec remains eligible",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("100m", "1Gi"),
++						Limits:   getResourceList("200m", "2Gi"),
++					},
++					InitContainers: []v1.Container{
++						{
++							Name:      "sidecar",
++							Resources: getResourceRequirements(getResourceList("50m", ""), getResourceList("100m", "")),
++						},
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			container: &v1.Container{
++				Name:      "sidecar",
++				Resources: getResourceRequirements(getResourceList("75m", "0"), getResourceList("100m", "2Gi")),
++			},
++			expected: true,
++		},
++		{
++			name:       "Case 6: container with req < lim in Burstable pod where PodMemoryRequest == PodMemoryLimit is ineligible",
++			plrEnabled: true,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("1", "4Gi"),
++						Limits:   getResourceList("2", "4Gi"),
++					},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "1Gi"), getResourceList("", "2Gi"))},
++					},
++				},
++			},
++			container: &v1.Container{Name: "c1", Resources: getResourceRequirements(getResourceList("", "1Gi"), getResourceList("", "2Gi"))},
++			expected:  false,
++		},
++		{
++			name:       "resource-less container when PodLevelResources feature gate is disabled is ineligible",
++			plrEnabled: false,
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("", "1Gi"),
++						Limits:   getResourceList("", "2Gi"),
++					},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("", "512Mi"), getResourceList("", "1Gi"))},
++						{Name: "c2"},
++					},
++				},
++			},
++			container: &v1.Container{Name: "c2"},
++			expected:  false,
++		},
++	}
++
++	for _, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, pkgfeatures.PodLevelResources, tc.plrEnabled)
++			if got := IsContainerEligibleForSwap(tc.pod, tc.container); got != tc.expected {
++				t.Fatalf("IsContainerEligibleForSwap() = %t, want %t", got, tc.expected)
++			}
++		})
++	}
++}
++
++func TestCheckSwapControllerAvailability(t *testing.T) {
++	testCases := []struct {
++		name      string
++		isCgroup2 bool
++		setup     func(t *testing.T, cgroupRoot string) string
++		expected  bool
++	}{
++		{
++			name:      "cgroup v1 swap controller file present returns true",
++			isCgroup2: false,
++			setup: func(t *testing.T, cgroupRoot string) string {
++				memDir := filepath.Join(cgroupRoot, "memory")
++				if err := os.MkdirAll(memDir, 0755); err != nil {
++					t.Fatal(err)
++				}
++				if err := os.WriteFile(filepath.Join(memDir, "memory.memsw.limit_in_bytes"), []byte("max\n"), 0644); err != nil {
++					t.Fatal(err)
++				}
++				return ""
++			},
++			expected: true,
++		},
++		{
++			name:      "cgroup v1 swap controller file missing returns false",
++			isCgroup2: false,
++			setup: func(t *testing.T, cgroupRoot string) string {
++				return ""
++			},
++			expected: false,
++		},
++		{
++			name:      "cgroup v2 swap controller file present in self cgroup returns true",
++			isCgroup2: true,
++			setup: func(t *testing.T, cgroupRoot string) string {
++				selfDir := filepath.Join(cgroupRoot, "kubelet.slice")
++				if err := os.MkdirAll(selfDir, 0755); err != nil {
++					t.Fatal(err)
++				}
++				if err := os.WriteFile(filepath.Join(selfDir, Cgroup2MaxSwapFilename), []byte("max\n"), 0644); err != nil {
++					t.Fatal(err)
++				}
++				procFile := filepath.Join(t.TempDir(), "cgroup")
++				if err := os.WriteFile(procFile, []byte("0::/kubelet.slice\n"), 0644); err != nil {
++					t.Fatal(err)
++				}
++				return procFile
++			},
++			expected: true,
++		},
++		{
++			name:      "cgroup v2 swap controller file missing in self cgroup returns false",
++			isCgroup2: true,
++			setup: func(t *testing.T, cgroupRoot string) string {
++				selfDir := filepath.Join(cgroupRoot, "kubelet.slice")
++				if err := os.MkdirAll(selfDir, 0755); err != nil {
++					t.Fatal(err)
++				}
++				procFile := filepath.Join(t.TempDir(), "cgroup")
++				if err := os.WriteFile(procFile, []byte("0::/kubelet.slice\n"), 0644); err != nil {
++					t.Fatal(err)
++				}
++				return procFile
++			},
++			expected: false,
++		},
++		{
++			name:      "cgroup v2 missing proc cgroup file returns false",
++			isCgroup2: true,
++			setup: func(t *testing.T, cgroupRoot string) string {
++				return filepath.Join(t.TempDir(), "nonexistent")
++			},
++			expected: false,
++		},
++	}
++
++	for _, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			_, ctx := ktesting.NewTestContext(t)
++			cgroupRoot := t.TempDir()
++			procCgroupPath := tc.setup(t, cgroupRoot)
++			if got := checkSwapControllerAvailability(ctx, tc.isCgroup2, cgroupRoot, procCgroupPath); got != tc.expected {
++				t.Fatalf("checkSwapControllerAvailability() = %t, want %t", got, tc.expected)
++			}
++		})
++	}
++}
+diff --git a/pkg/kubelet/cm/node_container_manager_linux.go b/pkg/kubelet/cm/node_container_manager_linux.go
+index 0c23672fdd87d..e8148e0df8e33 100644
+--- a/pkg/kubelet/cm/node_container_manager_linux.go
++++ b/pkg/kubelet/cm/node_container_manager_linux.go
+@@ -282,7 +282,7 @@ func (cm *containerManagerImpl) getNodeAllocatableAbsoluteImpl(capacity v1.Resou
+ }
+ 
+ // getNodeAllocatableInternalAbsolute is similar to getNodeAllocatableAbsolute except that
+-// it also includes internal resources (currently process IDs).  It is intended for setting
++// it also includes internal resources (currently process IDs and swap).  It is intended for setting
+ // up top level cgroups only.
+ func (cm *containerManagerImpl) getNodeAllocatableInternalAbsolute() v1.ResourceList {
+ 	return cm.getNodeAllocatableAbsoluteImpl(cm.internalCapacity)
+diff --git a/pkg/kubelet/cm/pod_container_manager_linux.go b/pkg/kubelet/cm/pod_container_manager_linux.go
+index e40a9cd3b7588..e0ca7cb6f2481 100644
+--- a/pkg/kubelet/cm/pod_container_manager_linux.go
++++ b/pkg/kubelet/cm/pod_container_manager_linux.go
+@@ -33,6 +33,7 @@ import (
+ 	v1qos "k8s.io/kubernetes/pkg/apis/core/v1/helper/qos"
+ 	kubefeatures "k8s.io/kubernetes/pkg/features"
+ 	kubeletconfig "k8s.io/kubernetes/pkg/kubelet/apis/config"
++	kubetypes "k8s.io/kubernetes/pkg/kubelet/types"
+ )
+ 
+ const (
+@@ -63,8 +64,17 @@ type podContainerManagerImpl struct {
+ 	memoryReservationPolicy kubeletconfig.MemoryReservationPolicy
+ 	// memoryThrottlingFactor is used to compute pod-level memory.high
+ 	memoryThrottlingFactor *float64
++	// memorySwapBehavior controls pod-level swap behavior (NoSwap or LimitedSwap)
++	memorySwapBehavior kubetypes.SwapBehavior
++	// memoryCapacity and swapCapacity are node capacities in bytes used for proportional swap calculation
++	memoryCapacity int64
++	swapCapacity   int64
++	// getSwapControllerAvailable reports whether the swap cgroup controller is available on the host
++	getSwapControllerAvailable func() bool
+ }
+ 
++var isCgroup2UnifiedMode = libcontainercgroups.IsCgroup2UnifiedMode
++
+ // Make sure that podContainerManagerImpl implements the PodContainerManager interface
+ var _ PodContainerManager = &podContainerManagerImpl{}
+ 
+@@ -88,7 +98,7 @@ func (m *podContainerManagerImpl) EnsureExists(logger klog.Logger, pod *v1.Pod)
+ 		}
+ 		enforceMemoryQoS := false
+ 		if utilfeature.DefaultFeatureGate.Enabled(kubefeatures.MemoryQoS) &&
+-			libcontainercgroups.IsCgroup2UnifiedMode() {
++			isCgroup2UnifiedMode() {
+ 			enforceMemoryQoS = true
+ 		}
+ 		// Create the pod container
+@@ -105,6 +115,7 @@ func (m *podContainerManagerImpl) EnsureExists(logger klog.Logger, pod *v1.Pod)
+ 			logger.V(4).Info("MemoryQoS config for pod", "pod", klog.KObj(pod), "unified", containerConfig.ResourceParameters.Unified)
+ 		}
+ 		applyWritableCgroupLimits(pod, containerConfig.ResourceParameters)
++		m.applyPodLevelSwapConfig(logger, pod, containerConfig.ResourceParameters)
+ 		if err := m.cgroupManager.Create(logger, containerConfig); err != nil {
+ 			return fmt.Errorf("failed to create container for %v : %v", podContainerName, err)
+ 		}
+@@ -154,6 +165,15 @@ func podRequestsWritableCgroups(pod *v1.Pod) bool {
+ 	return false
+ }
+ 
++// applyPodLevelSwapConfig sets memory.swap.max on the pod cgroup when the cgroup is created.
++// Since EnsureExists only invokes this when the pod cgroup does not already exist, an existing
++// pod cgroup never has memory.swap.max recomputed (for example, if kubelet restarts with a
++// different swapBehavior).
++func (m *podContainerManagerImpl) applyPodLevelSwapConfig(logger klog.Logger, pod *v1.Pod, rc *ResourceConfig) {
++	swapControllerAvailable := m.getSwapControllerAvailable != nil && m.getSwapControllerAvailable()
++	ApplyPodLevelSwapConfig(logger, pod, rc, m.memorySwapBehavior, m.memoryCapacity, m.swapCapacity, isCgroup2UnifiedMode(), swapControllerAvailable)
++}
++
+ // GetPodContainerName returns the CgroupName identifier, and its literal cgroupfs form on the host.
+ func (m *podContainerManagerImpl) GetPodContainerName(pod *v1.Pod) (CgroupName, string) {
+ 	podQOS := v1qos.GetPodQOS(pod)
+diff --git a/pkg/kubelet/cm/pod_container_manager_linux_test.go b/pkg/kubelet/cm/pod_container_manager_linux_test.go
+index f810f090e4c61..343bd56457c54 100644
+--- a/pkg/kubelet/cm/pod_container_manager_linux_test.go
++++ b/pkg/kubelet/cm/pod_container_manager_linux_test.go
+@@ -19,6 +19,7 @@ limitations under the License.
+ package cm
+ 
+ import (
++	"strconv"
+ 	"strings"
+ 	"testing"
+ 
+@@ -29,6 +30,7 @@ import (
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+ 	"k8s.io/klog/v2/ktesting"
+ 	kubefeatures "k8s.io/kubernetes/pkg/features"
++	kubetypes "k8s.io/kubernetes/pkg/kubelet/types"
+ 
+ 	v1 "k8s.io/api/core/v1"
+ 	"k8s.io/apimachinery/pkg/types"
+@@ -403,3 +405,209 @@ func TestEnsureExistsWritableCgroupLimits(t *testing.T) {
+ 		})
+ 	}
+ }
++
++func TestEnsureExistsWithPodLevelSwap(t *testing.T) {
++	logger, _ := ktesting.NewTestContext(t)
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, kubefeatures.PodLevelResources, true)
++
++	origIsCgroup2 := isCgroup2UnifiedMode
++	t.Cleanup(func() { isCgroup2UnifiedMode = origIsCgroup2 })
++
++	const (
++		gi             = 1024 * 1024 * 1024
++		nodeMem  int64 = 40 * gi
++		nodeSwap int64 = 5 * gi
++	)
++
++	qosContainersInfo := QOSContainersInfo{
++		Guaranteed: RootCgroupName,
++		Burstable:  NewCgroupName(RootCgroupName, strings.ToLower(string(v1.PodQOSBurstable))),
++		BestEffort: NewCgroupName(RootCgroupName, strings.ToLower(string(v1.PodQOSBestEffort))),
++	}
++
++	containerStub := NewStubContainerManager()
++
++	burstablePod := &v1.Pod{
++		ObjectMeta: metav1.ObjectMeta{UID: "pod-swap-1"},
++		Spec: v1.PodSpec{
++			Resources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++				Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("4Gi")},
++			},
++			Containers: []v1.Container{{Name: "c1"}},
++		},
++	}
++	ineligibleBurstablePod := &v1.Pod{
++		ObjectMeta: metav1.ObjectMeta{UID: "pod-swap-2"},
++		Spec: v1.PodSpec{
++			Resources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("1"), v1.ResourceMemory: resource.MustParse("2Gi")},
++				Limits:   v1.ResourceList{v1.ResourceCPU: resource.MustParse("2"), v1.ResourceMemory: resource.MustParse("2Gi")},
++			},
++			Containers: []v1.Container{
++				{
++					Name: "c1",
++					Resources: v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("1Gi")},
++						Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++					},
++				},
++			},
++		},
++	}
++
++	containerOnlyBurstablePod := &v1.Pod{
++		ObjectMeta: metav1.ObjectMeta{UID: "pod-swap-ctr-only"},
++		Spec: v1.PodSpec{
++			Containers: []v1.Container{
++				{
++					Name: "c1",
++					Resources: v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++						Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("4Gi")},
++					},
++				},
++			},
++		},
++	}
++	plrCPUOnlyPod := &v1.Pod{
++		ObjectMeta: metav1.ObjectMeta{UID: "pod-swap-plr-cpu"},
++		Spec: v1.PodSpec{
++			Resources: &v1.ResourceRequirements{
++				Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("500m")},
++				Limits:   v1.ResourceList{v1.ResourceCPU: resource.MustParse("1")},
++			},
++			Containers: []v1.Container{{Name: "c1"}},
++		},
++	}
++
++	expectedSwapBytes, err := CalcSwapForBurstablePods(2*gi, nodeMem, nodeSwap)
++	require.NoError(t, err)
++	expectedSwap2Gi := strconv.FormatInt(expectedSwapBytes, 10)
++
++	tests := []struct {
++		name                      string
++		pod                       *v1.Pod
++		swapBehavior              kubetypes.SwapBehavior
++		isCgroup2                 bool
++		alreadyExists             bool
++		nilSwapControllerCallback bool
++		swapControllerAvailable   bool
++		expectedSwapMax           *string
++	}{
++		{
++			name:                    "LimitedSwap eligible pod sets proportional memory.swap.max",
++			pod:                     burstablePod,
++			swapBehavior:            kubetypes.LimitedSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedSwapMax:         &expectedSwap2Gi,
++		},
++		{
++			name:                    "LimitedSwap ineligible pod (PodMemoryRequest == PodMemoryLimit) sets memory.swap.max to 0",
++			pod:                     ineligibleBurstablePod,
++			swapBehavior:            kubetypes.LimitedSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedSwapMax:         new("0"),
++		},
++		{
++			name:                    "LimitedSwap pod with pod-level CPU only and no memory sets memory.swap.max to 0",
++			pod:                     plrCPUOnlyPod,
++			swapBehavior:            kubetypes.LimitedSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedSwapMax:         new("0"),
++		},
++		{
++			name:                    "NoSwap sets memory.swap.max to 0 on pod with pod-level resources",
++			pod:                     burstablePod,
++			swapBehavior:            kubetypes.NoSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedSwapMax:         new("0"),
++		},
++		{
++			name:                    "container-only pod under LimitedSwap omits pod cgroup memory.swap.max",
++			pod:                     containerOnlyBurstablePod,
++			swapBehavior:            kubetypes.LimitedSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedSwapMax:         nil,
++		},
++		{
++			name:                    "container-only pod under NoSwap omits pod cgroup memory.swap.max",
++			pod:                     containerOnlyBurstablePod,
++			swapBehavior:            kubetypes.NoSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: true,
++			expectedSwapMax:         nil,
++		},
++		{
++			name:                    "swap controller unavailable omits memory.swap.max",
++			pod:                     burstablePod,
++			swapBehavior:            kubetypes.LimitedSwap,
++			isCgroup2:               true,
++			swapControllerAvailable: false,
++			expectedSwapMax:         nil,
++		},
++		{
++			name:                      "nil getSwapControllerAvailable callback omits memory.swap.max",
++			pod:                       burstablePod,
++			swapBehavior:              kubetypes.LimitedSwap,
++			isCgroup2:                 true,
++			nilSwapControllerCallback: true,
++			expectedSwapMax:           nil,
++		},
++		{
++			name:                    "cgroup v1 omits memory.swap.max",
++			pod:                     burstablePod,
++			swapBehavior:            kubetypes.LimitedSwap,
++			isCgroup2:               false,
++			swapControllerAvailable: true,
++			expectedSwapMax:         nil,
++		},
++		{
++			name:                    "existing pod cgroup skips cgroup creation",
++			pod:                     burstablePod,
++			swapBehavior:            kubetypes.LimitedSwap,
++			isCgroup2:               true,
++			alreadyExists:           true,
++			swapControllerAvailable: true,
++		},
++	}
++
++	for _, tt := range tests {
++		t.Run(tt.name, func(t *testing.T) {
++			isCgroup2UnifiedMode = func() bool { return tt.isCgroup2 }
++			fakeCM := &fakeCgroupManager{exists: tt.alreadyExists}
++			var swapAvailableFn func() bool
++			if !tt.nilSwapControllerCallback {
++				swapAvailableFn = func() bool { return tt.swapControllerAvailable }
++			}
++			pcm := &podContainerManagerImpl{
++				qosContainersInfo:          qosContainersInfo,
++				cgroupManager:              fakeCM,
++				enforceCPULimits:           true,
++				cpuCFSQuotaPeriod:          QuotaPeriod,
++				podContainerManager:        containerStub,
++				memorySwapBehavior:         tt.swapBehavior,
++				memoryCapacity:             nodeMem,
++				swapCapacity:               nodeSwap,
++				getSwapControllerAvailable: swapAvailableFn,
++			}
++			require.NoError(t, pcm.EnsureExists(logger, tt.pod))
++			if tt.alreadyExists {
++				require.Empty(t, fakeCM.created)
++				return
++			}
++			require.Len(t, fakeCM.created, 1)
++			gotUnified := fakeCM.created[0].ResourceParameters.Unified
++			if tt.expectedSwapMax == nil {
++				require.NotContains(t, gotUnified, Cgroup2MaxSwapFilename)
++			} else {
++				require.Equal(t, *tt.expectedSwapMax, gotUnified[Cgroup2MaxSwapFilename])
++			}
++		})
++	}
++}
+diff --git a/pkg/kubelet/cm/qos_container_manager_linux_test.go b/pkg/kubelet/cm/qos_container_manager_linux_test.go
+index 2fc597ab0ffaa..7072bd5150d75 100644
+--- a/pkg/kubelet/cm/qos_container_manager_linux_test.go
++++ b/pkg/kubelet/cm/qos_container_manager_linux_test.go
+@@ -481,6 +481,7 @@ type fakeCgroupManager struct {
+ 	mutex   sync.Mutex
+ 	created []*CgroupConfig
+ 	updates []*CgroupConfig
++	exists  bool
+ }
+ 
+ // Update() is the observation point for this test.
+@@ -507,7 +508,7 @@ func (f *fakeCgroupManager) Create(_ klog.Logger, config *CgroupConfig) error {
+ 
+ func (f *fakeCgroupManager) Destroy(_ klog.Logger, _ *CgroupConfig) error { return nil }
+ func (f *fakeCgroupManager) Validate(_ CgroupName) error                  { return nil }
+-func (f *fakeCgroupManager) Exists(_ CgroupName) bool                     { return false }
++func (f *fakeCgroupManager) Exists(_ CgroupName) bool                     { return f.exists }
+ func (f *fakeCgroupManager) Name(name CgroupName) string                  { return name.ToCgroupfs() }
+ func (f *fakeCgroupManager) CgroupName(name string) CgroupName {
+ 	return ParseCgroupfsToCgroupName(name)
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_container_linux.go b/pkg/kubelet/kuberuntime/kuberuntime_container_linux.go
+index 75fb1364adfba..d963cb9c963df 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_container_linux.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_container_linux.go
+@@ -20,11 +20,9 @@ package kuberuntime
+ 
+ import (
+ 	"context"
+-	"errors"
+ 	"fmt"
+ 	"math"
+ 	"os"
+-	"path/filepath"
+ 	"strconv"
+ 	"sync"
+ 	"time"
+@@ -114,7 +112,7 @@ func getCPULimit(pod *v1.Pod, container *v1.Container, draAllocations v1.Resourc
+ 	}
+ 	// Only add DRA values to limits if limits are explicitly specified in the container spec.
+ 	// If not, we retain the current defaults which is setting to pod-level limits if specified, or unlimited.
+-	if origContainer := getContainerSpec(pod, container.Name); origContainer != nil && origContainer.Resources.Limits.Cpu().IsZero() {
++	if origContainer := kubecontainer.GetContainerSpec(pod, container.Name); origContainer != nil && origContainer.Resources.Limits.Cpu().IsZero() {
+ 		return limit
+ 	}
+ 	q := limit.DeepCopy()
+@@ -140,7 +138,7 @@ func getMemoryLimit(pod *v1.Pod, container *v1.Container, draAllocations v1.Reso
+ 	}
+ 	// Only add DRA values to limits if limits are explicitly specified in the container spec.
+ 	// If not, we retain the current defaults which is setting to pod-level limits if specified, or unlimited.
+-	if origContainer := getContainerSpec(pod, container.Name); origContainer != nil && origContainer.Resources.Limits.Memory().IsZero() {
++	if origContainer := kubecontainer.GetContainerSpec(pod, container.Name); origContainer != nil && origContainer.Resources.Limits.Memory().IsZero() {
+ 		return limit
+ 	}
+ 	q := limit.DeepCopy()
+@@ -148,21 +146,6 @@ func getMemoryLimit(pod *v1.Pod, container *v1.Container, draAllocations v1.Reso
+ 	return &q
+ }
+ 
+-// getContainerSpec returns the container spec with the given name from the pod spec.
+-func getContainerSpec(pod *v1.Pod, containerName string) *v1.Container {
+-	for i := range pod.Spec.Containers {
+-		if pod.Spec.Containers[i].Name == containerName {
+-			return &pod.Spec.Containers[i]
+-		}
+-	}
+-	for i := range pod.Spec.InitContainers {
+-		if pod.Spec.InitContainers[i].Name == containerName {
+-			return &pod.Spec.InitContainers[i]
+-		}
+-	}
+-	return nil
+-}
+-
+ // generateLinuxContainerResources generates linux container resources config for runtime
+ func (m *kubeGenericRuntimeManager) generateLinuxContainerResources(ctx context.Context, pod *v1.Pod, container *v1.Container, enforceMemoryQoS bool) *runtimeapi.LinuxContainerResources {
+ 	logger := klog.FromContext(ctx)
+@@ -281,7 +264,7 @@ func (m *kubeGenericRuntimeManager) generateLinuxContainerResources(ctx context.
+ }
+ 
+ // configureContainerSwapResources configures the swap resources for a specified (linux) container.
+-// Swap is only configured if a swap cgroup controller is available and the NodeSwap feature gate is enabled.
++// Swap is only configured if a swap cgroup controller is available.
+ func (m *kubeGenericRuntimeManager) configureContainerSwapResources(ctx context.Context, lcr *runtimeapi.LinuxContainerResources, pod *v1.Pod, container *v1.Container) {
+ 	if !m.getSwapControllerAvailable() {
+ 		return
+@@ -294,7 +277,7 @@ func (m *kubeGenericRuntimeManager) configureContainerSwapResources(ctx context.
+ 	case types.NoSwap:
+ 		swapConfigurationHelper.ConfigureNoSwap(ctx, lcr)
+ 	case types.LimitedSwap:
+-		swapConfigurationHelper.ConfigureLimitedSwap(ctx, lcr, pod, container)
++		swapConfigurationHelper.ConfigureLimitedSwap(ctx, lcr, container)
+ 	default:
+ 		swapConfigurationHelper.ConfigureNoSwap(ctx, lcr)
+ 	}
+@@ -303,26 +286,12 @@ func (m *kubeGenericRuntimeManager) configureContainerSwapResources(ctx context.
+ // GetContainerSwapBehavior checks what swap behavior should be configured for a container,
+ // considering the requirements for enabling swap.
+ func (m *kubeGenericRuntimeManager) GetContainerSwapBehavior(pod *v1.Pod, container *v1.Container) types.SwapBehavior {
+-	c := types.SwapBehavior(m.memorySwapBehavior)
+-	if c == types.LimitedSwap {
+-		if !m.getSwapControllerAvailable() {
+-			return types.NoSwap
+-		}
+-
+-		if !isCgroup2UnifiedMode() {
+-			return types.NoSwap
+-		}
+-
+-		if types.IsCriticalPod(pod) {
+-			return types.NoSwap
+-		}
+-		podQos := kubeapiqos.GetPodQOS(pod)
+-		containerDoesNotRequestMemory := container.Resources.Requests.Memory().IsZero() && container.Resources.Limits.Memory().IsZero()
+-		memoryRequestEqualsToLimit := container.Resources.Requests.Memory().Cmp(*container.Resources.Limits.Memory()) == 0
+-		if podQos != v1.PodQOSBurstable || containerDoesNotRequestMemory || memoryRequestEqualsToLimit {
+-			return types.NoSwap
+-		}
+-		return c
++	if types.SwapBehavior(m.memorySwapBehavior) == types.LimitedSwap &&
++		m.getSwapControllerAvailable != nil &&
++		m.getSwapControllerAvailable() &&
++		isCgroup2UnifiedMode() &&
++		cm.IsContainerEligibleForSwap(pod, container) {
++		return types.LimitedSwap
+ 	}
+ 	return types.NoSwap
+ }
+@@ -544,41 +513,11 @@ func (m *kubeGenericRuntimeManager) applyPodLevelMemoryHigh(pod *v1.Pod, rc *cm.
+ 	}
+ }
+ 
+-// checkSwapControllerAvailability checks if swap controller is available.
+-// It returns true if the swap controller is available, false otherwise.
+-func checkSwapControllerAvailability(ctx context.Context) bool {
+-	// See https://github.com/containerd/containerd/pull/7838/
+-	logger := klog.FromContext(ctx)
+-	const warn = "Failed to detect the availability of the swap controller, assuming not available"
+-	p := "/sys/fs/cgroup/memory/memory.memsw.limit_in_bytes"
+-	if isCgroup2UnifiedMode() {
+-		// memory.swap.max does not exist in the cgroup root, so we check /sys/fs/cgroup/<SELF>/memory.swap.max
+-		cm, err := libcontainercgroups.ParseCgroupFile("/proc/self/cgroup")
+-		if err != nil {
+-			logger.V(5).Info(warn, "err", fmt.Errorf("failed to parse /proc/self/cgroup: %w", err))
+-			return false
+-		}
+-		// For cgroup v2 unified hierarchy, there are no per-controller
+-		// cgroup paths, so the cm map returned by ParseCgroupFile above
+-		// has a single element where the key is empty string ("") and
+-		// the value is the cgroup path the <pid> is in.
+-		p = filepath.Join("/sys/fs/cgroup", cm[""], "memory.swap.max")
+-	}
+-	if _, err := os.Stat(p); err != nil {
+-		if !errors.Is(err, os.ErrNotExist) {
+-			logger.V(5).Info(warn, "err", err)
+-		}
+-		return false
+-	}
+-
+-	return true
+-}
+-
+ // initSwapControllerAvailabilityCheck returns a function that checks swap controller availability
+ // with lazy initialization using sync.OnceValue
+ func initSwapControllerAvailabilityCheck(ctx context.Context) func() bool {
+ 	return sync.OnceValue(func() bool {
+-		return checkSwapControllerAvailability(ctx)
++		return cm.CheckSwapControllerAvailability(ctx, isCgroup2UnifiedMode())
+ 	})
+ }
+ 
+@@ -594,17 +533,25 @@ func newSwapConfigurationHelper(machineInfo cadvisorv1.MachineInfo, getSwapContr
+ 	}
+ }
+ 
+-func (m swapConfigurationHelper) ConfigureLimitedSwap(ctx context.Context, lcr *runtimeapi.LinuxContainerResources, pod *v1.Pod, container *v1.Container) {
++func (m swapConfigurationHelper) ConfigureLimitedSwap(ctx context.Context, lcr *runtimeapi.LinuxContainerResources, container *v1.Container) {
+ 	logger := klog.FromContext(ctx)
+ 	containerMemoryRequest := container.Resources.Requests.Memory()
+-	swapLimit, err := calcSwapForBurstablePods(containerMemoryRequest.Value(), int64(m.machineInfo.MemoryCapacity), int64(m.machineInfo.SwapCapacity))
++	if containerMemoryRequest.IsZero() {
++		// Reached only when GetContainerSwapBehavior approved an unbounded container
++		// in a swap-eligible pod with pod-level resources set; the
++		// parent pod cgroup's memory.swap.max caps its swap usage.
++		m.configureSwap(ctx, lcr, cm.Cgroup2MaxSwapLimit)
++		return
++	}
++
++	swapLimit, err := cm.CalcSwapForBurstablePods(containerMemoryRequest.Value(), int64(m.machineInfo.MemoryCapacity), int64(m.machineInfo.SwapCapacity))
+ 	if err != nil {
+ 		logger.Error(err, "Cannot calculate swap allocation amount; disallowing swap")
+ 		m.ConfigureNoSwap(ctx, lcr)
+ 		return
+ 	}
+ 
+-	m.configureSwap(ctx, lcr, swapLimit)
++	m.configureSwap(ctx, lcr, strconv.FormatInt(swapLimit, 10))
+ }
+ 
+ func (m swapConfigurationHelper) ConfigureNoSwap(ctx context.Context, lcr *runtimeapi.LinuxContainerResources) {
+@@ -618,10 +565,10 @@ func (m swapConfigurationHelper) ConfigureNoSwap(ctx context.Context, lcr *runti
+ 		return
+ 	}
+ 
+-	m.configureSwap(ctx, lcr, 0)
++	m.configureSwap(ctx, lcr, "0")
+ }
+ 
+-func (m swapConfigurationHelper) configureSwap(ctx context.Context, lcr *runtimeapi.LinuxContainerResources, swapMemory int64) {
++func (m swapConfigurationHelper) configureSwap(ctx context.Context, lcr *runtimeapi.LinuxContainerResources, swapMemory string) {
+ 	logger := klog.FromContext(ctx)
+ 	if !isCgroup2UnifiedMode() {
+ 		logger.Error(fmt.Errorf("swap configuration is not supported with cgroup v1"), "Swap configuration under cgroup v1 is unexpected")
+@@ -632,23 +579,7 @@ func (m swapConfigurationHelper) configureSwap(ctx context.Context, lcr *runtime
+ 		lcr.Unified = map[string]string{}
+ 	}
+ 
+-	lcr.Unified[cm.Cgroup2MaxSwapFilename] = fmt.Sprintf("%d", swapMemory)
+-}
+-
+-// The swap limit is calculated as (<containerMemoryRequest>/<nodeTotalMemory>)*<totalPodsSwapAvailable>.
+-// For more info, please look at the following KEP: https://kep.k8s.io/2400
+-func calcSwapForBurstablePods(containerMemoryRequest, nodeTotalMemory, totalPodsSwapAvailable int64) (int64, error) {
+-	if nodeTotalMemory <= 0 {
+-		return 0, fmt.Errorf("total node memory is 0")
+-	}
+-	if containerMemoryRequest > nodeTotalMemory {
+-		return 0, fmt.Errorf("container request %d is larger than total node memory %d", containerMemoryRequest, nodeTotalMemory)
+-	}
+-
+-	containerMemoryProportion := float64(containerMemoryRequest) / float64(nodeTotalMemory)
+-	swapAllocation := containerMemoryProportion * float64(totalPodsSwapAvailable)
+-
+-	return int64(swapAllocation), nil
++	lcr.Unified[cm.Cgroup2MaxSwapFilename] = swapMemory
+ }
+ 
+ func toKubeContainerUser(statusUser *runtimeapi.ContainerUser) *kubecontainer.ContainerUser {
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_container_linux_test.go b/pkg/kubelet/kuberuntime/kuberuntime_container_linux_test.go
+index c07e84b6353e0..80b82963083d4 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_container_linux_test.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_container_linux_test.go
+@@ -2104,7 +2104,7 @@ func TestGenerateLinuxContainerResourcesWithSwap(t *testing.T) {
+ 	}
+ 
+ 	calcSwapForBurstablePods := func(containerMemoryRequest int64) int64 {
+-		swapSize, err := calcSwapForBurstablePods(containerMemoryRequest, int64(m.machineInfo.MemoryCapacity), int64(m.machineInfo.SwapCapacity))
++		swapSize, err := cm.CalcSwapForBurstablePods(containerMemoryRequest, int64(m.machineInfo.MemoryCapacity), int64(m.machineInfo.SwapCapacity))
+ 		assert.NoError(t, err)
+ 
+ 		return swapSize
+@@ -2339,6 +2339,674 @@ func TestGenerateLinuxContainerResourcesWithSwap(t *testing.T) {
+ 	}
+ }
+ 
++func TestGenerateLinuxContainerResourcesWithPodLevelSwap(t *testing.T) {
++	tCtx := ktesting.Init(t)
++	_, _, m, err := createTestRuntimeManager(tCtx)
++	require.NoError(t, err)
++	m.machineInfo.MemoryCapacity = 42949672960 // 40Gi
++	m.machineInfo.SwapCapacity = 5368709120    // 5Gi
++
++	swapForReq := func(req string) string {
++		q := resource.MustParse(req)
++		swapBytes, err := cm.CalcSwapForBurstablePods(q.Value(), int64(m.machineInfo.MemoryCapacity), int64(m.machineInfo.SwapCapacity))
++		require.NoError(t, err)
++		return strconv.FormatInt(swapBytes, 10)
++	}
++
++	tests := []struct {
++		name               string
++		plrEnabled         bool
++		swapBehavior       types.SwapBehavior
++		cgroupVersion      CgroupVersion
++		swapDisabledOnNode bool
++		pod                *v1.Pod
++		expectedBehavior   map[string]types.SwapBehavior
++		expectedSwapMax    map[string]string
++	}{
++		{
++			name:          "Case 1a: pod-level resources only (req < lim) sets container memory.swap.max to max",
++			plrEnabled:    true,
++			swapBehavior:  types.LimitedSwap,
++			cgroupVersion: cgroupV2,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "plr-case1a", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++						Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("4Gi")},
++					},
++					Containers: []v1.Container{{Name: "c1"}, {Name: "c2"}},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"c1": types.LimitedSwap,
++				"c2": types.LimitedSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"c1": cm.Cgroup2MaxSwapLimit,
++				"c2": cm.Cgroup2MaxSwapLimit,
++			},
++		},
++		{
++			name:          "Case 1b: pod-level memory request only (no memory limit) sets container memory.swap.max to max",
++			plrEnabled:    true,
++			swapBehavior:  types.LimitedSwap,
++			cgroupVersion: cgroupV2,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "plr-case1b", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"c1": types.LimitedSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"c1": cm.Cgroup2MaxSwapLimit,
++			},
++		},
++		{
++			name:          "Case 2: mixed pod with sum of container requests < pod request",
++			plrEnabled:    true,
++			swapBehavior:  types.LimitedSwap,
++			cgroupVersion: cgroupV2,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "plr-case2", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("4Gi")},
++						Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("8Gi")},
++					},
++					Containers: []v1.Container{
++						{
++							Name: "c1",
++							Resources: v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("3Gi")},
++							},
++						},
++						{Name: "c2"},
++						{
++							Name: "c3",
++							Resources: v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("1Gi")},
++							},
++						},
++					},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"c1": types.LimitedSwap,
++				"c2": types.LimitedSwap,
++				"c3": types.LimitedSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"c1": swapForReq("2Gi"),
++				"c2": cm.Cgroup2MaxSwapLimit,
++				"c3": swapForReq("1Gi"),
++			},
++		},
++		{
++			name:          "Case 3: mixed pod with sum of container requests == pod request",
++			plrEnabled:    true,
++			swapBehavior:  types.LimitedSwap,
++			cgroupVersion: cgroupV2,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "plr-case3", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("4Gi")},
++						Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("8Gi")},
++					},
++					Containers: []v1.Container{
++						{
++							Name: "c1",
++							Resources: v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("4Gi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("6Gi")},
++							},
++						},
++						{Name: "c2"},
++					},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"c1": types.LimitedSwap,
++				"c2": types.LimitedSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"c1": swapForReq("4Gi"),
++				"c2": cm.Cgroup2MaxSwapLimit,
++			},
++		},
++		{
++			name:          "Case 4: container opt-out (request == limit or un-defaulted limit only) inside eligible pod",
++			plrEnabled:    true,
++			swapBehavior:  types.LimitedSwap,
++			cgroupVersion: cgroupV2,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "plr-case4", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("6Gi")},
++						Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("10Gi")},
++					},
++					Containers: []v1.Container{
++						{
++							Name: "c1",
++							Resources: v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++							},
++						},
++						{
++							Name: "c2-limit-only",
++							Resources: v1.ResourceRequirements{
++								Limits: v1.ResourceList{v1.ResourceMemory: resource.MustParse("1Gi")},
++							},
++						},
++						{Name: "c3"},
++					},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"c1":            types.NoSwap,
++				"c2-limit-only": types.NoSwap,
++				"c3":            types.LimitedSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"c1":            "0",
++				"c2-limit-only": "0",
++				"c3":            cm.Cgroup2MaxSwapLimit,
++			},
++		},
++		{
++			name:          "Case 5: regular, sidecar, init, and ephemeral containers",
++			plrEnabled:    true,
++			swapBehavior:  types.LimitedSwap,
++			cgroupVersion: cgroupV2,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "plr-case5", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("4Gi")},
++						Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("8Gi")},
++					},
++					InitContainers: []v1.Container{
++						{
++							Name: "init-no-res",
++						},
++						{
++							Name: "init-burstable",
++							Resources: v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("512Mi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("1Gi")},
++							},
++						},
++						{
++							Name: "init-guaranteed",
++							Resources: v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("1Gi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("1Gi")},
++							},
++						},
++						{
++							Name:          "sidecar-burstable",
++							RestartPolicy: ptr.To(v1.ContainerRestartPolicyAlways),
++							Resources: v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("1Gi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++							},
++						},
++						{
++							Name:          "sidecar-no-res",
++							RestartPolicy: ptr.To(v1.ContainerRestartPolicyAlways),
++						},
++						{
++							Name:          "sidecar-guaranteed",
++							RestartPolicy: ptr.To(v1.ContainerRestartPolicyAlways),
++							Resources: v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("1Gi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("1Gi")},
++							},
++						},
++					},
++					Containers: []v1.Container{
++						{Name: "app"},
++					},
++					EphemeralContainers: []v1.EphemeralContainer{
++						{
++							EphemeralContainerCommon: v1.EphemeralContainerCommon{
++								Name: "debugger",
++							},
++						},
++					},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"init-no-res":        types.LimitedSwap,
++				"init-burstable":     types.LimitedSwap,
++				"init-guaranteed":    types.NoSwap,
++				"sidecar-burstable":  types.LimitedSwap,
++				"sidecar-no-res":     types.LimitedSwap,
++				"sidecar-guaranteed": types.NoSwap,
++				"app":                types.LimitedSwap,
++				"debugger":           types.NoSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"init-no-res":        cm.Cgroup2MaxSwapLimit,
++				"init-burstable":     swapForReq("512Mi"),
++				"init-guaranteed":    "0",
++				"sidecar-burstable":  swapForReq("1Gi"),
++				"sidecar-no-res":     cm.Cgroup2MaxSwapLimit,
++				"sidecar-guaranteed": "0",
++				"app":                cm.Cgroup2MaxSwapLimit,
++				"debugger":           "0",
++			},
++		},
++		{
++			name:          "Case 6: Burstable pod with CPU req < lim and PodMemoryRequest == PodMemoryLimit disables swap",
++			plrEnabled:    true,
++			swapBehavior:  types.LimitedSwap,
++			cgroupVersion: cgroupV2,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "plr-case6", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{
++							v1.ResourceCPU:    resource.MustParse("1"),
++							v1.ResourceMemory: resource.MustParse("4Gi"),
++						},
++						Limits: v1.ResourceList{
++							v1.ResourceCPU:    resource.MustParse("2"),
++							v1.ResourceMemory: resource.MustParse("4Gi"),
++						},
++					},
++					Containers: []v1.Container{
++						{
++							Name: "c1",
++							Resources: v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("1Gi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++							},
++						},
++						{Name: "c2"},
++					},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"c1": types.NoSwap,
++				"c2": types.NoSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"c1": "0",
++				"c2": "0",
++			},
++		},
++		{
++			name:          "pod-level CPU only with no memory anywhere disables swap on all containers",
++			plrEnabled:    true,
++			swapBehavior:  types.LimitedSwap,
++			cgroupVersion: cgroupV2,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "plr-cpu-no-mem", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("500m")},
++						Limits:   v1.ResourceList{v1.ResourceCPU: resource.MustParse("1")},
++					},
++					Containers: []v1.Container{{Name: "c1"}, {Name: "c2"}},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"c1": types.NoSwap,
++				"c2": types.NoSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"c1": "0",
++				"c2": "0",
++			},
++		},
++		{
++			name:          "pod-level CPU with container c1 req < lim and c2 unbounded sets c2 to max",
++			plrEnabled:    true,
++			swapBehavior:  types.LimitedSwap,
++			cgroupVersion: cgroupV2,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "plr-cpu-ctr-mem-defaulted", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{
++							v1.ResourceCPU:    resource.MustParse("500m"),
++							v1.ResourceMemory: resource.MustParse("1Gi"),
++						},
++						Limits: v1.ResourceList{v1.ResourceCPU: resource.MustParse("1")},
++					},
++					Containers: []v1.Container{
++						{
++							Name: "c1",
++							Resources: v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("1Gi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++							},
++						},
++						{Name: "c2"},
++					},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"c1": types.LimitedSwap,
++				"c2": types.LimitedSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"c1": swapForReq("1Gi"),
++				"c2": cm.Cgroup2MaxSwapLimit,
++			},
++		},
++		{
++			name:          "pod-level CPU (no pod memory request) with c1 req == lim and c2 unbounded sets both to 0",
++			plrEnabled:    true,
++			swapBehavior:  types.LimitedSwap,
++			cgroupVersion: cgroupV2,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "plr-cpu-c1-guar-c2-unbounded", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("500m")},
++						Limits:   v1.ResourceList{v1.ResourceCPU: resource.MustParse("1")},
++					},
++					Containers: []v1.Container{
++						{
++							Name: "c1",
++							Resources: v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++							},
++						},
++						{Name: "c2"},
++					},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"c1": types.NoSwap,
++				"c2": types.NoSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"c1": "0",
++				"c2": "0",
++			},
++		},
++		{
++			name:          "pod-level CPU with single container req == lim sets container to 0",
++			plrEnabled:    true,
++			swapBehavior:  types.LimitedSwap,
++			cgroupVersion: cgroupV2,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "plr-cpu-c1-guar-only", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("500m")},
++						Limits:   v1.ResourceList{v1.ResourceCPU: resource.MustParse("1")},
++					},
++					Containers: []v1.Container{
++						{
++							Name: "c1",
++							Resources: v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++							},
++						},
++					},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"c1": types.NoSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"c1": "0",
++			},
++		},
++		{
++			name:          "container-only pod (pod.spec.resources unset) preserves KEP-2400 behavior with c2 at 0",
++			plrEnabled:    true,
++			swapBehavior:  types.LimitedSwap,
++			cgroupVersion: cgroupV2,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "ctr-only-burstable", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{
++						{
++							Name: "c1",
++							Resources: v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("1Gi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++							},
++						},
++						{Name: "c2"},
++					},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"c1": types.LimitedSwap,
++				"c2": types.NoSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"c1": swapForReq("1Gi"),
++				"c2": "0",
++			},
++		},
++		{
++			name:          "container-only pod with larger Guaranteed init container preserves Burstable app swap",
++			plrEnabled:    true,
++			swapBehavior:  types.LimitedSwap,
++			cgroupVersion: cgroupV2,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "ctr-only-guar-init", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					InitContainers: []v1.Container{
++						{
++							Name: "init1",
++							Resources: v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++							},
++						},
++					},
++					Containers: []v1.Container{
++						{
++							Name: "c1",
++							Resources: v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("1Gi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++							},
++						},
++					},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"init1": types.NoSwap,
++				"c1":    types.LimitedSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"init1": "0",
++				"c1":    swapForReq("1Gi"),
++			},
++		},
++		{
++			name:          "critical Burstable pod with pod-level resources disables swap",
++			plrEnabled:    true,
++			swapBehavior:  types.LimitedSwap,
++			cgroupVersion: cgroupV2,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "plr-critical", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					Priority: new(int32(2000001000)),
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++						Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("4Gi")},
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"c1": types.NoSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"c1": "0",
++			},
++		},
++		{
++			name:          "NoSwap sets all containers to 0 even when pod-level memory request < limit",
++			plrEnabled:    true,
++			swapBehavior:  types.NoSwap,
++			cgroupVersion: cgroupV2,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "plr-noswap", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++						Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("4Gi")},
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"c1": types.NoSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"c1": "0",
++			},
++		},
++		{
++			name:               "swap controller unavailable on node falls back to NoSwap without Unified swap entry",
++			plrEnabled:         true,
++			swapBehavior:       types.LimitedSwap,
++			cgroupVersion:      cgroupV2,
++			swapDisabledOnNode: true,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "plr-no-swap-ctrl", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++						Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("4Gi")},
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"c1": types.NoSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"c1": "",
++			},
++		},
++		{
++			name:          "cgroup v1 falls back to NoSwap without Unified swap entry",
++			plrEnabled:    true,
++			swapBehavior:  types.LimitedSwap,
++			cgroupVersion: cgroupV1,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "plr-cgroupv1", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++						Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("4Gi")},
++					},
++					Containers: []v1.Container{{Name: "c1"}},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"c1": types.NoSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"c1": "",
++			},
++		},
++		{
++			name:          "PodLevelResources gate disabled falls back to container-level KEP-2400 behavior",
++			plrEnabled:    false,
++			swapBehavior:  types.LimitedSwap,
++			cgroupVersion: cgroupV2,
++			pod: &v1.Pod{
++				ObjectMeta: metav1.ObjectMeta{UID: "plr-disabled", Name: "pod", Namespace: "ns"},
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++						Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("4Gi")},
++					},
++					Containers: []v1.Container{
++						{
++							Name: "c1",
++							Resources: v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("1Gi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("2Gi")},
++							},
++						},
++						{Name: "c2"},
++					},
++				},
++			},
++			expectedBehavior: map[string]types.SwapBehavior{
++				"c1": types.LimitedSwap,
++				"c2": types.NoSwap,
++			},
++			expectedSwapMax: map[string]string{
++				"c1": swapForReq("1Gi"),
++				"c2": "0",
++			},
++		},
++	}
++
++	for _, tc := range tests {
++		t.Run(tc.name, func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.PodLevelResources, tc.plrEnabled)
++			setCgroupVersionDuringTest(tc.cgroupVersion)
++			m.getSwapControllerAvailable = func() bool { return !tc.swapDisabledOnNode }
++			m.memorySwapBehavior = string(tc.swapBehavior)
++
++			checkContainer := func(ctr *v1.Container) {
++				require.Equal(t, tc.expectedBehavior[ctr.Name], m.GetContainerSwapBehavior(tc.pod, ctr), "GetContainerSwapBehavior(%s)", ctr.Name)
++				lcr := m.generateLinuxContainerResources(tCtx, tc.pod, ctr, false)
++				require.Equal(t, tc.expectedSwapMax[ctr.Name], lcr.Unified[cm.Cgroup2MaxSwapFilename], "memory.swap.max(%s)", ctr.Name)
++
++				// Also verify that a synthetic resize container copy (where updatePodContainerResources
++				// populates an omitted container memory limit from pod.Spec.Resources.Limits[memory])
++				// produces the exact same swap behavior and memory.swap.max value.
++				if tc.plrEnabled && tc.pod.Spec.Resources != nil &&
++					!tc.pod.Spec.Resources.Limits.Memory().IsZero() &&
++					ctr.Resources.Limits.Memory().IsZero() {
++					resizedCtr := ctr.DeepCopy()
++					if resizedCtr.Resources.Limits == nil {
++						resizedCtr.Resources.Limits = v1.ResourceList{}
++					}
++					if resizedCtr.Resources.Requests == nil {
++						resizedCtr.Resources.Requests = v1.ResourceList{}
++					}
++					resizedCtr.Resources.Limits[v1.ResourceMemory] = *tc.pod.Spec.Resources.Limits.Memory()
++					resizedCtr.Resources.Requests[v1.ResourceMemory] = *resource.NewQuantity(ctr.Resources.Requests.Memory().Value(), resource.BinarySI)
++					require.Equal(t, tc.expectedBehavior[ctr.Name], m.GetContainerSwapBehavior(tc.pod, resizedCtr), "GetContainerSwapBehavior(resized %s)", ctr.Name)
++					resizedLcr := m.generateLinuxContainerResources(tCtx, tc.pod, resizedCtr, false)
++					require.Equal(t, tc.expectedSwapMax[ctr.Name], resizedLcr.Unified[cm.Cgroup2MaxSwapFilename], "memory.swap.max(resized %s)", ctr.Name)
++				}
++			}
++
++			for i := range tc.pod.Spec.InitContainers {
++				checkContainer(&tc.pod.Spec.InitContainers[i])
++			}
++			for i := range tc.pod.Spec.Containers {
++				checkContainer(&tc.pod.Spec.Containers[i])
++			}
++			for i := range tc.pod.Spec.EphemeralContainers {
++				ec := (*v1.Container)(&tc.pod.Spec.EphemeralContainers[i].EphemeralContainerCommon)
++				checkContainer(ec)
++			}
++		})
++	}
++}
++
+ func TestGenerateUpdatePodSandboxResourcesRequest(t *testing.T) {
+ 	tCtx := ktesting.Init(t)
+ 	_, _, m, err := createTestRuntimeManager(tCtx)
+diff --git a/test/e2e_node/swap_test.go b/test/e2e_node/swap_test.go
+index b39ec1a0028c6..13f44416df176 100644
+--- a/test/e2e_node/swap_test.go
++++ b/test/e2e_node/swap_test.go
+@@ -20,6 +20,7 @@ import (
+ 	"context"
+ 	"fmt"
+ 	"math/big"
++	"os"
+ 	"path/filepath"
+ 	"strconv"
+ 	"strings"
+@@ -27,9 +28,11 @@ import (
+ 
+ 	"k8s.io/kubernetes/pkg/apis/core/v1/helper/qos"
+ 	"k8s.io/kubernetes/pkg/kubelet/apis/config"
++	"k8s.io/kubernetes/pkg/kubelet/cm"
+ 	"k8s.io/kubernetes/test/e2e/feature"
+ 	e2eskipper "k8s.io/kubernetes/test/e2e/framework/skipper"
+ 	imageutils "k8s.io/kubernetes/test/utils/image"
++	"k8s.io/utils/ptr"
+ 
+ 	"github.com/onsi/ginkgo/v2"
+ 	"github.com/onsi/gomega"
+@@ -38,6 +41,7 @@ import (
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/util/rand"
++	"k8s.io/kubernetes/pkg/features"
+ 	"k8s.io/kubernetes/pkg/kubelet/types"
+ 	"k8s.io/kubernetes/test/e2e/framework"
+ 	e2epod "k8s.io/kubernetes/test/e2e/framework/pod"
+@@ -48,6 +52,7 @@ import (
+ const (
+ 	cgroupBasePath                 = "/sys/fs/cgroup/"
+ 	cgroupV2SwapLimitFile          = "memory.swap.max"
++	cgroupV2MaxSwapLimit           = "max"
+ 	cgroupV2swapCurrentUsageFile   = "memory.swap.current"
+ 	cgroupV2MemoryCurrentUsageFile = "memory.current"
+ )
+@@ -355,6 +360,403 @@ var _ = SIGDescribe("Swap", "[LinuxOnly]", ginkgo.Ordered, feature.Swap, framewo
+ 				})
+ 			})
+ 		})
++
++		f.Context("with PodLevelResources", framework.WithFeatureGate(features.PodLevelResources), func() {
++			ginkgo.BeforeEach(func() {
++				e2eskipper.SkipUnlessFeatureGateEnabled(features.PodLevelResources)
++			})
++
++			enableNoSwap := func(ctx context.Context, initialConfig *config.KubeletConfiguration) {
++				initialConfig.MemorySwap.SwapBehavior = string(types.NoSwap)
++			}
++
++			ginkgo.Context("NoSwap", func() {
++				tempSetCurrentKubeletConfig(f, enableNoSwap)
++
++				ginkgo.It("disables swap on pod and container cgroups for pod-level specs while leaving container-only pod cgroup at max", func() {
++					podOnly := getPodLevelSwapTestPod(f.Namespace.Name,
++						&v1.ResourceRequirements{
++							Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++							Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("256Mi")},
++						},
++						nil,
++						[]v1.Container{
++							newSleepingContainer("c1", v1.ResourceRequirements{}),
++							newSleepingContainer("c2", v1.ResourceRequirements{}),
++						},
++					)
++					podOnly = runPodAndWaitUntilScheduled(f, podOnly)
++					if !isPodCgroupV2(f, podOnly) {
++						e2eskipper.Skipf("swap tests require cgroup v2")
++					}
++					expectPodCgroupNoSwap(podOnly)
++					expectContainerNoSwap(f, podOnly, "c1")
++					expectContainerNoSwap(f, podOnly, "c2")
++
++					mixedPod := getPodLevelSwapTestPod(f.Namespace.Name,
++						&v1.ResourceRequirements{
++							Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("256Mi")},
++							Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("512Mi")},
++						},
++						nil,
++						[]v1.Container{
++							newSleepingContainer("c1", v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("256Mi")},
++							}),
++							newSleepingContainer("c2", v1.ResourceRequirements{}),
++						},
++					)
++					mixedPod = runPodAndWaitUntilScheduled(f, mixedPod)
++					expectPodCgroupNoSwap(mixedPod)
++					expectContainerNoSwap(f, mixedPod, "c1")
++					expectContainerNoSwap(f, mixedPod, "c2")
++
++					containerOnlyPod := getPodLevelSwapTestPod(f.Namespace.Name,
++						nil,
++						nil,
++						[]v1.Container{
++							newSleepingContainer("c1", v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("256Mi")},
++							}),
++						},
++					)
++					containerOnlyPod = runPodAndWaitUntilScheduled(f, containerOnlyPod)
++					expectPodCgroupMaxSwap(containerOnlyPod)
++					expectContainerNoSwap(f, containerOnlyPod, "c1")
++				})
++			})
++
++			ginkgo.Context("LimitedSwap", func() {
++				tempSetCurrentKubeletConfig(f, enableLimitedSwap)
++
++				type swapExpectation struct {
++					mode       string // "0", "max", or "proportional"
++					requestMem resource.Quantity
++				}
++
++				ginkgo.DescribeTable("configures pod and container cgroup memory.swap.max",
++					func(podResources *v1.ResourceRequirements, initContainers, containers []v1.Container, expectedPodSwap swapExpectation, expectedContainers map[string]swapExpectation) {
++						pod := getPodLevelSwapTestPod(f.Namespace.Name, podResources, initContainers, containers)
++						pod = runPodAndWaitUntilScheduled(f, pod)
++						if !isPodCgroupV2(f, pod) {
++							e2eskipper.Skipf("swap tests require cgroup v2")
++						}
++						if getSwapCapacity(f, pod).IsZero() {
++							e2eskipper.Skipf("swap is not provisioned on the node")
++						}
++						gomega.Expect(getSwapBehavior()).To(gomega.Equal(string(types.LimitedSwap)))
++
++						switch expectedPodSwap.mode {
++						case "0":
++							expectPodCgroupNoSwap(pod)
++						case "max":
++							expectPodCgroupMaxSwap(pod)
++						case "proportional":
++							expectedSwap := calcSwapForMemoryRequest(f, pod, expectedPodSwap.requestMem.Value())
++							gomega.Expect(expectedSwap).To(gomega.BeNumerically(">", 0))
++							expectPodCgroupLimitedSwap(pod, expectedSwap)
++						}
++
++						for ctrName, exp := range expectedContainers {
++							switch exp.mode {
++							case "0":
++								expectContainerNoSwap(f, pod, ctrName)
++							case "max":
++								expectContainerMaxSwap(f, pod, ctrName)
++							case "proportional":
++								expectedCtrSwap := calcSwapForMemoryRequest(f, pod, exp.requestMem.Value())
++								gomega.Expect(expectedCtrSwap).To(gomega.BeNumerically(">", 0))
++								expectContainerLimitedSwap(f, pod, ctrName, expectedCtrSwap)
++							}
++						}
++					},
++					ginkgo.Entry("Case 1: pod-level resources only sets container swap to max",
++						&v1.ResourceRequirements{
++							Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++							Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("256Mi")},
++						},
++						nil,
++						[]v1.Container{
++							newSleepingContainer("c1", v1.ResourceRequirements{}),
++							newSleepingContainer("c2", v1.ResourceRequirements{}),
++						},
++						swapExpectation{mode: "proportional", requestMem: resource.MustParse("128Mi")},
++						map[string]swapExpectation{
++							"c1": {mode: "max"},
++							"c2": {mode: "max"},
++						},
++					),
++					ginkgo.Entry("Case 2: mixed pod with sum of container requests < pod request",
++						&v1.ResourceRequirements{
++							Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("256Mi")},
++							Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("512Mi")},
++						},
++						nil,
++						[]v1.Container{
++							newSleepingContainer("c1", v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("192Mi")},
++							}),
++							newSleepingContainer("c2", v1.ResourceRequirements{}),
++						},
++						swapExpectation{mode: "proportional", requestMem: resource.MustParse("256Mi")},
++						map[string]swapExpectation{
++							"c1": {mode: "proportional", requestMem: resource.MustParse("128Mi")},
++							"c2": {mode: "max"},
++						},
++					),
++					ginkgo.Entry("Case 3: mixed pod with sum of container requests == pod request",
++						&v1.ResourceRequirements{
++							Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++							Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("256Mi")},
++						},
++						nil,
++						[]v1.Container{
++							newSleepingContainer("c1", v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("192Mi")},
++							}),
++							newSleepingContainer("c2", v1.ResourceRequirements{}),
++						},
++						swapExpectation{mode: "proportional", requestMem: resource.MustParse("128Mi")},
++						map[string]swapExpectation{
++							"c1": {mode: "proportional", requestMem: resource.MustParse("128Mi")},
++							"c2": {mode: "max"},
++						},
++					),
++					ginkgo.Entry("Case 4: container with request == limit opts out inside eligible pod",
++						&v1.ResourceRequirements{
++							Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("256Mi")},
++							Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("512Mi")},
++						},
++						nil,
++						[]v1.Container{
++							newSleepingContainer("c1", v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++							}),
++							newSleepingContainer("c2", v1.ResourceRequirements{}),
++						},
++						swapExpectation{mode: "proportional", requestMem: resource.MustParse("256Mi")},
++						map[string]swapExpectation{
++							"c1": {mode: "0"},
++							"c2": {mode: "max"},
++						},
++					),
++					ginkgo.Entry("Case 5: restartable sidecar and regular containers follow uniform rules",
++						&v1.ResourceRequirements{
++							Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("256Mi")},
++							Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("512Mi")},
++						},
++						[]v1.Container{
++							func() v1.Container {
++								sc := newSleepingContainer("sidecar", v1.ResourceRequirements{
++									Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("64Mi")},
++									Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++								})
++								sc.RestartPolicy = ptr.To(v1.ContainerRestartPolicyAlways)
++								return sc
++							}(),
++						},
++						[]v1.Container{
++							newSleepingContainer("c1", v1.ResourceRequirements{}),
++						},
++						swapExpectation{mode: "proportional", requestMem: resource.MustParse("256Mi")},
++						map[string]swapExpectation{
++							"sidecar": {mode: "proportional", requestMem: resource.MustParse("64Mi")},
++							"c1":      {mode: "max"},
++						},
++					),
++					ginkgo.Entry("Case 6a: Guaranteed pod with pod-level resources disables swap",
++						&v1.ResourceRequirements{
++							Requests: v1.ResourceList{
++								v1.ResourceCPU:    resource.MustParse("200m"),
++								v1.ResourceMemory: resource.MustParse("128Mi"),
++							},
++							Limits: v1.ResourceList{
++								v1.ResourceCPU:    resource.MustParse("200m"),
++								v1.ResourceMemory: resource.MustParse("128Mi"),
++							},
++						},
++						nil,
++						[]v1.Container{
++							newSleepingContainer("c1", v1.ResourceRequirements{}),
++						},
++						swapExpectation{mode: "0"},
++						map[string]swapExpectation{
++							"c1": {mode: "0"},
++						},
++					),
++					ginkgo.Entry("Case 6b: Burstable pod with PodMemoryRequest == PodMemoryLimit disables container swap",
++						&v1.ResourceRequirements{
++							Requests: v1.ResourceList{
++								v1.ResourceCPU:    resource.MustParse("100m"),
++								v1.ResourceMemory: resource.MustParse("256Mi"),
++							},
++							Limits: v1.ResourceList{
++								v1.ResourceCPU:    resource.MustParse("200m"),
++								v1.ResourceMemory: resource.MustParse("256Mi"),
++							},
++						},
++						nil,
++						[]v1.Container{
++							newSleepingContainer("c1", v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("192Mi")},
++							}),
++						},
++						swapExpectation{mode: "0"},
++						map[string]swapExpectation{
++							"c1": {mode: "0"},
++						},
++					),
++					ginkgo.Entry("container-only Burstable pod leaves pod cgroup at max and container without memory at 0",
++						nil,
++						nil,
++						[]v1.Container{
++							newSleepingContainer("c1", v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("256Mi")},
++							}),
++							newSleepingContainer("c2", v1.ResourceRequirements{}),
++						},
++						swapExpectation{mode: "max"},
++						map[string]swapExpectation{
++							"c1": {mode: "proportional", requestMem: resource.MustParse("128Mi")},
++							"c2": {mode: "0"},
++						},
++					),
++					ginkgo.Entry("pod-level CPU only with no memory disables swap on pod and containers",
++						&v1.ResourceRequirements{
++							Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("100m")},
++							Limits:   v1.ResourceList{v1.ResourceCPU: resource.MustParse("200m")},
++						},
++						nil,
++						[]v1.Container{
++							newSleepingContainer("c1", v1.ResourceRequirements{}),
++						},
++						swapExpectation{mode: "0"},
++						map[string]swapExpectation{
++							"c1": {mode: "0"},
++						},
++					),
++					ginkgo.Entry("pod-level CPU limits with container c1 req < lim and c2 unbounded (API-defaulted pod memory request) aggregates pod swap and sets c2 to max",
++						&v1.ResourceRequirements{
++							Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("100m")},
++							Limits:   v1.ResourceList{v1.ResourceCPU: resource.MustParse("200m")},
++						},
++						nil,
++						[]v1.Container{
++							newSleepingContainer("c1", v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("256Mi")},
++							}),
++							newSleepingContainer("c2", v1.ResourceRequirements{}),
++						},
++						swapExpectation{mode: "proportional", requestMem: resource.MustParse("128Mi")},
++						map[string]swapExpectation{
++							"c1": {mode: "proportional", requestMem: resource.MustParse("128Mi")},
++							"c2": {mode: "max"},
++						},
++					),
++					ginkgo.Entry("pod-level CPU limits with c1 req == lim and c2 unbounded (API-defaulted pod memory request) aggregates pod swap, opts out c1, and sets c2 to max",
++						&v1.ResourceRequirements{
++							Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("100m")},
++							Limits:   v1.ResourceList{v1.ResourceCPU: resource.MustParse("200m")},
++						},
++						nil,
++						[]v1.Container{
++							newSleepingContainer("c1", v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++							}),
++							newSleepingContainer("c2", v1.ResourceRequirements{}),
++						},
++						swapExpectation{mode: "proportional", requestMem: resource.MustParse("128Mi")},
++						map[string]swapExpectation{
++							"c1": {mode: "0"},
++							"c2": {mode: "max"},
++						},
++					),
++					ginkgo.Entry("pod-level CPU with single container req == lim disables swap because PodMemoryRequest == PodMemoryLimit",
++						&v1.ResourceRequirements{
++							Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("100m")},
++							Limits:   v1.ResourceList{v1.ResourceCPU: resource.MustParse("200m")},
++						},
++						nil,
++						[]v1.Container{
++							newSleepingContainer("c1", v1.ResourceRequirements{
++								Requests: v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++								Limits:   v1.ResourceList{v1.ResourceMemory: resource.MustParse("128Mi")},
++							}),
++						},
++						swapExpectation{mode: "0"},
++						map[string]swapExpectation{
++							"c1": {mode: "0"},
++						},
++					),
++				)
++
++				ginkgo.It("allows container without container-level resources to use swap bounded by pod-level limit", func() {
++					podClient := e2epod.NewPodClient(f)
++					probePod := runPodAndWaitUntilScheduled(f, getSleepingPod(f.Namespace.Name))
++					if !isPodCgroupV2(f, probePod) {
++						e2eskipper.Skipf("swap tests require cgroup v2")
++					}
++					nodeName := probePod.Spec.NodeName
++					nodeTotalMemory, _ := getMemoryCapacity(f, nodeName)
++					swapCapacity := getSwapCapacity(f, probePod)
++					framework.ExpectNoError(podClient.Delete(context.Background(), probePod.Name, metav1.DeleteOptions{}))
++					if swapCapacity.IsZero() {
++						e2eskipper.Skipf("swap is not provisioned on the node")
++					}
++
++					stressMemAllocSize := multiplyQuantity(divideQuantity(nodeTotalMemory, 1000), 4)
++					stressSize := divideQuantity(nodeTotalMemory, 5)
++					memoryLimit := cloneQuantity(stressSize)
++					memoryLimit.Sub(resource.MustParse("50Mi"))
++					memoryRequest := divideQuantity(memoryLimit, 2)
++
++					stressPod := getStressPod(f, stressSize, stressMemAllocSize)
++					stressPod.Spec.NodeName = nodeName
++					stressPod.Spec.Resources = &v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceMemory: *memoryRequest},
++						Limits:   v1.ResourceList{v1.ResourceMemory: *memoryLimit},
++					}
++					gomega.Expect(qos.GetPodQOS(stressPod)).To(gomega.Equal(v1.PodQOSBurstable))
++
++					stressPod = runPodAndWaitUntilScheduled(f, stressPod)
++					expectContainerMaxSwap(f, stressPod, stressPod.Spec.Containers[0].Name)
++					expectPodCgroupLimitedSwap(stressPod, calcSwapForMemoryRequest(f, stressPod, memoryRequest.Value()))
++
++					minExpectedMemoryUsage := multiplyQuantity(divideQuantity(memoryLimit, 4), 3)
++					gomega.Eventually(func() error {
++						stressPod = getUpdatedPod(f, stressPod)
++						gomega.Expect(stressPod.Status.Phase).To(gomega.Equal(v1.PodRunning), "pod should be running")
++
++						swapUsage, err := getSwapUsage(f, stressPod)
++						if err != nil {
++							return err
++						}
++						memoryUsage, err := getMemoryUsage(f, stressPod)
++						if err != nil {
++							return err
++						}
++						if memoryUsage.Cmp(*minExpectedMemoryUsage) == -1 {
++							return fmt.Errorf("memory usage (%s) is smaller than minimum expected (%s)", memoryUsage.String(), minExpectedMemoryUsage.String())
++						}
++						if swapUsage.IsZero() {
++							return fmt.Errorf("swap usage is zero")
++						}
++						return nil
++					}, 5*time.Minute, 1*time.Second).Should(gomega.Succeed())
++
++					framework.ExpectNoError(podClient.Delete(context.Background(), stressPod.Name, metav1.DeleteOptions{}))
++				})
++			})
++		})
+ 	})
+ })
+ 
+@@ -473,23 +875,7 @@ func expectNoSwap(f *framework.Framework, pod *v1.Pod) {
+ // supports v2 only as v1 shouldn't support LimitedSwap
+ func expectLimitedSwap(f *framework.Framework, pod *v1.Pod, expectedSwapLimit int64) {
+ 	ginkgo.By("expecting limited swap")
+-	swapLimitStr, err := readCgroupFile(f, pod, cgroupV2SwapLimitFile)
+-	framework.ExpectNoError(err)
+-
+-	swapLimit, err := strconv.Atoi(swapLimitStr)
+-	framework.ExpectNoError(err, "cannot convert swap limit to int")
+-
+-	// cgroup values are always aligned w.r.t. the page size, which is usually 4Ki
+-	const cgroupAlignment int64 = 4 * 1024 // 4Ki
+-	const errMsg = "swap limitation is not as expected"
+-
+-	gomega.ExpectWithOffset(1, int64(swapLimit)).To(
+-		gomega.And(
+-			gomega.BeNumerically(">=", expectedSwapLimit-cgroupAlignment),
+-			gomega.BeNumerically("<=", expectedSwapLimit+cgroupAlignment),
+-		),
+-		errMsg,
+-	)
++	expectContainerLimitedSwap(f, pod, pod.Spec.Containers[0].Name, expectedSwapLimit)
+ }
+ 
+ func getSwapCapacity(f *framework.Framework, pod *v1.Pod) *resource.Quantity {
+@@ -516,17 +902,22 @@ func getMemoryCapacity(f *framework.Framework, nodeName string) (memCapacity, us
+ }
+ 
+ func calcSwapForBurstablePod(f *framework.Framework, pod *v1.Pod) int64 {
++	return calcSwapForMemoryRequest(f, pod, pod.Spec.Containers[0].Resources.Requests.Memory().Value())
++}
++
++// calcSwapForMemoryRequest computes expected proportional swap allocation independently
++// of cm.CalcSwapForBurstablePods so the E2E test does not share implementation with the kubelet code under test.
++func calcSwapForMemoryRequest(f *framework.Framework, pod *v1.Pod, memoryRequest int64) int64 {
+ 	gomega.Expect(pod.Spec.NodeName).ToNot(gomega.BeEmpty(), "pod node name is empty")
+ 
+ 	nodeMemoryCapacityQuantity, _ := getMemoryCapacity(f, pod.Spec.NodeName)
+ 	nodeMemoryCapacity := nodeMemoryCapacityQuantity.Value()
+ 	nodeSwapCapacity := getSwapCapacity(f, pod).Value()
+-	containerMemoryRequest := pod.Spec.Containers[0].Resources.Requests.Memory().Value()
+ 
+-	containerMemoryProportion := float64(containerMemoryRequest) / float64(nodeMemoryCapacity)
+-	swapAllocation := containerMemoryProportion * float64(nodeSwapCapacity)
+-	ginkgo.By(fmt.Sprintf("Calculating swap for burstable pods: nodeMemoryCapacity: %d, nodeSwapCapacity: %d, containerMemoryRequest: %d, swapAllocation: %d",
+-		nodeMemoryCapacity, nodeSwapCapacity, containerMemoryRequest, int64(swapAllocation)))
++	memoryProportion := float64(memoryRequest) / float64(nodeMemoryCapacity)
++	swapAllocation := memoryProportion * float64(nodeSwapCapacity)
++	ginkgo.By(fmt.Sprintf("Calculating swap for burstable pods: nodeMemoryCapacity: %d, nodeSwapCapacity: %d, memoryRequest: %d, swapAllocation: %d",
++		nodeMemoryCapacity, nodeSwapCapacity, memoryRequest, int64(swapAllocation)))
+ 	return int64(swapAllocation)
+ }
+ 
+@@ -563,15 +954,117 @@ func multiplyQuantity(quantity *resource.Quantity, multiplier int64) *resource.Q
+ }
+ 
+ func readCgroupFile(f *framework.Framework, pod *v1.Pod, cgroupFile string) (string, error) {
++	return readContainerCgroupFile(f, pod, pod.Spec.Containers[0].Name, cgroupFile)
++}
++
++func readContainerCgroupFile(f *framework.Framework, pod *v1.Pod, containerName, cgroupFile string) (string, error) {
+ 	cgroupPath := filepath.Join(cgroupBasePath, cgroupFile)
+ 
+-	outputStr := e2epod.ExecCommandInContainer(f, pod.Name, pod.Spec.Containers[0].Name, "sh", "-c", "cat "+cgroupPath)
++	outputStr := e2epod.ExecCommandInContainer(f, pod.Name, containerName, "sh", "-c", "cat "+cgroupPath)
+ 	outputStr = strings.TrimSpace(outputStr)
+-	ginkgo.By("cgroup found value: " + outputStr)
++	ginkgo.By(fmt.Sprintf("container %s cgroup %s found value: %s", containerName, cgroupFile, outputStr))
+ 
+ 	return outputStr, nil
+ }
+ 
++func newSleepingContainer(name string, resources v1.ResourceRequirements) v1.Container {
++	return v1.Container{
++		Name:      name,
++		Image:     busyboxImage,
++		Command:   []string{"sleep", "600"},
++		Resources: resources,
++	}
++}
++
++func getPodLevelSwapTestPod(namespace string, podResources *v1.ResourceRequirements, initContainers, containers []v1.Container) *v1.Pod {
++	return &v1.Pod{
++		ObjectMeta: metav1.ObjectMeta{
++			Name:      "plr-swap-test-pod-" + rand.String(5),
++			Namespace: namespace,
++		},
++		Spec: v1.PodSpec{
++			RestartPolicy:                 v1.RestartPolicyAlways,
++			TerminationGracePeriodSeconds: ptr.To[int64](0),
++			Resources:                     podResources,
++			InitContainers:                initContainers,
++			Containers:                    containers,
++		},
++	}
++}
++
++func getPodCgroupHostPath(pod *v1.Pod) string {
++	kubeletCfg, err := getCurrentKubeletConfig(context.Background())
++	framework.ExpectNoError(err, "cannot get kubelet config")
++
++	base := cm.ParseCgroupfsToCgroupName(kubeletCfg.CgroupRoot)
++	if kubeletCfg.CgroupsPerQOS {
++		base = cm.NewCgroupName(base, defaultNodeAllocatableCgroup)
++		switch pod.Status.QOSClass {
++		case v1.PodQOSBurstable:
++			base = cm.NewCgroupName(base, strings.ToLower(string(v1.PodQOSBurstable)))
++		case v1.PodQOSBestEffort:
++			base = cm.NewCgroupName(base, strings.ToLower(string(v1.PodQOSBestEffort)))
++		}
++	}
++	podCgroup := cm.NewCgroupName(base, cm.GetPodCgroupNameSuffix(pod.UID))
++	return filepath.Join(cgroupBasePath, toCgroupFsName(podCgroup))
++}
++
++func readPodCgroupSwapMax(pod *v1.Pod) string {
++	podCgroupPath := getPodCgroupHostPath(pod)
++	data, err := os.ReadFile(filepath.Join(podCgroupPath, cgroupV2SwapLimitFile))
++	framework.ExpectNoError(err, "failed reading pod cgroup memory.swap.max at %s", podCgroupPath)
++	val := strings.TrimSpace(string(data))
++	ginkgo.By(fmt.Sprintf("pod cgroup %s/%s found value: %s", podCgroupPath, cgroupV2SwapLimitFile, val))
++	return val
++}
++
++func expectPodCgroupNoSwap(pod *v1.Pod) {
++	gomega.ExpectWithOffset(1, readPodCgroupSwapMax(pod)).To(gomega.Equal("0"), "pod cgroup memory.swap.max should be zero")
++}
++
++func expectPodCgroupMaxSwap(pod *v1.Pod) {
++	gomega.ExpectWithOffset(1, readPodCgroupSwapMax(pod)).To(gomega.Equal(cgroupV2MaxSwapLimit), "pod cgroup memory.swap.max should be max")
++}
++
++func expectPodCgroupLimitedSwap(pod *v1.Pod, expectedSwapLimit int64) {
++	expectSwapLimitWithinPageTolerance(readPodCgroupSwapMax(pod), expectedSwapLimit, "pod cgroup")
++}
++
++func expectContainerNoSwap(f *framework.Framework, pod *v1.Pod, containerName string) {
++	swapLimit, err := readContainerCgroupFile(f, pod, containerName, cgroupV2SwapLimitFile)
++	gomega.ExpectWithOffset(1, err).ToNot(gomega.HaveOccurred())
++	gomega.ExpectWithOffset(1, swapLimit).To(gomega.Equal("0"), "container %s memory.swap.max should be zero", containerName)
++}
++
++func expectContainerMaxSwap(f *framework.Framework, pod *v1.Pod, containerName string) {
++	swapLimit, err := readContainerCgroupFile(f, pod, containerName, cgroupV2SwapLimitFile)
++	gomega.ExpectWithOffset(1, err).ToNot(gomega.HaveOccurred())
++	gomega.ExpectWithOffset(1, swapLimit).To(gomega.Equal(cgroupV2MaxSwapLimit), "container %s memory.swap.max should be max", containerName)
++}
++
++func expectContainerLimitedSwap(f *framework.Framework, pod *v1.Pod, containerName string, expectedSwapLimit int64) {
++	swapLimitStr, err := readContainerCgroupFile(f, pod, containerName, cgroupV2SwapLimitFile)
++	framework.ExpectNoError(err)
++
++	expectSwapLimitWithinPageTolerance(swapLimitStr, expectedSwapLimit, fmt.Sprintf("container %s", containerName))
++}
++
++func expectSwapLimitWithinPageTolerance(swapLimitStr string, expectedSwapLimit int64, target string) {
++	swapLimit, err := strconv.ParseInt(swapLimitStr, 10, 64)
++	framework.ExpectNoErrorWithOffset(2, err, "cannot parse %s memory.swap.max %q as int64", target, swapLimitStr)
++
++	// cgroup values are always aligned w.r.t. the page size, which is usually 4Ki
++	const cgroupAlignment int64 = 4 * 1024
++	gomega.ExpectWithOffset(2, swapLimit).To(
++		gomega.And(
++			gomega.BeNumerically(">=", expectedSwapLimit-cgroupAlignment),
++			gomega.BeNumerically("<=", expectedSwapLimit+cgroupAlignment),
++		),
++		"%s memory.swap.max is not within page-aligned tolerance of expected swap limit", target,
++	)
++}
++
+ func parseBytesStrToQuantity(bytesStr string) (*resource.Quantity, error) {
+ 	bytesInt, err := strconv.ParseInt(bytesStr, 10, 64)
+ 	if err != nil {
+
+diff --git a/src/ajax.js b/src/ajax.js
+--- a/src/ajax.js
++++ b/src/ajax.js
+@@ -10,3 +10,3 @@
+-	timeout: 0,
++	timeout: 30000,

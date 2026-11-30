@@ -1,0 +1,324 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+index 5aa20d1b520da..bba349d0335d3 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher.go
+@@ -737,9 +737,6 @@ func (c *Cacher) Get(ctx context.Context, key string, opts storage.GetOptions, o
+ 	if err != nil {
+ 		return err
+ 	}
+-	if opts.ResourceVersion == "" {
+-		return storage.NewInternalError(fmt.Errorf("cacher doesn't support consistent Get"))
+-	}
+ 
+ 	objVal, err := conversion.EnforcePtr(objPtr)
+ 	if err != nil {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
+index c1300af6f9065..d387c1ee446a1 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
+@@ -115,10 +115,15 @@ func TestCreateWithKeyExist(t *testing.T) {
+ }
+ 
+ func TestGet(t *testing.T) {
+-	t.Parallel()
+-	ctx, cacher, server, terminate := SetupWithEtcdServer(t)
+-	t.Cleanup(terminate)
+-	storagetesting.RunTestGet(ctx, t, cacher, IncreaseRVFunc(server.V3Client.Client))
++	for _, consistentGetFromCache := range []bool{true, false} {
++		t.Run(fmt.Sprintf("ConsistentGetFromCache=%v", consistentGetFromCache), func(t *testing.T) {
++			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.ConsistentGetFromCache, consistentGetFromCache)
++			ForceRequestWatchProgressSupport(t)
++			ctx, cacher, server, terminate := SetupWithEtcdServer(t)
++			t.Cleanup(terminate)
++			storagetesting.RunTestGet(ctx, t, cacher, IncreaseRVFunc(server.V3Client.Client))
++		})
++	}
+ }
+ 
+ func TestDeleteOnce(t *testing.T) {
+@@ -498,6 +503,10 @@ type cacherWithPrefixTransformer struct {
+ 	transformer *swappablePrefixTransformer
+ }
+ 
++func (c *cacherWithPrefixTransformer) UnderlyingStorage() storage.Interface {
++	return c.storage
++}
++
+ func (c *cacherWithPrefixTransformer) UpdatePrefixTransformer(modifier storagetesting.PrefixTransformerModifier) func() {
+ 	c.transformer.mu.Lock()
+ 	orig := c.transformer.inner
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+index e3e98bae584c6..cd262cca907b9 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_whitebox_test.go
+@@ -398,12 +398,15 @@ func mustAtoi(s string) int {
+ func TestConsistentReadFallback(t *testing.T) {
+ 	tcs := []struct {
+ 		name                string
++		getOnly             bool
++		notFound            bool
+ 		skipStorageFallback bool
+ 		watchCacheRV        string
+ 		storageRV           string
+ 		fallbackError       bool
+ 
+ 		expectError             bool
++		expectNotFound          bool
+ 		expectTooManyRequests   bool
+ 		expectRV                string
+ 		expectBlock             bool
+@@ -420,6 +423,21 @@ func TestConsistentReadFallback(t *testing.T) {
+ # HELP apiserver_watch_cache_consistent_read_total [ALPHA] Counter for consistent reads from cache.
+ # TYPE apiserver_watch_cache_consistent_read_total counter
+ apiserver_watch_cache_consistent_read_total{fallback="false", group="", resource="pods", success="true"} 1
++`,
++		},
++		{
++			name:                    "Success NotFound",
++			getOnly:                 true,
++			notFound:                true,
++			watchCacheRV:            "42",
++			storageRV:               "42",
++			expectError:             true,
++			expectNotFound:          true,
++			expectRequestsToStorage: 1,
++			expectMetric: `
++# HELP apiserver_watch_cache_consistent_read_total [ALPHA] Counter for consistent reads from cache.
++# TYPE apiserver_watch_cache_consistent_read_total counter
++apiserver_watch_cache_consistent_read_total{fallback="false", group="", resource="pods", success="true"} 1
+ `,
+ 		},
+ 		{
+@@ -433,6 +451,22 @@ apiserver_watch_cache_consistent_read_total{fallback="false", group="", resource
+ # HELP apiserver_watch_cache_consistent_read_total [ALPHA] Counter for consistent reads from cache.
+ # TYPE apiserver_watch_cache_consistent_read_total counter
+ apiserver_watch_cache_consistent_read_total{fallback="true", group="", resource="pods", success="true"} 1
++`,
++		},
++		{
++			name:                    "Fallback NotFound",
++			getOnly:                 true,
++			notFound:                true,
++			watchCacheRV:            "2",
++			storageRV:               "42",
++			expectError:             true,
++			expectNotFound:          true,
++			expectBlock:             true,
++			expectRequestsToStorage: 2,
++			expectMetric: `
++# HELP apiserver_watch_cache_consistent_read_total [ALPHA] Counter for consistent reads from cache.
++# TYPE apiserver_watch_cache_consistent_read_total counter
++apiserver_watch_cache_consistent_read_total{fallback="true", group="", resource="pods", success="true"} 1
+ `,
+ 		},
+ 		{
+@@ -468,9 +502,15 @@ apiserver_watch_cache_consistent_read_total{fallback="skipped", group="", resour
+ 
+ 	for _, tc := range tcs {
+ 		t.Run(tc.name, func(t *testing.T) {
+-			t.Run("GetList", func(t *testing.T) {
++			if !tc.getOnly {
++				t.Run("GetList", func(t *testing.T) {
++					delegator, fakeClock, requestToStorageCount, registry := setupConsistentReadFallback(t, tc.watchCacheRV, tc.storageRV, tc.fallbackError, tc.skipStorageFallback)
++					testConsistentListFallback(t, delegator, fakeClock, requestToStorageCount, registry, tc.expectRV, tc.expectBlock, tc.expectError, tc.expectTooManyRequests, tc.expectRequestsToStorage, tc.expectMetric)
++				})
++			}
++			t.Run("Get", func(t *testing.T) {
+ 				delegator, fakeClock, requestToStorageCount, registry := setupConsistentReadFallback(t, tc.watchCacheRV, tc.storageRV, tc.fallbackError, tc.skipStorageFallback)
+-				testConsistentListFallback(t, delegator, fakeClock, requestToStorageCount, registry, tc.expectRV, tc.expectBlock, tc.expectError, tc.expectTooManyRequests, tc.expectRequestsToStorage, tc.expectMetric)
++				testConsistentGetFallback(t, delegator, fakeClock, requestToStorageCount, registry, tc.notFound, tc.expectRV, tc.expectBlock, tc.expectError, tc.expectNotFound, tc.expectTooManyRequests, tc.expectRequestsToStorage, tc.expectMetric)
+ 			})
+ 		})
+ 	}
+@@ -479,6 +519,7 @@ apiserver_watch_cache_consistent_read_total{fallback="skipped", group="", resour
+ func setupConsistentReadFallback(t *testing.T, watchCacheRV, storageRV string, fallbackError, skipStorageFallback bool) (*CacheDelegator, *testingclock.FakeClock, *int, k8smetrics.KubeRegistry) {
+ 	t.Helper()
+ 	ForceRequestWatchProgressSupport(t)
++	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.ConsistentGetFromCache, true)
+ 	if skipStorageFallback {
+ 		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.ConsistentListFromCacheSkipTimeoutFallback, true)
+ 	}
+@@ -530,6 +571,24 @@ func setupConsistentReadFallback(t *testing.T, watchCacheRV, storageRV string, f
+ 		podList.ResourceVersion = storageRV
+ 		return nil
+ 	}
++	backingStorage.GetFn = func(_ context.Context, key string, opts storage.GetOptions, objPtr runtime.Object) error {
++		requestToStorageCount += 1
++		if fallbackError {
++			return errDummy
++		}
++		if key != "/pods/ns/pod1" {
++			return storage.NewKeyNotFoundError(key, int64(mustAtoi(storageRV)))
++		}
++		pod := objPtr.(*example.Pod)
++		*pod = example.Pod{
++			ObjectMeta: metav1.ObjectMeta{
++				Name:            "pod1",
++				Namespace:       "ns",
++				ResourceVersion: storageRV,
++			},
++		}
++		return nil
++	}
+ 	backingStorage.GetRVFn = func(_ context.Context) (uint64, error) {
+ 		requestToStorageCount += 1
+ 		rv, err := strconv.Atoi(storageRV)
+@@ -542,6 +601,28 @@ func setupConsistentReadFallback(t *testing.T, watchCacheRV, storageRV string, f
+ }
+ 
+ func testConsistentListFallback(t *testing.T, delegator *CacheDelegator, fakeClock *testingclock.FakeClock, requestToStorageCount *int, registry k8smetrics.KubeRegistry, expectRV string, expectBlock, expectError, expectTooManyRequests bool, expectRequestsToStorage int, expectMetric string) {
++	t.Helper()
++	testConsistentReadFallback(t, fakeClock, requestToStorageCount, registry, func() (string, error) {
++		result := &example.PodList{}
++		err := delegator.GetList(context.TODO(), "/pods/ns", storage.ListOptions{ResourceVersion: "", Recursive: true}, result)
++		return result.ResourceVersion, err
++	}, expectRV, expectBlock, expectError, false, expectTooManyRequests, expectRequestsToStorage, expectMetric)
++}
++
++func testConsistentGetFallback(t *testing.T, delegator *CacheDelegator, fakeClock *testingclock.FakeClock, requestToStorageCount *int, registry k8smetrics.KubeRegistry, notFound bool, expectRV string, expectBlock, expectError, expectNotFound, expectTooManyRequests bool, expectRequestsToStorage int, expectMetric string) {
++	t.Helper()
++	key := "/pods/ns/pod1"
++	if notFound {
++		key = "/pods/ns/missing"
++	}
++	testConsistentReadFallback(t, fakeClock, requestToStorageCount, registry, func() (string, error) {
++		result := &example.Pod{}
++		err := delegator.Get(context.TODO(), key, storage.GetOptions{ResourceVersion: ""}, result)
++		return result.ResourceVersion, err
++	}, expectRV, expectBlock, expectError, expectNotFound, expectTooManyRequests, expectRequestsToStorage, expectMetric)
++}
++
++func testConsistentReadFallback(t *testing.T, fakeClock *testingclock.FakeClock, requestToStorageCount *int, registry k8smetrics.KubeRegistry, readFn func() (string, error), expectRV string, expectBlock, expectError, expectNotFound, expectTooManyRequests bool, expectRequestsToStorage int, expectMetric string) {
+ 	t.Helper()
+ 	ctx, clockStepCancelFn := context.WithTimeout(context.TODO(), time.Minute)
+ 	defer clockStepCancelFn()
+@@ -562,18 +643,20 @@ func testConsistentListFallback(t *testing.T, delegator *CacheDelegator, fakeClo
+ 	}
+ 
+ 	start := fakeClock.Now()
+-	result := &example.PodList{}
+-	err := delegator.GetList(context.TODO(), "/pods/ns", storage.ListOptions{ResourceVersion: "", Recursive: true}, result)
++	gotRV, err := readFn()
+ 	clockStepCancelFn()
+ 	duration := fakeClock.Since(start)
+ 	if (err != nil) != expectError {
+ 		t.Fatalf("Unexpected error err: %v", err)
+ 	}
++	if expectNotFound && !storage.IsNotFound(err) {
++		t.Fatalf("Unexpected error, got: %v, want NotFound", err)
++	}
+ 	if expectTooManyRequests && !apierrors.IsTooManyRequests(err) {
+ 		t.Fatalf("Unexpected error, got: %v, want TooManyRequests", err)
+ 	}
+-	if result.ResourceVersion != expectRV {
+-		t.Fatalf("Unexpected List response RV, got: %q, want: %q", result.ResourceVersion, expectRV)
++	if gotRV != expectRV {
++		t.Fatalf("Unexpected response RV, got: %q, want: %q", gotRV, expectRV)
+ 	}
+ 	if *requestToStorageCount != expectRequestsToStorage {
+ 		t.Fatalf("Unexpected number of requests to storage, got: %d, want: %d", *requestToStorageCount, expectRequestsToStorage)
+@@ -782,7 +865,7 @@ func TestGetCacheBypass(t *testing.T) {
+ 			name:                   "ConsistentGetFromCache=true,RequestWatchProgress=true",
+ 			consistentGetFromCache: true,
+ 			watchProgressSupported: true,
+-			expectConsistentBypass: true,
++			expectConsistentBypass: false,
+ 		},
+ 		{
+ 			name:                   "ConsistentGetFromCache=true,RequestWatchProgress=false",
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
+index 4450749e06cfb..f860af3d7ff74 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
+@@ -153,24 +153,44 @@ func (c *CacheDelegator) Watch(ctx context.Context, key string, opts storage.Lis
+ }
+ 
+ func (c *CacheDelegator) Get(ctx context.Context, key string, opts storage.GetOptions, objPtr runtime.Object) error {
+-	if opts.ResourceVersion == "" {
+-		// If resourceVersion is not specified, serve it from underlying
+-		// storage (for backward compatibility).
+-		return c.storage.Get(ctx, key, opts, objPtr)
++	consistentRead := opts.ResourceVersion == ""
++	if consistentRead {
++		canServeGetFromCache := utilfeature.DefaultFeatureGate.Enabled(features.ConsistentGetFromCache) && delegator.ConsistentReadSupported()
++		if !canServeGetFromCache {
++			return c.storage.Get(ctx, key, opts, objPtr)
++		}
+ 	}
+-
+ 	if !c.cacher.Ready() {
+ 		// If Cache is not initialized, delegator Get requests to storage
+ 		// as described in https://kep.k8s.io/4568
+ 		return c.storage.Get(ctx, key, opts, objPtr)
+ 	}
+-	// If resourceVersion is specified, serve it from cache.
+-	// It's guaranteed that the returned value is at least that
+-	// fresh as the given resourceVersion.
+ 	if _, err := c.cacher.versioner.ParseResourceVersion(opts.ResourceVersion); err != nil {
+ 		return err
+ 	}
+-	return c.cacher.Get(ctx, key, opts, objPtr)
++	err := c.cacher.Get(ctx, key, opts, objPtr)
++	if consistentRead {
++		success := "true"
++		fallback := "false"
++		if err != nil {
++			// IsTooLargeResourceVersion occurs when the requested RV is higher than cache's current RV
++			// and cache hasn't caught up within the timeout period.
++			if storage.IsTooLargeResourceVersion(err) {
++				if utilfeature.DefaultFeatureGate.Enabled(features.ConsistentListFromCacheSkipTimeoutFallback) {
++					fallback = "skipped"
++					err = errors.NewTooManyRequests(err.Error(), resourceVersionTooHighRetrySeconds)
++				} else {
++					fallback = "true"
++					err = c.storage.Get(ctx, key, opts, objPtr)
++				}
++			}
++			if err != nil && !storage.IsNotFound(err) {
++				success = "false"
++			}
++		}
++		metrics.ConsistentReadTotal.WithLabelValues(c.cacher.groupResource.Group, c.cacher.groupResource.Resource, success, fallback).Add(1)
++	}
++	return err
+ }
+ 
+ func (c *CacheDelegator) GetList(ctx context.Context, key string, opts storage.ListOptions, listObj runtime.Object) error {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go b/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go
+index 043cdbb063ef4..b2c2ce288e0f0 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go
+@@ -282,6 +282,10 @@ type storeWithPrefixTransformer struct {
+ 	*store
+ }
+ 
++func (s *storeWithPrefixTransformer) UnderlyingStorage() storage.Interface {
++	return s.store
++}
++
+ func (s *storeWithPrefixTransformer) UpdatePrefixTransformer(modifier storagetesting.PrefixTransformerModifier) func() {
+ 	originalTransformer := s.transformer.(*storagetesting.PrefixTransformer)
+ 	transformer := *originalTransformer
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go
+index e2def27e72c82..0140a51b6a34b 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go
+@@ -3980,6 +3980,7 @@ type PrefixTransformerModifier func(*PrefixTransformer) value.Transformer
+ type InterfaceWithPrefixTransformer interface {
+ 	storage.Interface
+ 
++	UnderlyingStorage() storage.Interface
+ 	UpdatePrefixTransformer(PrefixTransformerModifier) func()
+ }
+ 
+@@ -6350,8 +6351,8 @@ func runOptimisticConcurrencyOp(ctx context.Context, t *testing.T, store Interfa
+ 	if revertTransformer != nil {
+ 		revertTransformer()
+ 		if !isDelete {
+-			// Stored bytes now carry the rotated prefix and cannot be read with the original prefix alone.
+-			require.True(t, storage.IsInternalError(store.Get(ctx, key, storage.GetOptions{}, &example.Pod{})))
++			// Stored bytes now carry the rotated prefix and cannot be read from underlying storage with the original prefix alone.
++			require.True(t, storage.IsInternalError(store.UnderlyingStorage().Get(ctx, key, storage.GetOptions{}, &example.Pod{})))
+ 		}
+ 	}
+ }

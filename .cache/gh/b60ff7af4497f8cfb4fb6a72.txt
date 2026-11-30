@@ -1,0 +1,151 @@
+diff --git a/pkg/scheduler/framework/plugins/dynamicresources/allocateddevices.go b/pkg/scheduler/framework/plugins/dynamicresources/allocateddevices.go
+index 8f44f0afa69ed..769cd906fb47a 100644
+--- a/pkg/scheduler/framework/plugins/dynamicresources/allocateddevices.go
++++ b/pkg/scheduler/framework/plugins/dynamicresources/allocateddevices.go
+@@ -95,15 +95,11 @@ func (a *allocatedDevices) get() (sets.Set[structured.DeviceID], int64) {
+ 	return a.ids.Clone(), a.revision
+ }
+ 
+-func (a *allocatedDevices) getSharedDeviceIDs() (sets.Set[structured.DeviceID], int64) {
++func (a *allocatedDevices) getSharedDeviceIDs() (sets.Set[structured.SharedDeviceID], int64) {
+ 	a.mutex.RLock()
+ 	defer a.mutex.RUnlock()
+ 
+-	result := make(sets.Set[structured.DeviceID], a.shareIDs.Len())
+-	for sharedDeviceID := range a.shareIDs {
+-		result.Insert(sharedDeviceID.GetDeviceID())
+-	}
+-	return result, a.revision
++	return a.shareIDs.Clone(), a.revision
+ }
+ 
+ // getCapacities returns an error instead of the capacities if some allocated claim
+diff --git a/pkg/scheduler/framework/plugins/dynamicresources/dra_manager.go b/pkg/scheduler/framework/plugins/dynamicresources/dra_manager.go
+index 13b6cbccead5c..75dbdf5141d8d 100644
+--- a/pkg/scheduler/framework/plugins/dynamicresources/dra_manager.go
++++ b/pkg/scheduler/framework/plugins/dynamicresources/dra_manager.go
+@@ -380,7 +380,7 @@ func (c *claimTracker) GatherAllocatedState() (s *structured.AllocatedState, err
+ 	enabledConsumableCapacity := utilfeature.DefaultFeatureGate.Enabled(features.DRAConsumableCapacity)
+ 
+ 	allocated, revision1 := c.allocatedDevices.get()
+-	allocatedSharedDeviceIDs, revision2 := c.allocatedDevices.getSharedDeviceIDs()
++	allocatedShares, revision2 := c.allocatedDevices.getSharedDeviceIDs()
+ 	aggregatedCapacity, revision3, err := c.allocatedDevices.getCapacities()
+ 	if err != nil {
+ 		return nil, err
+@@ -391,6 +391,11 @@ func (c *claimTracker) GatherAllocatedState() (s *structured.AllocatedState, err
+ 		return nil, errClaimTrackerConcurrentModification
+ 	}
+ 
++	allocatedSharedDeviceIDs := sets.New[structured.DeviceID]()
++	for id := range allocatedShares {
++		allocatedSharedDeviceIDs.Insert(id.GetDeviceID())
++	}
++
+ 	if !enabledConsumableCapacity {
+ 		// When the DRAConsumableCapacity feature is disabled, we fall back to the legacy
+ 		// dedicated device allocation model.
+@@ -410,6 +415,13 @@ func (c *claimTracker) GatherAllocatedState() (s *structured.AllocatedState, err
+ 		AggregatedCapacity:       aggregatedCapacity,
+ 	}
+ 
++	// A persisted allocation can remain in flight while PreBind waits for binding
++	// conditions. Its capacity is already included in the cached totals.
++	isCachedShare := func(result resourceapi.DeviceRequestAllocationResult) bool {
++		id := structured.MakeDeviceID(result.Driver, result.Pool, result.Device)
++		return result.ShareID != nil && allocatedShares.Has(structured.MakeSharedDeviceID(id, result.ShareID))
++	}
++
+ 	// Whatever is in flight also has to be checked.
+ 	var inFlightErr error
+ 	structured.AddToAllocatedState(state,
+@@ -420,7 +432,13 @@ func (c *claimTracker) GatherAllocatedState() (s *structured.AllocatedState, err
+ 						return
+ 					}
+ 				}
+-				if !yield(inFlight.claim.Status.Allocation) {
++				allocation := inFlight.claim.Status.Allocation
++				if enabledConsumableCapacity && allocation != nil && slices.ContainsFunc(allocation.Devices.Results, isCachedShare) {
++					filtered := *allocation
++					filtered.Devices.Results = slices.DeleteFunc(slices.Clone(allocation.Devices.Results), isCachedShare)
++					allocation = &filtered
++				}
++				if !yield(allocation) {
+ 					return
+ 				}
+ 			}
+diff --git a/pkg/scheduler/framework/plugins/dynamicresources/dra_manager_test.go b/pkg/scheduler/framework/plugins/dynamicresources/dra_manager_test.go
+index 71471d004c350..350068f413d23 100644
+--- a/pkg/scheduler/framework/plugins/dynamicresources/dra_manager_test.go
++++ b/pkg/scheduler/framework/plugins/dynamicresources/dra_manager_test.go
+@@ -331,6 +331,16 @@ func testGatherAllocatedStateConsumedCapacity(tCtx ktesting.TContext) {
+ 			allocated:    []*resourceapi.ResourceClaim{valid, otherValid},
+ 			expectMemory: "6",
+ 		},
++		"cached-and-in-flight": {
++			allocated:    []*resourceapi.ResourceClaim{valid},
++			inFlight:     []*resourceapi.ResourceClaim{valid},
++			expectMemory: "5",
++		},
++		"cached-and-in-flight-with-distinct-shares": {
++			allocated:    []*resourceapi.ResourceClaim{valid, otherValid},
++			inFlight:     []*resourceapi.ResourceClaim{valid, small},
++			expectMemory: "8",
++		},
+ 		"negative-alone": {
+ 			allocated: []*resourceapi.ResourceClaim{negative},
+ 			expectErr: "claim default/negative, device driver.example.com/pool-0/device-0: consumed capacity \"memory\" must not be negative, got -2",
+diff --git a/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources_test.go b/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources_test.go
+index 3e2721ff57fb5..86ed009cc8b8c 100644
+--- a/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources_test.go
++++ b/pkg/scheduler/framework/plugins/dynamicresources/dynamicresources_test.go
+@@ -1334,6 +1334,49 @@ type testPluginCase struct {
+ 	metrics          func(ktesting.TContext, compbasemetrics.Gatherer)
+ }
+ 
++// TestConsumedCapacityPreBindHandoff checks that a second claim fits before,
++// during, and after the first allocation moves from pending to persisted.
++// PreBind can defer pending-allocation cleanup while waiting for binding conditions.
++func TestConsumedCapacityPreBindHandoff(t *testing.T) {
++	testConsumedCapacityPreBindHandoff(ktesting.Init(t))
++}
++
++func testConsumedCapacityPreBindHandoff(tCtx ktesting.TContext) {
++	featuregatetesting.SetFeatureGateDuringTest(tCtx, utilfeature.DefaultFeatureGate, features.DRAConsumableCapacity, true)
++	first, second := pendingClaim.DeepCopy(), pendingClaim2.DeepCopy()
++	for _, claim := range []*resourceapi.ResourceClaim{first, second} {
++		claim.Spec.Devices.Requests[0].Exactly.Capacity = &resourceapi.CapacityRequirements{Requests: map[resourceapi.QualifiedName]apiresource.Quantity{"shares": apiresource.MustParse("2")}}
++	}
++	tc := setup(tCtx, nil, []*v1.Node{workerNode}, []*resourceapi.ResourceClaim{first, second}, []*resourceapi.DeviceClass{deviceClass}, nil, []apiruntime.Object{workerNodeSliceWithShares.DeepCopy()}, feature.NewSchedulerFeaturesFromGates(utilfeature.DefaultFeatureGate), false, nil)
++	secondPod := podWithClaimName.DeepCopy()
++	secondPod.Name += "-second"
++	secondPod.UID += "-second"
++	secondPod.Spec.ResourceClaims[0].ResourceClaimName = &claimName2
++	filter := func(pod *v1.Pod) (fwk.CycleState, *fwk.Status) {
++		state := framework.NewCycleState()
++		_, status := tc.p.PreFilter(tCtx, state, pod, tc.nodeInfos)
++		require.True(tCtx, status.IsSuccess(), "PreFilter: %v", status)
++		return state, tc.p.Filter(tCtx, state, pod, tc.nodeInfos[0])
++	}
++	cycle, status := filter(podWithClaimName)
++	require.True(tCtx, status.IsSuccess())
++	require.True(tCtx, tc.p.Reserve(tCtx, cycle, podWithClaimName, nodeName).IsSuccess())
++	_, status = filter(secondPod)
++	require.True(tCtx, status.IsSuccess(), "one pending allocation consumes two of four shares: %v", status)
++	state, err := getStateData(cycle)
++	require.NoError(tCtx, err)
++	// PreBind may wait for binding conditions after persisting the allocation.
++	persisted, cleanup, err := tc.p.bindClaim(tCtx, state, 0, podWithClaimName, nodeName)
++	require.NoError(tCtx, err)
++	require.NotNil(tCtx, persisted.Status.Allocation)
++	require.NotNil(tCtx, cleanup)
++	_, status = filter(secondPod)
++	require.True(tCtx, status.IsSuccess(), "the persisted allocation must not be counted again while still pending: %v", status)
++	cleanup()
++	_, status = filter(secondPod)
++	require.True(tCtx, status.IsSuccess(), "the persisted allocation remains counted once after cleanup: %v", status)
++}
++
+ func TestPlugin(t *testing.T) {
+ 	testPlugin(ktesting.Init(t))
+ }

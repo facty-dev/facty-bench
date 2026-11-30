@@ -1,0 +1,2557 @@
+diff --git a/pkg/kubelet/allocation/state/checkpoint_test.go b/pkg/kubelet/allocation/state/checkpoint_test.go
+index d4c8d0aec5664..931c91a4b8e00 100644
+--- a/pkg/kubelet/allocation/state/checkpoint_test.go
++++ b/pkg/kubelet/allocation/state/checkpoint_test.go
+@@ -58,7 +58,7 @@ func TestCheckpointV2_RoundTrip(t *testing.T) {
+ 		t.Run(tt.name, func(t *testing.T) {
+ 			given := tt.list.DeepCopy()
+ 
+-			cp, err := NewCheckpointV2(tt.list)
++			cp, err := NewCheckpointV2(tt.list, false)
+ 			require.NoError(t, err)
+ 			assert.Equal(t, checkpointVersionV2, cp.Version)
+ 			requireNoDiff(t, given, tt.list, "change to the list passed to NewCheckpointV2")
+@@ -89,7 +89,7 @@ func TestCheckpointV2_DeterministicEncoding(t *testing.T) {
+ 		for _, uid := range order {
+ 			list.Items = append(list.Items, newFullPod(types.UID(string(uid))))
+ 		}
+-		cp, err := NewCheckpointV2(list)
++		cp, err := NewCheckpointV2(list, false)
+ 		require.NoError(t, err)
+ 		return cp
+ 	}
+@@ -186,7 +186,7 @@ func TestCheckpointV2_LegacyEntries(t *testing.T) {
+ 	}
+ 	for _, tt := range tests {
+ 		t.Run(tt.name, func(t *testing.T) {
+-			cp, err := NewCheckpointV2(&v1.PodList{Items: tt.pods})
++			cp, err := NewCheckpointV2(&v1.PodList{Items: tt.pods}, false)
+ 			require.NoError(t, err)
+ 			file, err := cp.MarshalCheckpoint()
+ 			require.NoError(t, err)
+@@ -205,7 +205,7 @@ func TestCheckpointV2_RollForwardAfterRollback(t *testing.T) {
+ 		Containers:     []v1.Container{container("app", "250m", "256Mi")},
+ 		Resources:      new(requirements("500m", "512Mi")),
+ 		Volumes:        []v1.Volume{emptyDirVolume("mem", v1.StorageMediumMemory, quantity("64Mi"))},
+-	})}})
++	})}}, false)
+ 	require.NoError(t, err)
+ 	v2File, err := cp.MarshalCheckpoint()
+ 	require.NoError(t, err)
+diff --git a/pkg/kubelet/allocation/state/checkpoint_v1.go b/pkg/kubelet/allocation/state/checkpoint_v1.go
+index 8a11f663766db..fc024029216a1 100644
+--- a/pkg/kubelet/allocation/state/checkpoint_v1.go
++++ b/pkg/kubelet/allocation/state/checkpoint_v1.go
+@@ -130,8 +130,9 @@ func migrateV1ToV2(data string) (*v1.PodList, error) {
+ // The result is a superset of what V1 recorded (V1 skipped, for example, non-resizable containers),
+ // which V1 readers tolerate because they only look entries up by name. Non-memory emptyDir volumes
+ // and volumes without a size limit are left out, since legacy kubelet only stored sizeLimits for
+-// memory-backed volumes and dereferences the stored limit.
+-func podListToV1Entries(podList *v1.PodList) PodResourceInfoMap {
++// memory-backed volumes and dereferences the stored limit. Pod-level resources are left out if
++// omitPodLevelResources is set.
++func podListToV1Entries(podList *v1.PodList, omitPodLevelResources bool) PodResourceInfoMap {
+ 	entries := make(PodResourceInfoMap, len(podList.Items))
+ 	for _, pod := range podList.Items {
+ 		info := PodResourceInfo{
+@@ -146,7 +147,7 @@ func podListToV1Entries(podList *v1.PodList) PodResourceInfoMap {
+ 		for _, c := range pod.Spec.EphemeralContainers {
+ 			info.ContainerResources[c.Name] = *c.Resources.DeepCopy()
+ 		}
+-		if pod.Spec.Resources != nil {
++		if pod.Spec.Resources != nil && !omitPodLevelResources {
+ 			info.PodLevelResources = pod.Spec.Resources.DeepCopy()
+ 		}
+ 		for _, vol := range pod.Spec.Volumes {
+diff --git a/pkg/kubelet/allocation/state/checkpoint_v2.go b/pkg/kubelet/allocation/state/checkpoint_v2.go
+index b36a6cc72dedb..f2b8ade2283f3 100644
+--- a/pkg/kubelet/allocation/state/checkpoint_v2.go
++++ b/pkg/kubelet/allocation/state/checkpoint_v2.go
+@@ -45,8 +45,10 @@ type CheckpointData struct {
+ }
+ 
+ // NewCheckpointV2 creates a V2 checkpoint holding the given pods, along with their legacy V1
+-// representation for rollbacks.
+-func NewCheckpointV2(podList *v1.PodList) (*Checkpoint, error) {
++// representation for rollbacks, which leaves out the pod-level resources if omitV1PodLevelResources
++// is set.
++// TODO: Remove omitV1PodLevelResources in v1.39 when the V1 checkpoint format is no longer supported.
++func NewCheckpointV2(podList *v1.PodList, omitV1PodLevelResources bool) (*Checkpoint, error) {
+ 	if podList == nil {
+ 		podList = &v1.PodList{}
+ 	}
+@@ -70,7 +72,7 @@ func NewCheckpointV2(podList *v1.PodList) (*Checkpoint, error) {
+ 
+ 	data, err := json.Marshal(CheckpointData{
+ 		PodListProto: protoBytes,
+-		Entries:      podListToV1Entries(sorted),
++		Entries:      podListToV1Entries(sorted, omitV1PodLevelResources),
+ 	})
+ 	if err != nil {
+ 		return nil, fmt.Errorf("failed to serialize checkpoint data: %w", err)
+diff --git a/pkg/kubelet/allocation/state/state_checkpoint.go b/pkg/kubelet/allocation/state/state_checkpoint.go
+index 93a4dccad485b..8655890090e68 100644
+--- a/pkg/kubelet/allocation/state/state_checkpoint.go
++++ b/pkg/kubelet/allocation/state/state_checkpoint.go
+@@ -43,10 +43,25 @@ type stateCheckpoint struct {
+ 	checkpointManager checkpointmanager.CheckpointManager
+ 	checkpointName    string
+ 	lastChecksum      checksum.Checksum
++	// omitV1PodLevelResources leaves the pod-level resources out of the legacy V1 representation.
++	// TODO: Remove in v1.39 when the V1 checkpoint format is no longer supported.
++	omitV1PodLevelResources bool
+ }
+ 
+ // NewStateCheckpoint creates new State for keeping track of pod resource information with checkpoint backend
+ func NewStateCheckpoint(logger klog.Logger, stateDir, checkpointName string, maskFn func(*v1.Pod)) (State, error) {
++	return newStateCheckpoint(logger, stateDir, checkpointName, maskFn, false)
++}
++
++// NewActuatedStateCheckpoint is NewStateCheckpoint for the actuated state, whose pod-level
++// resources are the effective resources of the pod cgroup. A kubelet that only reads the legacy V1
++// representation would take them for explicit pod-level resources, so they are left out of it.
++// TODO: Remove in v1.39 when the V1 checkpoint format is no longer supported.
++func NewActuatedStateCheckpoint(logger klog.Logger, stateDir, checkpointName string, maskFn func(*v1.Pod)) (State, error) {
++	return newStateCheckpoint(logger, stateDir, checkpointName, maskFn, true)
++}
++
++func newStateCheckpoint(logger klog.Logger, stateDir, checkpointName string, maskFn func(*v1.Pod), omitV1PodLevelResources bool) (State, error) {
+ 	checkpointManager, err := checkpointmanager.NewCheckpointManager(stateDir)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("failed to initialize checkpoint manager for pod resource information tracking: %w", err)
+@@ -60,10 +75,11 @@ func NewStateCheckpoint(logger klog.Logger, stateDir, checkpointName string, mas
+ 	}
+ 
+ 	stateCheckpoint := &stateCheckpoint{
+-		cache:             newStateMemory(logger, pods, maskFn),
+-		checkpointManager: checkpointManager,
+-		checkpointName:    checkpointName,
+-		lastChecksum:      checksum,
++		cache:                   newStateMemory(logger, pods, maskFn),
++		checkpointManager:       checkpointManager,
++		checkpointName:          checkpointName,
++		lastChecksum:            checksum,
++		omitV1PodLevelResources: omitV1PodLevelResources,
+ 	}
+ 
+ 	if migrated {
+@@ -113,7 +129,7 @@ func (sc *stateCheckpoint) storeState(logger klog.Logger) error {
+ 	// The cache is not locked while the pods are encoded, since it never modifies a stored pod.
+ 	podList := sc.cache.toPodList()
+ 
+-	checkpoint, err := NewCheckpointV2(podList)
++	checkpoint, err := NewCheckpointV2(podList, sc.omitV1PodLevelResources)
+ 	if err != nil {
+ 		return fmt.Errorf("failed to create checkpoint: %w", err)
+ 	}
+diff --git a/pkg/kubelet/allocation/state/state_checkpoint_test.go b/pkg/kubelet/allocation/state/state_checkpoint_test.go
+index a33b63920a822..aacc7784abfc9 100644
+--- a/pkg/kubelet/allocation/state/state_checkpoint_test.go
++++ b/pkg/kubelet/allocation/state/state_checkpoint_test.go
+@@ -34,6 +34,7 @@ import (
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/types"
+ 	"k8s.io/apimachinery/pkg/util/wait"
++	"k8s.io/klog/v2"
+ 	"k8s.io/klog/v2/ktesting"
+ 	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
+ 	"k8s.io/kubernetes/pkg/kubelet/checkpointmanager"
+@@ -539,3 +540,33 @@ func Test_stateCheckpoint_containersSurviveRestart(t *testing.T) {
+ 	_, ok = restored.GetContainer(podUID, "removed", podutil.Containers)
+ 	assert.False(t, ok)
+ }
++
++// The actuated state keeps pod-level resources in its V2 pod list but leaves them out of the
++// legacy V1 entries, which the allocated state still writes them to.
++func Test_stateCheckpoint_v1PodLevelResources(t *testing.T) {
++	podResources := requirements("500m", "512Mi")
++	for name, tc := range map[string]struct {
++		newState func(klog.Logger, string, string, func(*v1.Pod)) (State, error)
++		wantV1   *v1.ResourceRequirements
++	}{
++		"allocated": {newState: NewStateCheckpoint, wantV1: &podResources},
++		"actuated":  {newState: NewActuatedStateCheckpoint},
++	} {
++		t.Run(name, func(t *testing.T) {
++			logger, _ := ktesting.NewTestContext(t)
++			testDir := getTestDir(t)
++			sc, err := tc.newState(logger, testDir, testCheckpoint, nil)
++			require.NoError(t, err)
++			require.NoError(t, sc.SetPodLevelResources(logger, "pod-1", &podResources))
++
++			restored, err := tc.newState(logger, testDir, testCheckpoint, nil)
++			require.NoError(t, err)
++			got, _ := restored.GetPodLevelResources("pod-1")
++			requireNoDiff(t, &podResources, got, "pod-level resources restored from the V2 pod list")
++
++			file, err := os.ReadFile(filepath.Join(testDir, testCheckpoint))
++			require.NoError(t, err)
++			requireNoDiff(t, tc.wantV1, readLegacyFile(t, file)["pod-1"].PodLevelResources, "pod-level resources in the V1 entries")
++		})
++	}
++}
+diff --git a/pkg/kubelet/cm/helpers.go b/pkg/kubelet/cm/helpers.go
+index d1f71f6dd1ea8..65d3d89ae0d0a 100644
+--- a/pkg/kubelet/cm/helpers.go
++++ b/pkg/kubelet/cm/helpers.go
+@@ -118,6 +118,47 @@ func IsContainerEligibleForSwap(pod *v1.Pod, container *v1.Container) bool {
+ 	return isMemoryRangeEligibleForSwap(memReq, memLimit)
+ }
+ 
++// EffectivePodResources returns the CPU and memory requests and limits that size the pod cgroup:
++// explicit pod-level resources when set, or the container aggregate (including extra
++// node-allocatable resources as in ResourceConfigForPod) otherwise. Pod overhead is excluded
++// because it is immutable and added on top, so it cannot change between resizes.
++func EffectivePodResources(pod *v1.Pod) *v1.ResourceRequirements {
++	opts := resourcehelper.PodResourcesOptions{
++		SkipPodLevelResources:            !utilfeature.DefaultFeatureGate.Enabled(kubefeatures.PodLevelResources),
++		ExcludeOverhead:                  true,
++		UseExtraNodeAllocatableResources: utilfeature.DefaultFeatureGate.Enabled(kubefeatures.DRANodeAllocatableResources),
++	}
++	return ResizableResources(&v1.ResourceRequirements{
++		Requests: resourcehelper.PodRequests(pod, opts),
++		Limits:   resourcehelper.PodLimits(pod, opts),
++	})
++}
++
++// ResizableResources returns a copy of the non-zero CPU and memory requests and limits in reqs,
++// which are the pod-level resources that size the pod cgroup and can be resized.
++func ResizableResources(reqs *v1.ResourceRequirements) *v1.ResourceRequirements {
++	if reqs == nil {
++		return nil
++	}
++	return &v1.ResourceRequirements{
++		Requests: resizableResources(reqs.Requests),
++		Limits:   resizableResources(reqs.Limits),
++	}
++}
++
++func resizableResources(rl v1.ResourceList) v1.ResourceList {
++	var out v1.ResourceList
++	for _, rName := range []v1.ResourceName{v1.ResourceCPU, v1.ResourceMemory} {
++		if qty, ok := rl[rName]; ok && !qty.IsZero() {
++			if out == nil {
++				out = make(v1.ResourceList)
++			}
++			out[rName] = qty
++		}
++	}
++	return out
++}
++
+ // hardEvictionReservation returns a resourcelist that includes reservation of resources based on hard eviction thresholds.
+ func hardEvictionReservation(thresholds []evictionapi.Threshold, capacity v1.ResourceList) v1.ResourceList {
+ 	if len(thresholds) == 0 {
+diff --git a/pkg/kubelet/cm/helpers_linux_test.go b/pkg/kubelet/cm/helpers_linux_test.go
+index cfaa050c63a22..8da932ef6d86c 100644
+--- a/pkg/kubelet/cm/helpers_linux_test.go
++++ b/pkg/kubelet/cm/helpers_linux_test.go
+@@ -38,27 +38,6 @@ import (
+ 	"k8s.io/utils/ptr"
+ )
+ 
+-// getResourceList returns a ResourceList with the
+-// specified cpu and memory resource values
+-func getResourceList(cpu, memory string) v1.ResourceList {
+-	res := v1.ResourceList{}
+-	if cpu != "" {
+-		res[v1.ResourceCPU] = resource.MustParse(cpu)
+-	}
+-	if memory != "" {
+-		res[v1.ResourceMemory] = resource.MustParse(memory)
+-	}
+-	return res
+-}
+-
+-// getResourceRequirements returns a ResourceRequirements object
+-func getResourceRequirements(requests, limits v1.ResourceList) v1.ResourceRequirements {
+-	res := v1.ResourceRequirements{}
+-	res.Requests = requests
+-	res.Limits = limits
+-	return res
+-}
+-
+ func TestResourceConfigForPod(t *testing.T) {
+ 	const Mi = int64(1024 * 1024)
+ 	const Gi = int64(1024 * 1024 * 1024)
+diff --git a/pkg/kubelet/cm/helpers_test.go b/pkg/kubelet/cm/helpers_test.go
+new file mode 100644
+index 0000000000000..72f0ae627bcd7
+--- /dev/null
++++ b/pkg/kubelet/cm/helpers_test.go
+@@ -0,0 +1,240 @@
++/*
++Copyright The Kubernetes Authors.
++
++Licensed under the Apache License, Version 2.0 (the "License");
++you may not use this file except in compliance with the License.
++You may obtain a copy of the License at
++
++    http://www.apache.org/licenses/LICENSE-2.0
++
++Unless required by applicable law or agreed to in writing, software
++distributed under the License is distributed on an "AS IS" BASIS,
++WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++See the License for the specific language governing permissions and
++limitations under the License.
++*/
++
++package cm
++
++import (
++	"testing"
++
++	v1 "k8s.io/api/core/v1"
++	apiequality "k8s.io/apimachinery/pkg/api/equality"
++	"k8s.io/apimachinery/pkg/api/resource"
++	utilfeature "k8s.io/apiserver/pkg/util/feature"
++	featuregatetesting "k8s.io/component-base/featuregate/testing"
++	pkgfeatures "k8s.io/kubernetes/pkg/features"
++)
++
++// getResourceList returns a ResourceList with the
++// specified cpu and memory resource values
++func getResourceList(cpu, memory string) v1.ResourceList {
++	res := v1.ResourceList{}
++	if cpu != "" {
++		res[v1.ResourceCPU] = resource.MustParse(cpu)
++	}
++	if memory != "" {
++		res[v1.ResourceMemory] = resource.MustParse(memory)
++	}
++	return res
++}
++
++// getResourceRequirements returns a ResourceRequirements object
++func getResourceRequirements(requests, limits v1.ResourceList) v1.ResourceRequirements {
++	res := v1.ResourceRequirements{}
++	res.Requests = requests
++	res.Limits = limits
++	return res
++}
++
++func TestEffectivePodResources(t *testing.T) {
++	restartAlways := v1.ContainerRestartPolicyAlways
++
++	testCases := []struct {
++		name                     string
++		pod                      *v1.Pod
++		podLevelResourcesEnabled bool
++		draEnabled               bool
++		expected                 *v1.ResourceRequirements
++	}{
++		{
++			name: "besteffort pod returns non-nil empty requirements",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{{Name: "c1"}, {Name: "c2"}},
++				},
++			},
++			podLevelResourcesEnabled: true,
++			expected:                 &v1.ResourceRequirements{},
++		},
++		{
++			name: "partial container limits omit the missing limit",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("100m", "100Mi"), getResourceList("200m", "200Mi"))},
++						{Name: "c2", Resources: getResourceRequirements(getResourceList("100m", "100Mi"), getResourceList("300m", ""))},
++					},
++				},
++			},
++			podLevelResourcesEnabled: true,
++			expected: &v1.ResourceRequirements{
++				Requests: getResourceList("200m", "200Mi"),
++				Limits:   getResourceList("500m", ""),
++			},
++		},
++		{
++			name: "init containers and restartable sidecars",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					InitContainers: []v1.Container{
++						{Name: "init1", Resources: getResourceRequirements(getResourceList("500m", "100Mi"), getResourceList("600m", "200Mi"))},
++						{Name: "sidecar", RestartPolicy: &restartAlways, Resources: getResourceRequirements(getResourceList("100m", "200Mi"), getResourceList("200m", "300Mi"))},
++					},
++					Containers: []v1.Container{
++						{Name: "app", Resources: getResourceRequirements(getResourceList("200m", "200Mi"), getResourceList("300m", "300Mi"))},
++					},
++				},
++			},
++			podLevelResourcesEnabled: true,
++			expected: &v1.ResourceRequirements{
++				// max(init1, sidecar+app)
++				Requests: getResourceList("500m", "400Mi"),
++				Limits:   getResourceList("600m", "600Mi"),
++			},
++		},
++		{
++			name: "explicit pod-level resources",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("500m", "512Mi"),
++						Limits:   getResourceList("1", "1Gi"),
++					},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("100m", "100Mi"), getResourceList("200m", ""))},
++					},
++				},
++			},
++			podLevelResourcesEnabled: true,
++			expected: &v1.ResourceRequirements{
++				Requests: getResourceList("500m", "512Mi"),
++				Limits:   getResourceList("1", "1Gi"),
++			},
++		},
++		{
++			name: "partial explicit pod-level resources fall back to containers per resource",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("1", ""),
++					},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("100m", "100Mi"), getResourceList("200m", "200Mi"))},
++					},
++				},
++			},
++			podLevelResourcesEnabled: true,
++			expected: &v1.ResourceRequirements{
++				Requests: getResourceList("1", "100Mi"),
++				Limits:   getResourceList("200m", "200Mi"),
++			},
++		},
++		{
++			name: "explicit pod-level resources ignored when PodLevelResources disabled",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Resources: &v1.ResourceRequirements{
++						Requests: getResourceList("500m", "512Mi"),
++						Limits:   getResourceList("1", "1Gi"),
++					},
++					Containers: []v1.Container{
++						{Name: "c1", Resources: getResourceRequirements(getResourceList("100m", "100Mi"), getResourceList("200m", "200Mi"))},
++					},
++				},
++			},
++			podLevelResourcesEnabled: false,
++			expected: &v1.ResourceRequirements{
++				Requests: getResourceList("100m", "100Mi"),
++				Limits:   getResourceList("200m", "200Mi"),
++			},
++		},
++		{
++			name: "excludes pod overhead and drops zero and non-cpu/memory resources",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					Overhead: getResourceList("250m", "128Mi"),
++					Containers: []v1.Container{{
++						Name: "c1",
++						Resources: v1.ResourceRequirements{
++							Requests: v1.ResourceList{
++								v1.ResourceCPU:                   resource.MustParse("0"),
++								v1.ResourceMemory:                resource.MustParse("200Mi"),
++								v1.ResourceEphemeralStorage:      resource.MustParse("1Gi"),
++								v1.ResourceName("hugepages-2Mi"): resource.MustParse("64Mi"),
++							},
++							Limits: v1.ResourceList{
++								v1.ResourceCPU:                   resource.MustParse("300m"),
++								v1.ResourceMemory:                resource.MustParse("400Mi"),
++								v1.ResourceName("hugepages-2Mi"): resource.MustParse("64Mi"),
++							},
++						},
++					}},
++				},
++			},
++			podLevelResourcesEnabled: true,
++			expected: &v1.ResourceRequirements{
++				Requests: getResourceList("", "200Mi"),
++				Limits:   getResourceList("300m", "400Mi"),
++			},
++		},
++		{
++			name: "includes extra node-allocatable resources when DRANodeAllocatableResources enabled",
++			pod: &v1.Pod{
++				Spec: v1.PodSpec{
++					InitContainers: []v1.Container{
++						{Name: "init1", Resources: getResourceRequirements(getResourceList("300m", "300Mi"), getResourceList("300m", "300Mi"))},
++					},
++					Containers: []v1.Container{
++						{Name: "app", Resources: getResourceRequirements(getResourceList("500m", "500Mi"), getResourceList("500m", "500Mi"))},
++					},
++				},
++				Status: v1.PodStatus{
++					ExtraNodeAllocatableResources: []v1.ExtraNodeAllocatableResource{
++						{
++							ContainerName: "",
++							Requests:      getResourceList("100m", "100Mi"),
++							Limits:        getResourceList("100m", "100Mi"),
++						},
++						{
++							ContainerName: "init1",
++							Requests:      getResourceList("300m", "300Mi"),
++							Limits:        getResourceList("300m", "300Mi"),
++						},
++					},
++				},
++			},
++			podLevelResourcesEnabled: true,
++			draEnabled:               true,
++			expected: &v1.ResourceRequirements{
++				// max(init1, app) + pod-level extra entry
++				Requests: getResourceList("600m", "600Mi"),
++				Limits:   getResourceList("600m", "600Mi"),
++			},
++		},
++	}
++
++	for _, tc := range testCases {
++		t.Run(tc.name, func(t *testing.T) {
++			featuregatetesting.SetFeatureGatesDuringTest(t, utilfeature.DefaultFeatureGate, featuregatetesting.FeatureOverrides{
++				pkgfeatures.PodLevelResources:           tc.podLevelResourcesEnabled,
++				pkgfeatures.DRANodeAllocatableResources: tc.draEnabled,
++			})
++			actual := EffectivePodResources(tc.pod)
++			if !apiequality.Semantic.DeepEqual(actual, tc.expected) {
++				t.Errorf("EffectivePodResources() = %+v, want %+v", actual, tc.expected)
++			}
++		})
++	}
++}
+diff --git a/pkg/kubelet/kubelet.go b/pkg/kubelet/kubelet.go
+index adbb9b0cd62a5..1333b2116e40e 100644
+--- a/pkg/kubelet/kubelet.go
++++ b/pkg/kubelet/kubelet.go
+@@ -832,7 +832,7 @@ func NewMainKubelet(ctx context.Context,
+ 		}
+ 	}
+ 
+-	actuatedState, err := state.NewStateCheckpoint(logger, rootDirectory, actuatedPodsStateFile, kuberuntime.KeepOnlyResourceValues)
++	actuatedState, err := state.NewActuatedStateCheckpoint(logger, rootDirectory, actuatedPodsStateFile, kuberuntime.KeepOnlyResourceValues)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("failed to initialize actuated state checkpoint: %w", err)
+ 	}
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_actuated_test.go b/pkg/kubelet/kuberuntime/kuberuntime_actuated_test.go
+index bf66ae061938e..c938015c49792 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_actuated_test.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_actuated_test.go
+@@ -17,6 +17,7 @@ limitations under the License.
+ package kuberuntime
+ 
+ import (
++	goruntime "runtime"
+ 	"testing"
+ 	"time"
+ 
+@@ -24,8 +25,10 @@ import (
+ 	"github.com/stretchr/testify/require"
+ 
+ 	v1 "k8s.io/api/core/v1"
++	apiequality "k8s.io/apimachinery/pkg/api/equality"
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
++	"k8s.io/apimachinery/pkg/util/sets"
+ 	utilfeature "k8s.io/apiserver/pkg/util/feature"
+ 	"k8s.io/client-go/util/flowcontrol"
+ 	featuregatetesting "k8s.io/component-base/featuregate/testing"
+@@ -60,10 +63,10 @@ func TestInitializeActuatedPodSeedsResources(t *testing.T) {
+ 	m.InitializeActuatedPod(klog.Background(), pod)
+ 	seeded, ok := m.actuatedState.GetContainer(pod.UID, "main", podutil.Containers)
+ 	require.True(t, ok)
+-	assert.Equal(t, &v1.Container{Name: "main", Resources: resources}, seeded)
++	assert.True(t, apiequality.Semantic.DeepEqual(&v1.Container{Name: "main", Resources: resources}, seeded), "%+v", seeded)
+ 	seeded, ok = m.actuatedState.GetContainer(pod.UID, "sidecar", podutil.InitContainers)
+ 	require.True(t, ok)
+-	assert.Equal(t, &v1.Container{Name: "sidecar", Resources: resources}, seeded)
++	assert.True(t, apiequality.Semantic.DeepEqual(&v1.Container{Name: "sidecar", Resources: resources}, seeded), "%+v", seeded)
+ }
+ 
+ // cgroupContainerManager provides pod cgroup configs, which the fake pod container manager lacks,
+@@ -161,7 +164,11 @@ func TestRemovedContainerActuatedRecordLifecycle(t *testing.T) {
+ 
+ 	// Adding the name back is treated as a new container, which resizes the pod.
+ 	actions := m.computePodActions(tCtx, withRemoved, podStatus(), false)
+-	assert.True(t, actions.UpdatePodResources, "a re-added container should resize the pod")
++	if goruntime.GOOS == "linux" {
++		assert.Equal(t, sets.New(v1.ResourceCPU), actions.PodCgroupResourcesToUpdate, "a re-added container should resize the pod")
++	} else {
++		assert.Empty(t, actions.PodCgroupResourcesToUpdate, "pods are not resized on this platform")
++	}
+ 	syncPod(withRemoved, podStatus())
+ 	_, ok = m.getActuatedContainer(pod.UID, "removed", podutil.Containers)
+ 	assert.True(t, ok)
+@@ -175,6 +182,7 @@ func TestRemovedContainerNeverStarted(t *testing.T) {
+ 	tCtx := ktesting.Init(t)
+ 	_, _, m, err := createTestRuntimeManager(tCtx)
+ 	require.NoError(t, err)
++	m.containerManager = &cgroupContainerManager{ContainerManager: m.containerManager}
+ 
+ 	resources := v1.ResourceRequirements{Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse("100m")}}
+ 	pod := &v1.Pod{
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_container.go b/pkg/kubelet/kuberuntime/kuberuntime_container.go
+index ef6d0e1e48bd9..7a97993b2229e 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_container.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_container.go
+@@ -452,7 +452,7 @@ func (m *kubeGenericRuntimeManager) setActuatedContainer(logger klog.Logger, pod
+ 
+ func actuatedContainerResources(pod *v1.Pod, container *v1.Container) v1.ResourceRequirements {
+ 	containerResources := container.Resources
+-	if utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodLevelResourcesVerticalScaling) {
++	if utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources) {
+ 		containerResources = *containerResources.DeepCopy()
+ 		containerResources.Limits = kubeutil.GetLimits(&kubeutil.ResourceOpts{PodResources: pod.Spec.Resources, ContainerResources: &container.Resources})
+ 	}
+@@ -1394,11 +1394,6 @@ func (m *kubeGenericRuntimeManager) computeInitContainerActions(ctx context.Cont
+ 			changes.InitContainersToStart[l-1-i], changes.InitContainersToStart[i]
+ 	}
+ 
+-	if !changes.UpdatePodLevelResources && !changes.UpdatePodResources {
+-		// If any starting containers have resized, we need to resize the pod resources.
+-		changes.UpdatePodResources = m.startingResizedContainer(logger, pod, pod.Spec.InitContainers, changes.InitContainersToStart)
+-	}
+-
+ 	return podHasInitialized
+ }
+ 
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_container_linux.go b/pkg/kubelet/kuberuntime/kuberuntime_container_linux.go
+index 72d342273c0f7..19c300e533ff8 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_container_linux.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_container_linux.go
+@@ -519,6 +519,13 @@ func (m *kubeGenericRuntimeManager) applyPodLevelMemoryHigh(pod *v1.Pod, rc *cm.
+ 	if m.memoryThrottlingFactor != nil {
+ 		cm.ApplyPodLevelMemoryHigh(pod, rc, *m.memoryThrottlingFactor)
+ 	}
++	// An unlimited pod memory limit doesn't throttle either.
++	if rc.Memory != nil && *rc.Memory < 0 {
++		if rc.Unified == nil {
++			rc.Unified = map[string]string{}
++		}
++		rc.Unified[cm.Cgroup2MemoryHigh] = "max"
++	}
+ }
+ 
+ // initSwapControllerAvailabilityCheck returns a function that checks swap controller availability
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_manager.go b/pkg/kubelet/kuberuntime/kuberuntime_manager.go
+index d9dc3a2e4af60..29f58f6cd92c0 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_manager.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_manager.go
+@@ -20,6 +20,7 @@ import (
+ 	"context"
+ 	"errors"
+ 	"fmt"
++	"math"
+ 	"net"
+ 	"os"
+ 	"path/filepath"
+@@ -647,14 +648,13 @@ type podActions struct {
+ 	VolumesToUpsize []v1.Volume
+ 	// VolumesToDownsize keeps a list of volumes needing size decrease.
+ 	VolumesToDownsize []v1.Volume
+-	// UpdatePodResources is true if container(s) need resource update with restart
+-	UpdatePodResources bool
++	// PodCgroupResourcesToUpdate is the set of resources (cpu, memory) whose pod-level
++	// cgroup configuration needs to be updated.
++	PodCgroupResourcesToUpdate sets.Set[v1.ResourceName]
+ 	// ContainersToReset is a list of containers to be killed (if running) and removed from
+ 	// runtime for RestartAllContainers. The container that triggered RestartAllContainers
+ 	// will be reset the last.
+ 	ContainersToReset []containerToRemoveInfo
+-	// UpdatePodLevelResources is true if pod-level resources need to be updated
+-	UpdatePodLevelResources bool
+ }
+ 
+ // resourceRequirements summarizes the set of resources applicable to the
+@@ -667,8 +667,8 @@ type resourceRequirements struct {
+ }
+ 
+ func (p podActions) String() string {
+-	return fmt.Sprintf("KillPod: %t, CreateSandbox: %t, UpdatePodResources: %t, UpdatePodLevelResources: %t, Attempt: %d, InitContainersToStart: %v, ContainersToStart: %v, EphemeralContainersToStart: %v, ContainersToUpdate: %v, VolumesToUpsize: %v, VolumesToDownsize: %v, ContainersToKill: %v, ContainersToRemove: %v",
+-		p.KillPod, p.CreateSandbox, p.UpdatePodResources, p.UpdatePodLevelResources, p.Attempt, p.InitContainersToStart, p.ContainersToStart, p.EphemeralContainersToStart, p.ContainersToUpdate, p.VolumesToUpsize, p.VolumesToDownsize, p.ContainersToKill, p.ContainersToReset)
++	return fmt.Sprintf("KillPod: %t, CreateSandbox: %t, PodCgroupResourcesToUpdate: %v, Attempt: %d, InitContainersToStart: %v, ContainersToStart: %v, EphemeralContainersToStart: %v, ContainersToUpdate: %v, VolumesToUpsize: %v, VolumesToDownsize: %v, ContainersToKill: %v, ContainersToRemove: %v",
++		p.KillPod, p.CreateSandbox, p.PodCgroupResourcesToUpdate, p.Attempt, p.InitContainersToStart, p.ContainersToStart, p.EphemeralContainersToStart, p.ContainersToUpdate, p.VolumesToUpsize, p.VolumesToDownsize, p.ContainersToKill, p.ContainersToReset)
+ }
+ 
+ // containerChanged will determine whether the container has changed based on the fields that will affect the running of the container.
+@@ -701,7 +701,7 @@ func containerResourcesFromRequirements(podRequirements, containerRequirements *
+ 		cpuRequest:    containerRequirements.Requests.Cpu().MilliValue(),
+ 	}
+ 
+-	if !utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodLevelResourcesVerticalScaling) {
++	if !utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources) {
+ 		return resources
+ 	}
+ 
+@@ -711,17 +711,32 @@ func containerResourcesFromRequirements(podRequirements, containerRequirements *
+ 	return resources
+ }
+ 
+-func podResourcesFromRequirements(requirements *v1.ResourceRequirements) resourceRequirements {
+-	if requirements == nil {
+-		return resourceRequirements{}
++// unlimitedCgroupLimit is the pod cgroup memory limit or CPU quota that sets no limit.
++const unlimitedCgroupLimit int64 = -1
++
++// cgroupLimit returns the given pod cgroup limit for comparison, treating unlimited as the maximum.
++func cgroupLimit(limit int64) int64 {
++	if limit < 0 {
++		return math.MaxInt64
+ 	}
++	return limit
++}
+ 
+-	return resourceRequirements{
+-		memoryLimit:   requirements.Limits.Memory().Value(),
+-		memoryRequest: requirements.Requests.Memory().Value(),
+-		cpuLimit:      requirements.Limits.Cpu().MilliValue(),
+-		cpuRequest:    requirements.Requests.Cpu().MilliValue(),
++// setResourceQuantity returns dst with the quantity of name copied from src, or removed if src
++// doesn't have it. It returns nil instead of an empty list.
++func setResourceQuantity(dst, src v1.ResourceList, name v1.ResourceName) v1.ResourceList {
++	if qty, ok := src[name]; ok {
++		if dst == nil {
++			dst = v1.ResourceList{}
++		}
++		dst[name] = qty
++	} else {
++		delete(dst, name)
++	}
++	if len(dst) == 0 {
++		return nil
+ 	}
++	return dst
+ }
+ 
+ // computePodResizeAction determines the actions required (if any) to resize the given container.
+@@ -758,13 +773,9 @@ func (m *kubeGenericRuntimeManager) computePodResizeAction(ctx context.Context,
+ 		// For RestartContainer, this may trigger a container restart.
+ 	}
+ 
+-	var actuatedPodResources *v1.ResourceRequirements
+-	if utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodLevelResourcesVerticalScaling) {
+-		actuatedPodResources, _ = m.actuatedState.GetPodLevelResources(pod.UID)
+-	}
+-
+ 	desiredResources := containerResourcesFromRequirements(pod.Spec.Resources, &container.Resources)
+-	currentResources := containerResourcesFromRequirements(actuatedPodResources, &actuatedContainerResources)
++	// The actuated container limits already include any limits applied from pod-level limits.
++	currentResources := containerResourcesFromRequirements(nil, &actuatedContainerResources)
+ 
+ 	if currentResources == desiredResources {
+ 		// No resize required.
+@@ -819,7 +830,6 @@ func (m *kubeGenericRuntimeManager) computePodResizeAction(ctx context.Context,
+ 		} else {
+ 			changes.ContainersToStart = append(changes.ContainersToStart, containerIdx)
+ 		}
+-		changes.UpdatePodResources = true
+ 		return false
+ 	} else {
+ 		if resizeMemLim {
+@@ -851,14 +861,22 @@ func (m *kubeGenericRuntimeManager) InitializeActuatedPod(logger klog.Logger, al
+ 	// TODO(KEP-5972): Revisit what is seeded for containers that haven't started yet (only their
+ 	// resources, see KeepOnlyResourceValues) together with tracking the actual pod-level resources,
+ 	// which depend on which containers are running.
+-	actuatedPod := *allocatedPod
++	actuatedPod := *allocatedPod.DeepCopy()
++	for c := range podutil.ContainerIter(&actuatedPod.Spec, podutil.InitContainers|podutil.Containers) {
++		c.Resources = actuatedContainerResources(allocatedPod, c)
++	}
+ 	if hasPod {
+ 		// TODO: Remove V1 overlay in v1.39 when the V1 checkpoint format is no longer supported,
+ 		// while still preserving stored.Spec.Resources set by UpdateActuatedPodLevelResources.
+-		if updatedPod, updated := state.UpdatePodFromV1(allocatedPod, stored); updated {
++		if updatedPod, updated := state.UpdatePodFromV1(&actuatedPod, stored); updated {
+ 			actuatedPod = *updatedPod
+ 		}
+ 	}
++	if hasPod && stored.Spec.Resources != nil {
++		actuatedPod.Spec.Resources = cm.ResizableResources(stored.Spec.Resources)
++	} else {
++		actuatedPod.Spec.Resources = cm.EffectivePodResources(&actuatedPod)
++	}
+ 	if err := m.actuatedState.SetPod(logger, &actuatedPod); err != nil {
+ 		logger.Error(err, "Failed to initialize actuated pod resource info checkpoint", "pod", klog.KObj(&actuatedPod))
+ 	}
+@@ -892,9 +910,8 @@ func (m *kubeGenericRuntimeManager) InitializeActuatedPod(logger klog.Logger, al
+ // and preserved by SetPod).
+ func KeepOnlyResourceValues(pod *v1.Pod) {
+ 	pod.Generation = 0
+-	var spec v1.PodSpec
+-	if utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodLevelResourcesVerticalScaling) {
+-		spec.Resources = pod.Spec.Resources
++	spec := v1.PodSpec{
++		Resources: pod.Spec.Resources,
+ 	}
+ 	keepVolumeMounts := utilfeature.DefaultFeatureGate.Enabled(features.DynamicNodeLocalEphemeralVolumes)
+ 	for container, containerType := range podutil.ContainerIter(&pod.Spec, podutil.InitContainers|podutil.Containers) {
+@@ -995,6 +1012,17 @@ func (m *kubeGenericRuntimeManager) doPodResizeAction(ctx context.Context, pod *
+ 		resizeResult.Fail(kubecontainer.ErrResizePodInPlace, fmt.Sprintf("unable to get resource configuration processing resize for pod %q", format.Pod(pod)))
+ 		return resizeResult
+ 	}
++	// A pod has no effective limit for a resource if any container lacks one. Since resizes can't
++	// remove container limits, an effective limit only goes away when a container without limits is
++	// added, which requires DynamicContainers.
++	if utilfeature.DefaultFeatureGate.Enabled(features.DynamicContainers) {
++		if podResources.Memory == nil {
++			podResources.Memory = new(unlimitedCgroupLimit)
++		}
++		if podResources.CPUQuota == nil {
++			podResources.CPUQuota = new(unlimitedCgroupLimit)
++		}
++	}
+ 	if m.isMemoryQoSEnforced() {
+ 		m.applyPodLevelMemoryHigh(pod, podResources)
+ 	}
+@@ -1023,54 +1051,26 @@ func (m *kubeGenericRuntimeManager) doPodResizeAction(ctx context.Context, pod *
+ 		return resizeResult
+ 	}
+ 
+-	updateActuatedPodLevelResources := func(resourceName v1.ResourceName) error {
+-		allocatedResources := pod.Spec.Resources
+-		if allocatedResources == nil {
+-			return nil
+-		}
+-
+-		// allocated resources will never be nil
+-		actuatedPodResources, found := m.actuatedState.GetPodLevelResources(pod.UID)
+-		if !found {
+-			logger.Error(nil, "Missing actuated resource record", "pod", klog.KObj(pod), "pod", pod.Name)
+-		}
+-		if actuatedPodResources == nil {
+-			// Proceed with the zero-value actuated resources.
+-			actuatedPodResources = &v1.ResourceRequirements{}
+-		}
+-
+-		defaultResourceListIfNil := func(rl v1.ResourceList) v1.ResourceList {
+-			if rl == nil {
+-				return make(v1.ResourceList)
+-			}
+-
+-			return rl
++	effectivePodResources := cm.EffectivePodResources(pod)
++	actuatedPodResources, found := m.actuatedState.GetPodLevelResources(pod.UID)
++	if !found {
++		logger.Error(nil, "Missing actuated resource record", "pod", klog.KObj(pod))
++	}
++	if actuatedPodResources == nil {
++		// Proceed with the zero-value actuated resources.
++		actuatedPodResources = &v1.ResourceRequirements{}
++	}
++	// updateActuatedPodLevelResources records the effective pod-level requests and/or limits of
++	// resourceName as actuated.
++	updateActuatedPodLevelResources := func(resourceName v1.ResourceName, requests, limits bool) error {
++		if requests {
++			actuatedPodResources.Requests = setResourceQuantity(actuatedPodResources.Requests, effectivePodResources.Requests, resourceName)
+ 		}
+-
+-		switch resourceName {
+-		case v1.ResourceMemory:
+-			if allocatedResources.Requests != nil {
+-				actuatedPodResources.Requests = defaultResourceListIfNil(actuatedPodResources.Requests)
+-				actuatedPodResources.Requests[v1.ResourceMemory] = allocatedResources.Requests[v1.ResourceMemory]
+-			}
+-			if allocatedResources.Limits != nil {
+-				actuatedPodResources.Limits = defaultResourceListIfNil(actuatedPodResources.Limits)
+-				actuatedPodResources.Limits[v1.ResourceMemory] = allocatedResources.Limits[v1.ResourceMemory]
+-			}
+-		case v1.ResourceCPU:
+-			if allocatedResources.Requests != nil {
+-				actuatedPodResources.Requests = defaultResourceListIfNil(actuatedPodResources.Requests)
+-				actuatedPodResources.Requests[v1.ResourceCPU] = allocatedResources.Requests[v1.ResourceCPU]
+-			}
+-			if allocatedResources.Limits != nil {
+-				actuatedPodResources.Limits = defaultResourceListIfNil(actuatedPodResources.Limits)
+-				actuatedPodResources.Limits[v1.ResourceCPU] = allocatedResources.Limits[v1.ResourceCPU]
+-			}
+-
++		if limits {
++			actuatedPodResources.Limits = setResourceQuantity(actuatedPodResources.Limits, effectivePodResources.Limits, resourceName)
+ 		}
+-		if err = m.actuatedState.SetPodLevelResources(logger, pod.UID, actuatedPodResources); err != nil {
+-			logger.Error(err, "SetPodLevelResources failed", "pod", pod.Name, "UID", pod.UID,
+-				"pod", format.Pod(pod), "resourceName", resourceName)
++		if err := m.actuatedState.SetPodLevelResources(logger, pod.UID, actuatedPodResources); err != nil {
++			logger.Error(err, "SetPodLevelResources failed", "pod", klog.KObj(pod), "resourceName", resourceName)
+ 			return err
+ 		}
+ 		return nil
+@@ -1088,11 +1088,12 @@ func (m *kubeGenericRuntimeManager) doPodResizeAction(ctx context.Context, pod *
+ 				resizedResources.CPUShares = podResources.CPUShares
+ 			}
+ 		case v1.ResourceMemory:
+-			if !setLimitValue {
+-				// Memory requests aren't written to cgroups.
++			if setLimitValue {
++				resizedResources.Memory = podResources.Memory
++			} else if len(podResources.Unified) == 0 {
++				// Memory requests are only written to cgroups by MemoryQoS.
+ 				return nil
+ 			}
+-			resizedResources.Memory = podResources.Memory
+ 			resizedResources.Unified = podResources.Unified
+ 		}
+ 
+@@ -1115,7 +1116,7 @@ func (m *kubeGenericRuntimeManager) doPodResizeAction(ctx context.Context, pod *
+ 
+ 		// Update our tracking of the current state.
+ 		currentPodResources = mergedPodResources
+-		return nil
++		return updateActuatedPodLevelResources(rName, !setLimitValue, setLimitValue)
+ 	}
+ 
+ 	// Memory, CPU and volume sizes are updated in a coordinated order:
+@@ -1151,6 +1152,7 @@ func (m *kubeGenericRuntimeManager) doPodResizeAction(ctx context.Context, pod *
+ 
+ 	resizeContainers := func(rName v1.ResourceName, currPodCgLimValue, newPodCgLimValue, currPodCgReqValue, newPodCgReqValue int64) error {
+ 		var err error
++		currPodCgLimValue, newPodCgLimValue = cgroupLimit(currPodCgLimValue), cgroupLimit(newPodCgLimValue)
+ 		// At upsizing, limits should expand prior to requests in order to keep "requests <= limits".
+ 		if newPodCgLimValue > currPodCgLimValue {
+ 			if err = setPodCgroupConfig(logger, rName, true); err != nil {
+@@ -1181,10 +1183,9 @@ func (m *kubeGenericRuntimeManager) doPodResizeAction(ctx context.Context, pod *
+ 			}
+ 		}
+ 
+-		if utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodLevelResourcesVerticalScaling) && podContainerChanges.UpdatePodLevelResources {
+-			if err = updateActuatedPodLevelResources(rName); err != nil {
+-				logger.Error(err, "Failed to update pod-level actuated resources", "resource", rName, "pod", klog.KObj(pod))
+-			}
++		// Record both sides, including those that needed no cgroup write.
++		if err = updateActuatedPodLevelResources(rName, true, true); err != nil {
++			logger.Error(err, "Failed to update pod-level actuated resources", "resource", rName, "pod", klog.KObj(pod))
+ 		}
+ 		return err
+ 	}
+@@ -1202,13 +1203,13 @@ func (m *kubeGenericRuntimeManager) doPodResizeAction(ctx context.Context, pod *
+ 	}
+ 
+ 	// 2. Memory cgroups
+-	if len(podContainerChanges.ContainersToUpdate[v1.ResourceMemory]) > 0 || podContainerChanges.UpdatePodResources || podContainerChanges.UpdatePodLevelResources {
++	if len(podContainerChanges.ContainersToUpdate[v1.ResourceMemory]) > 0 || podContainerChanges.PodCgroupResourcesToUpdate.Has(v1.ResourceMemory) {
+ 		if podResources.Memory == nil {
+ 			// Default pod memory limit to the current memory limit if unset to prevent it from updating.
+-			// TODO(#128675): This does not support removing limits.
+ 			podResources.Memory = currentPodMemoryConfig.Memory
+ 		}
+-		if errResize := resizeContainers(v1.ResourceMemory, int64(*currentPodMemoryConfig.Memory), *podResources.Memory, 0, 0); errResize != nil {
++		if errResize := resizeContainers(v1.ResourceMemory, int64(*currentPodMemoryConfig.Memory), *podResources.Memory,
++			actuatedPodResources.Requests.Memory().Value(), effectivePodResources.Requests.Memory().Value()); errResize != nil {
+ 			resizeResult.Fail(kubecontainer.ErrResizePodInPlace, errResize.Error())
+ 			return resizeResult
+ 		}
+@@ -1223,7 +1224,7 @@ func (m *kubeGenericRuntimeManager) doPodResizeAction(ctx context.Context, pod *
+ 	}
+ 
+ 	// 4. CPU cgroups
+-	if len(podContainerChanges.ContainersToUpdate[v1.ResourceCPU]) > 0 || podContainerChanges.UpdatePodResources || podContainerChanges.UpdatePodLevelResources {
++	if len(podContainerChanges.ContainersToUpdate[v1.ResourceCPU]) > 0 || podContainerChanges.PodCgroupResourcesToUpdate.Has(v1.ResourceCPU) {
+ 		if podResources.CPUShares == nil {
+ 			// This shouldn't happen: ResourceConfigForPod always returns a non-nil value for CPUShares.
+ 			logger.Error(nil, "podResources.CPUShares is nil", "pod", pod.Name)
+@@ -1233,7 +1234,6 @@ func (m *kubeGenericRuntimeManager) doPodResizeAction(ctx context.Context, pod *
+ 
+ 		// Default pod CPUQuota to the current CPUQuota if no limit is set to prevent the pod limit
+ 		// from updating.
+-		// TODO(#128675): This does not support removing limits.
+ 		if podResources.CPUQuota == nil {
+ 			podResources.CPUQuota = currentPodCPUConfig.CPUQuota
+ 		}
+@@ -1256,7 +1256,7 @@ func (m *kubeGenericRuntimeManager) validatePodResizeAction(
+ 	currentPodResources, desiredPodResources *cm.ResourceConfig,
+ 	podContainerChanges podActions,
+ ) error {
+-	if len(podContainerChanges.ContainersToUpdate[v1.ResourceMemory]) > 0 || podContainerChanges.UpdatePodResources {
++	if len(podContainerChanges.ContainersToUpdate[v1.ResourceMemory]) > 0 || podContainerChanges.PodCgroupResourcesToUpdate.Has(v1.ResourceMemory) {
+ 		return m.validateMemoryResizeAction(ctx, pod, podStatus, currentPodResources, desiredPodResources, podContainerChanges)
+ 	}
+ 
+@@ -1283,7 +1283,7 @@ func (m *kubeGenericRuntimeManager) validateMemoryResizeAction(
+ 	// Determine which memory limits are decreasing.
+ 	podLimitDecreasing := desiredPodResources.Memory != nil &&
+ 		(currentPodResources.Memory == nil || // Pod memory limit added
+-			*desiredPodResources.Memory < *currentPodResources.Memory) // Pod memory limit decreasing
++			cgroupLimit(*desiredPodResources.Memory) < cgroupLimit(*currentPodResources.Memory)) // Pod memory limit decreasing
+ 
+ 	decreasingContainerLimits := map[string]int64{} // Map of container name to desired memory limit.
+ 	for _, cUpdate := range podContainerChanges.ContainersToUpdate[v1.ResourceMemory] {
+@@ -1497,6 +1497,9 @@ func (m *kubeGenericRuntimeManager) computePodActions(ctx context.Context, pod *
+ 	// TODO: Remove this code path as logically it is the subset of the next
+ 	// code path.
+ 	hasInitialized := m.computeInitContainerActions(ctx, pod, podStatus, &changes)
++	if !changes.KillPod {
++		changes.PodCgroupResourcesToUpdate = m.computePodLevelResourcesResizeAction(ctx, pod)
++	}
+ 	if changes.KillPod || !hasInitialized {
+ 		// Initialization failed or still in progress. Skip inspecting non-init
+ 		// containers.
+@@ -1591,8 +1594,6 @@ func (m *kubeGenericRuntimeManager) computePodActions(ctx context.Context, pod *
+ 	}
+ 
+ 	m.killRemovedContainers(logger, pod, podStatus, &changes)
+-	// TODO: Shrink the pod cgroup once a removed container stops, by tracking the actuated
+-	// pod-level resources (including those aggregated from containers) and reconciling them.
+ 	m.dropRemovedActuatedContainers(logger, pod, podStatus)
+ 
+ 	// Check for volume resize actions
+@@ -1603,12 +1604,7 @@ func (m *kubeGenericRuntimeManager) computePodActions(ctx context.Context, pod *
+ 		// To prevent the restartable init containers to keep pod alive, we should
+ 		// not restart them.
+ 		changes.InitContainersToStart = nil
+-	}
+-
+-	changes.UpdatePodLevelResources = m.computePodLevelResourcesResizeAction(ctx, pod)
+-	if !changes.UpdatePodLevelResources && !changes.UpdatePodResources {
+-		// If any starting containers have resized, we need to resize the pod resources.
+-		changes.UpdatePodResources = m.startingResizedContainer(logger, pod, pod.Spec.Containers, changes.ContainersToStart)
++		changes.PodCgroupResourcesToUpdate = nil
+ 	}
+ 
+ 	return changes
+@@ -1769,27 +1765,6 @@ func removedContainersToPrune(pod *v1.Pod, podStatus *kubecontainer.PodStatus) [
+ 	return ids
+ }
+ 
+-// startingResizedContainer reports whether any of the contaniersToStart have been resized.
+-func (m *kubeGenericRuntimeManager) startingResizedContainer(logger klog.Logger, pod *v1.Pod, containers []v1.Container, containersToStart []int) bool {
+-	for _, i := range containersToStart {
+-		c := containers[i]
+-		actuatedResources, ok := m.actuatedState.GetContainerResources(pod.UID, c.Name)
+-		if !ok {
+-			logger.V(4).Info("Actuated resources missing for container", "pod", format.Pod(pod), "container", c.Name)
+-		}
+-		var actuatedPodResources *v1.ResourceRequirements
+-		if utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodLevelResourcesVerticalScaling) {
+-			actuatedPodResources, _ = m.actuatedState.GetPodLevelResources(pod.UID)
+-		}
+-		desired := containerResourcesFromRequirements(pod.Spec.Resources, &c.Resources)
+-		actuated := containerResourcesFromRequirements(actuatedPodResources, &actuatedResources)
+-		if desired != actuated {
+-			return true
+-		}
+-	}
+-	return false
+-}
+-
+ // getContainersToReset returns container info about the containers to remove from the runtime.
+ // The first list are the containers that triggered the RestartAllContainers; the second list
+ // are the containers that are victim of the RestartAllContainers.
+@@ -1822,23 +1797,33 @@ func (m *kubeGenericRuntimeManager) getContainersToReset(containers []v1.Contain
+ 	return
+ }
+ 
+-func (m *kubeGenericRuntimeManager) computePodLevelResourcesResizeAction(ctx context.Context, pod *v1.Pod) bool {
+-	if !utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodLevelResourcesVerticalScaling) {
+-		return false
++func (m *kubeGenericRuntimeManager) computePodLevelResourcesResizeAction(ctx context.Context, pod *v1.Pod) sets.Set[v1.ResourceName] {
++	if resizable, _, _ := allocation.IsInPlacePodVerticalScalingAllowed(pod); !resizable {
++		return nil
+ 	}
+-	logger := klog.FromContext(ctx)
+ 
+ 	actuatedPodLevelResources, found := m.actuatedState.GetPodLevelResources(pod.UID)
+-	if !found {
+-		logger.Error(nil, "Missing actuated pod level resource record", "pod", klog.KObj(pod), "pod", pod.Name)
+-		// Proceed with the zero-value actuated resources. For restart NotRequired, this may
+-		// result in an extra call to UpdateContainerResources, but that call should be idempotent.
+-		// For RestartContainer, this may trigger a container restart.
++	if !found || actuatedPodLevelResources == nil {
++		klog.FromContext(ctx).Error(nil, "Missing actuated pod level resource record", "pod", klog.KObj(pod))
++		return nil
+ 	}
+ 
+-	desiredPodLevelResources := podResourcesFromRequirements(pod.Spec.Resources)
+-	currentPodLevelResources := podResourcesFromRequirements(actuatedPodLevelResources)
+-	return currentPodLevelResources != desiredPodLevelResources
++	return podCgroupResourcesToUpdate(cm.EffectivePodResources(pod), actuatedPodLevelResources)
++}
++
++// podCgroupResourcesToUpdate returns the resources (cpu, memory) whose desired pod cgroup requests
++// or limits differ from the actuated ones.
++func podCgroupResourcesToUpdate(desired, actuated *v1.ResourceRequirements) sets.Set[v1.ResourceName] {
++	var toUpdate sets.Set[v1.ResourceName]
++	for _, rName := range []v1.ResourceName{v1.ResourceCPU, v1.ResourceMemory} {
++		if !desired.Requests[rName].Equal(actuated.Requests[rName]) || !desired.Limits[rName].Equal(actuated.Limits[rName]) {
++			if toUpdate == nil {
++				toUpdate = sets.New[v1.ResourceName]()
++			}
++			toUpdate.Insert(rName)
++		}
++	}
++	return toUpdate
+ }
+ 
+ // SyncPod syncs the running pod into the desired pod by executing following steps:
+@@ -2108,7 +2093,7 @@ func (m *kubeGenericRuntimeManager) SyncPod(ctx context.Context, pod *v1.Pod, po
+ 	if resizable, _, _ := allocation.IsInPlacePodVerticalScalingAllowed(pod); resizable {
+ 		updateVolumes := utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodVerticalScalingMemoryBackedVolumes) &&
+ 			(len(podContainerChanges.VolumesToUpsize) > 0 || len(podContainerChanges.VolumesToDownsize) > 0)
+-		if len(podContainerChanges.ContainersToUpdate) > 0 || podContainerChanges.UpdatePodResources || podContainerChanges.UpdatePodLevelResources || updateVolumes {
++		if len(podContainerChanges.ContainersToUpdate) > 0 || len(podContainerChanges.PodCgroupResourcesToUpdate) > 0 || updateVolumes {
+ 			result.AddSyncResult(m.doPodResizeAction(ctx, pod, podStatus, podContainerChanges))
+ 		}
+ 	}
+@@ -2648,15 +2633,7 @@ func (m *kubeGenericRuntimeManager) ListPodSandboxMetrics(ctx context.Context) (
+ }
+ 
+ func (m *kubeGenericRuntimeManager) UpdateActuatedPodLevelResources(logger klog.Logger, actuatedPod *v1.Pod) error {
+-	if actuatedPod.Spec.Resources == nil {
+-		return nil
+-	}
+-
+-	if actuatedPod.Spec.Resources.Requests == nil && actuatedPod.Spec.Resources.Limits == nil {
+-		return nil
+-	}
+-
+-	return m.actuatedState.SetPodLevelResources(logger, actuatedPod.UID, actuatedPod.Spec.Resources)
++	return m.actuatedState.SetPodLevelResources(logger, actuatedPod.UID, cm.EffectivePodResources(actuatedPod))
+ }
+ 
+ // isPodResizeInProgress checks whether the actuated resizable resources differ from
+@@ -2667,11 +2644,8 @@ func (m *kubeGenericRuntimeManager) UpdateActuatedPodLevelResources(logger klog.
+ // - Non-running containers: they will be sized correctly when (re)started
+ // * any running containers removed from the pod spec, which run with resources that are no longer
+ // allocated.
+-// * any running pod if InPlacePodLevelResourcesVerticalScaling is enabled.
++// * the pod cgroup.
+ // * any running pod if InPlacePodVerticalScalingMemoryBackedVolumes is enabled.
+-//
+-// TODO(KEP-5972): Also count a pending change to the effective pod resources (aggregated from the
+-// containers for pods without pod-level resources) until the pod cgroup is updated.
+ func (m *kubeGenericRuntimeManager) IsPodResizeInProgress(allocatedPod *v1.Pod, podStatus *kubecontainer.PodStatus) bool {
+ 	if m.isContainerResourceResizeInProgress(allocatedPod, podStatus) {
+ 		return true
+@@ -2730,7 +2704,7 @@ func (m *kubeGenericRuntimeManager) isContainerResourceResizeInProgress(allocate
+ 
+ 			actuatedResources, _ := m.actuatedState.GetContainerResources(allocatedPod.UID, allocatedContainer.Name)
+ 			allocatedResources := allocatedContainer.Resources
+-			if utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodLevelResourcesVerticalScaling) {
++			if utilfeature.DefaultFeatureGate.Enabled(features.PodLevelResources) {
+ 				allocatedResources.Limits = kubeutil.GetLimits(&kubeutil.ResourceOpts{PodResources: allocatedPod.Spec.Resources, ContainerResources: &allocatedContainer.Resources})
+ 			}
+ 
+@@ -2765,11 +2739,12 @@ func (m *kubeGenericRuntimeManager) isRemovedContainerRunningWithResources(alloc
+ }
+ 
+ func (m *kubeGenericRuntimeManager) isPodLevelResourcesResizeInProgress(allocatedPod *v1.Pod, podStatus *kubecontainer.PodStatus) bool {
+-	if !utilfeature.DefaultFeatureGate.Enabled(features.InPlacePodLevelResourcesVerticalScaling) {
++	if resizable, _, _ := allocation.IsInPlacePodVerticalScalingAllowed(allocatedPod); !resizable {
+ 		return false
+ 	}
+ 
+-	if allocatedPod.Spec.Resources == nil || podStatus == nil {
++	// Without running containers, the pod cgroup doesn't need to be resized.
++	if podStatus == nil || len(podStatus.GetRunningContainerStatuses()) == 0 {
+ 		return false
+ 	}
+ 
+@@ -2778,29 +2753,7 @@ func (m *kubeGenericRuntimeManager) isPodLevelResourcesResizeInProgress(allocate
+ 		return false
+ 	}
+ 
+-	allocatedPodResources := allocatedPod.Spec.Resources
+-
+-	return !cpuMemoryResourcesEqual(actuatedPodResources, allocatedPodResources)
+-}
+-
+-func cpuMemoryResourcesEqual(actuatedPodResources, allocatedPodResources *v1.ResourceRequirements) bool {
+-	if actuatedPodResources == nil && allocatedPodResources == nil {
+-		return true
+-	}
+-
+-	cmpResources := func(actuated, allocated v1.ResourceList) bool {
+-		return actuated[v1.ResourceCPU].Equal(allocated[v1.ResourceCPU]) && actuated[v1.ResourceMemory].Equal(allocated[v1.ResourceMemory])
+-	}
+-
+-	if actuatedPodResources == nil {
+-		return cmpResources(nil, allocatedPodResources.Requests) && cmpResources(nil, allocatedPodResources.Limits)
+-	}
+-
+-	if allocatedPodResources == nil {
+-		return cmpResources(actuatedPodResources.Requests, nil) && cmpResources(actuatedPodResources.Limits, nil)
+-
+-	}
+-	return cmpResources(actuatedPodResources.Requests, allocatedPodResources.Requests) && cmpResources(actuatedPodResources.Limits, allocatedPodResources.Limits)
++	return podCgroupResourcesToUpdate(cm.EffectivePodResources(allocatedPod), actuatedPodResources).Len() > 0
+ }
+ 
+ func isResizableContainer(container *v1.Container, containerType podutil.ContainerType) bool {
+diff --git a/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go b/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go
+index fc8269e673e40..b04b71251d0c6 100644
+--- a/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go
++++ b/pkg/kubelet/kuberuntime/kuberuntime_manager_test.go
+@@ -39,6 +39,7 @@ import (
+ 	"google.golang.org/grpc/status"
+ 
+ 	v1 "k8s.io/api/core/v1"
++	apiequality "k8s.io/apimachinery/pkg/api/equality"
+ 	"k8s.io/apimachinery/pkg/api/resource"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	"k8s.io/apimachinery/pkg/types"
+@@ -58,6 +59,8 @@ import (
+ 	statsapi "k8s.io/kubelet/pkg/apis/stats/v1alpha1"
+ 	podutil "k8s.io/kubernetes/pkg/api/v1/pod"
+ 	"k8s.io/kubernetes/pkg/features"
++	"k8s.io/kubernetes/pkg/kubelet/allocation/state"
++	kubeletconfiginternal "k8s.io/kubernetes/pkg/kubelet/apis/config"
+ 	"k8s.io/kubernetes/pkg/kubelet/cm"
+ 	cmtesting "k8s.io/kubernetes/pkg/kubelet/cm/testing"
+ 	kubecontainer "k8s.io/kubernetes/pkg/kubelet/container"
+@@ -2489,13 +2492,14 @@ func TestComputePodActionsWithInitContainers(t *testing.T) {
+ 				status.ActiveContainerStatuses = status.ContainerStatuses
+ 			},
+ 			actions: podActions{
+-				KillPod:               false,
+-				SandboxID:             baseStatus.SandboxStatuses[0].Id,
+-				InitContainersToStart: []int{0},
+-				ContainersToStart:     []int{},
+-				ContainersToKill:      getKillMapWithInitContainers(basePod, baseStatus, []int{}),
+-				UpdatePodResources:    true,
++				KillPod:                    false,
++				SandboxID:                  baseStatus.SandboxStatuses[0].Id,
++				InitContainersToStart:      []int{0},
++				ContainersToStart:          []int{},
++				ContainersToKill:           getKillMapWithInitContainers(basePod, baseStatus, []int{}),
++				PodCgroupResourcesToUpdate: sets.New(v1.ResourceCPU, v1.ResourceMemory),
+ 			},
++			skipWindows: true, // Windows does not support resize.
+ 		},
+ 		"resize of a running non-sidecar init container": {
+ 			mutatePodFn: func(pod *v1.Pod) {
+@@ -2545,10 +2549,11 @@ func TestComputePodActionsWithInitContainers(t *testing.T) {
+ 						},
+ 					},
+ 				},
++				PodCgroupResourcesToUpdate: sets.New(v1.ResourceCPU, v1.ResourceMemory),
+ 			},
+ 			skipWindows: true, // Windows does not support resize.
+ 		},
+-		"resize of a running non-sidecar init container with FG disabled": {
++		"resize of a running non-sidecar init container with FG disabled still resizes the pod cgroup": {
+ 			mutatePodFn: func(pod *v1.Pod) {
+ 				pod.Spec.InitContainers[0].Resources.Requests = v1.ResourceList{
+ 					v1.ResourceCPU:    cpu800m,
+@@ -2561,20 +2566,21 @@ func TestComputePodActionsWithInitContainers(t *testing.T) {
+ 				status.ActiveContainerStatuses = status.ContainerStatuses
+ 			},
+ 			actions: podActions{
+-				KillPod:               false,
+-				SandboxID:             baseStatus.SandboxStatuses[0].Id,
+-				InitContainersToStart: nil,
+-				ContainersToStart:     []int{},
+-				ContainersToKill:      getKillMapWithInitContainers(basePod, baseStatus, []int{}),
+-				ContainersToUpdate:    map[v1.ResourceName][]containerToUpdateInfo{},
++				KillPod:                    false,
++				SandboxID:                  baseStatus.SandboxStatuses[0].Id,
++				InitContainersToStart:      nil,
++				ContainersToStart:          []int{},
++				ContainersToKill:           getKillMapWithInitContainers(basePod, baseStatus, []int{}),
++				ContainersToUpdate:         map[v1.ResourceName][]containerToUpdateInfo{},
++				PodCgroupResourcesToUpdate: sets.New(v1.ResourceCPU, v1.ResourceMemory),
+ 			},
+ 			skipWindows:          true, // Windows does not support resize.
+ 			disableIPPRInitCtrFG: true,
+ 		},
+ 	} {
+ 		t.Run(desc, func(t *testing.T) {
+-			if test.skipWindows && goruntime.GOOS == "windows" {
+-				t.Skip("Skipping test since Windows does not support resize")
++			if test.skipWindows && goruntime.GOOS != "linux" {
++				t.Skip("Skipping test since resize is only supported on Linux")
+ 			}
+ 			tCtx := ktesting.Init(t)
+ 
+@@ -3508,10 +3514,11 @@ func TestComputePodActionsForPodResize(t *testing.T) {
+ 	featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.NodeDeclaredFeatures, true)
+ 	for desc, test := range map[string]struct {
+ 		setupFn                 func(*v1.Pod)
++		mutateStatusFn          func(*kubecontainer.PodStatus)
+ 		getExpectedPodActionsFn func(*v1.Pod, *kubecontainer.PodStatus) *podActions
+ 		podLevelResizeEnabled   bool
+ 	}{
+-		"Update pod-level CPU and memory resources pod resize disabled": {
++		"Update pod-level CPU and memory resources with pod resize disabled still resizes the pod cgroup": {
+ 			setupFn: func(pod *v1.Pod) {
+ 				c := &pod.Spec.Containers[1]
+ 				c.Resources = v1.ResourceRequirements{
+@@ -3532,10 +3539,11 @@ func TestComputePodActionsForPodResize(t *testing.T) {
+ 			},
+ 			getExpectedPodActionsFn: func(pod *v1.Pod, podStatus *kubecontainer.PodStatus) *podActions {
+ 				pa := podActions{
+-					SandboxID:          podStatus.SandboxStatuses[0].Id,
+-					ContainersToStart:  []int{},
+-					ContainersToKill:   getKillMap(pod, podStatus, []int{}),
+-					ContainersToUpdate: map[v1.ResourceName][]containerToUpdateInfo{},
++					SandboxID:                  podStatus.SandboxStatuses[0].Id,
++					ContainersToStart:          []int{},
++					ContainersToKill:           getKillMap(pod, podStatus, []int{}),
++					ContainersToUpdate:         map[v1.ResourceName][]containerToUpdateInfo{},
++					PodCgroupResourcesToUpdate: sets.New(v1.ResourceCPU, v1.ResourceMemory),
+ 				}
+ 				return &pa
+ 			},
+@@ -3569,17 +3577,17 @@ func TestComputePodActionsForPodResize(t *testing.T) {
+ 			},
+ 			getExpectedPodActionsFn: func(pod *v1.Pod, podStatus *kubecontainer.PodStatus) *podActions {
+ 				pa := podActions{
+-					SandboxID:               podStatus.SandboxStatuses[0].Id,
+-					ContainersToStart:       []int{},
+-					ContainersToKill:        getKillMap(pod, podStatus, []int{}),
+-					ContainersToUpdate:      map[v1.ResourceName][]containerToUpdateInfo{},
+-					UpdatePodLevelResources: true,
++					SandboxID:                  podStatus.SandboxStatuses[0].Id,
++					ContainersToStart:          []int{},
++					ContainersToKill:           getKillMap(pod, podStatus, []int{}),
++					ContainersToUpdate:         map[v1.ResourceName][]containerToUpdateInfo{},
++					PodCgroupResourcesToUpdate: sets.New(v1.ResourceCPU, v1.ResourceMemory),
+ 				}
+ 				return &pa
+ 			},
+ 			podLevelResizeEnabled: true,
+ 		},
+-		"Update pod-level and container CPU and memory resources pod resize disabled": {
++		"Update pod-level and container CPU and memory resources with pod resize disabled still resizes the pod cgroup": {
+ 			setupFn: func(pod *v1.Pod) {
+ 				c := &pod.Spec.Containers[1]
+ 				c.Resources = v1.ResourceRequirements{
+@@ -3636,6 +3644,7 @@ func TestComputePodActionsForPodResize(t *testing.T) {
+ 							},
+ 						},
+ 					},
++					PodCgroupResourcesToUpdate: sets.New(v1.ResourceCPU, v1.ResourceMemory),
+ 				}
+ 				return &pa
+ 			},
+@@ -3710,7 +3719,7 @@ func TestComputePodActionsForPodResize(t *testing.T) {
+ 							},
+ 						},
+ 					},
+-					UpdatePodLevelResources: true,
++					PodCgroupResourcesToUpdate: sets.New(v1.ResourceCPU, v1.ResourceMemory),
+ 				}
+ 				return &pa
+ 			},
+@@ -3728,7 +3737,13 @@ func TestComputePodActionsForPodResize(t *testing.T) {
+ 						v1.ResourceMemory: mem100M.DeepCopy(),
+ 					},
+ 				})
+-				// no resources set for c1 container
++				// no resources set for c1 container, which was started with the pod-level limits
++				setupActuatedResources(pod, &pod.Spec.Containers[1], v1.ResourceRequirements{
++					Limits: v1.ResourceList{
++						v1.ResourceCPU:    cpu300m,
++						v1.ResourceMemory: mem300M,
++					},
++				})
+ 				c2 := &pod.Spec.Containers[2]
+ 				c2.Resources = v1.ResourceRequirements{
+ 					Limits: v1.ResourceList{v1.ResourceCPU: cpu100m, v1.ResourceMemory: mem100M},
+@@ -3788,7 +3803,7 @@ func TestComputePodActionsForPodResize(t *testing.T) {
+ 							},
+ 						},
+ 					},
+-					UpdatePodLevelResources: true,
++					PodCgroupResourcesToUpdate: sets.New(v1.ResourceCPU, v1.ResourceMemory),
+ 				}
+ 				return &pa
+ 			},
+@@ -3807,9 +3822,14 @@ func TestComputePodActionsForPodResize(t *testing.T) {
+ 						v1.ResourceMemory: mem100M.DeepCopy(),
+ 					},
+ 				})
+-				// no resources set for c1 container
++				// no resources set for c1 container, which was started with the pod-level limits
+ 				c1 := &pod.Spec.Containers[1]
+-				setupActuatedResources(pod, c1, v1.ResourceRequirements{})
++				setupActuatedResources(pod, c1, v1.ResourceRequirements{
++					Limits: v1.ResourceList{
++						v1.ResourceCPU:    cpu300m,
++						v1.ResourceMemory: mem300M,
++					},
++				})
+ 				c1.ResizePolicy = []v1.ContainerResizePolicy{cpuPolicyRestartRequired, memPolicyRestartNotRequired}
+ 				c2 := &pod.Spec.Containers[2]
+ 				c2.Resources = v1.ResourceRequirements{
+@@ -3840,12 +3860,11 @@ func TestComputePodActionsForPodResize(t *testing.T) {
+ 					name:      pod.Spec.Containers[1].Name,
+ 				}
+ 				pa := podActions{
+-					SandboxID:               podStatus.SandboxStatuses[0].Id,
+-					ContainersToStart:       []int{1},
+-					ContainersToKill:        killMap,
+-					ContainersToUpdate:      map[v1.ResourceName][]containerToUpdateInfo{},
+-					UpdatePodLevelResources: true,
+-					UpdatePodResources:      true,
++					SandboxID:                  podStatus.SandboxStatuses[0].Id,
++					ContainersToStart:          []int{1},
++					ContainersToKill:           killMap,
++					ContainersToUpdate:         map[v1.ResourceName][]containerToUpdateInfo{},
++					PodCgroupResourcesToUpdate: sets.New(v1.ResourceCPU, v1.ResourceMemory),
+ 				}
+ 				return &pa
+ 			},
+@@ -4070,7 +4089,7 @@ func TestComputePodActionsForPodResize(t *testing.T) {
+ 							},
+ 						},
+ 					},
+-					UpdatePodLevelResources: true,
++					PodCgroupResourcesToUpdate: sets.New(v1.ResourceCPU, v1.ResourceMemory),
+ 				}
+ 				return &pa
+ 			},
+@@ -4140,7 +4159,6 @@ func TestComputePodActionsForPodResize(t *testing.T) {
+ 					ContainersToStart:  []int{0},
+ 					ContainersToKill:   killMap,
+ 					ContainersToUpdate: map[v1.ResourceName][]containerToUpdateInfo{},
+-					UpdatePodResources: true,
+ 				}
+ 				return &pa
+ 			},
+@@ -4171,7 +4189,6 @@ func TestComputePodActionsForPodResize(t *testing.T) {
+ 					ContainersToStart:  []int{2},
+ 					ContainersToKill:   killMap,
+ 					ContainersToUpdate: map[v1.ResourceName][]containerToUpdateInfo{},
+-					UpdatePodResources: true,
+ 				}
+ 				return &pa
+ 			},
+@@ -4285,11 +4302,11 @@ func TestComputePodActionsForPodResize(t *testing.T) {
+ 					name:      pod.Spec.Containers[2].Name,
+ 				}
+ 				pa := podActions{
+-					SandboxID:          podStatus.SandboxStatuses[0].Id,
+-					ContainersToStart:  []int{2},
+-					ContainersToKill:   killMap,
+-					ContainersToUpdate: map[v1.ResourceName][]containerToUpdateInfo{},
+-					UpdatePodResources: true,
++					SandboxID:                  podStatus.SandboxStatuses[0].Id,
++					ContainersToStart:          []int{2},
++					ContainersToKill:           killMap,
++					ContainersToUpdate:         map[v1.ResourceName][]containerToUpdateInfo{},
++					PodCgroupResourcesToUpdate: sets.New(v1.ResourceMemory),
+ 				}
+ 				return &pa
+ 			},
+@@ -4345,10 +4362,147 @@ func TestComputePodActionsForPodResize(t *testing.T) {
+ 							},
+ 						},
+ 					},
++					PodCgroupResourcesToUpdate: sets.New(v1.ResourceMemory),
++				}
++				return &pa
++			},
++		},
++		"Limit-less container in previously fully-limited pod triggers pod cgroup limit update": {
++			setupFn: func(pod *v1.Pod) {
++				// Containers[0] and Containers[1] have limits, but Containers[2] has no limits now,
++				// while actuated pod resources had aggregate limits from when all containers were limited.
++				for i := range 2 {
++					c := &pod.Spec.Containers[i]
++					c.Resources = v1.ResourceRequirements{
++						Requests: v1.ResourceList{v1.ResourceCPU: cpu100m, v1.ResourceMemory: mem100M},
++						Limits:   v1.ResourceList{v1.ResourceCPU: cpu200m, v1.ResourceMemory: mem200M},
++					}
++					setupActuatedResources(pod, c, c.Resources)
++				}
++				c2 := &pod.Spec.Containers[2]
++				c2.Resources = v1.ResourceRequirements{
++					Requests: v1.ResourceList{v1.ResourceCPU: cpu100m, v1.ResourceMemory: mem100M},
++				}
++				c2.ResizePolicy = []v1.ContainerResizePolicy{cpuPolicyRestartRequired, memPolicyRestartRequired}
++				setupActuatedResources(pod, c2, c2.Resources)
++				setupActuatedPodResources(pod, &v1.ResourceRequirements{
++					Requests: v1.ResourceList{v1.ResourceCPU: cpu300m, v1.ResourceMemory: mem300M},
++					Limits:   v1.ResourceList{v1.ResourceCPU: cpu600m, v1.ResourceMemory: mem600M},
++				})
++			},
++			podLevelResizeEnabled: true,
++			getExpectedPodActionsFn: func(pod *v1.Pod, podStatus *kubecontainer.PodStatus) *podActions {
++				pa := podActions{
++					SandboxID:                  podStatus.SandboxStatuses[0].Id,
++					ContainersToStart:          []int{},
++					ContainersToKill:           getKillMap(pod, podStatus, []int{}),
++					ContainersToUpdate:         map[v1.ResourceName][]containerToUpdateInfo{},
++					PodCgroupResourcesToUpdate: sets.New(v1.ResourceCPU, v1.ResourceMemory),
++				}
++				return &pa
++			},
++		},
++		"Limit-less container started with explicit pod-level limits is not resized": {
++			setupFn: func(pod *v1.Pod) {
++				pod.Spec.Resources = &v1.ResourceRequirements{
++					Limits: v1.ResourceList{v1.ResourceCPU: cpu600m, v1.ResourceMemory: mem600M},
++				}
++				c := &pod.Spec.Containers[1]
++				c.Resources = v1.ResourceRequirements{}
++				c.ResizePolicy = []v1.ContainerResizePolicy{cpuPolicyRestartRequired, memPolicyRestartRequired}
++				m.InitializeActuatedPod(logger, pod)
++			},
++			podLevelResizeEnabled: true,
++			getExpectedPodActionsFn: func(pod *v1.Pod, podStatus *kubecontainer.PodStatus) *podActions {
++				return &podActions{
++					SandboxID:          podStatus.SandboxStatuses[0].Id,
++					ContainersToStart:  []int{},
++					ContainersToKill:   getKillMap(pod, podStatus, []int{}),
++					ContainersToUpdate: map[v1.ResourceName][]containerToUpdateInfo{},
++				}
++			},
++		},
++		"Limit-less container with explicit pod-level limits is not resized with pod resize disabled": {
++			setupFn: func(pod *v1.Pod) {
++				pod.Spec.Resources = &v1.ResourceRequirements{
++					Limits: v1.ResourceList{v1.ResourceCPU: cpu600m, v1.ResourceMemory: mem600M},
++				}
++				c := &pod.Spec.Containers[1]
++				c.Resources = v1.ResourceRequirements{}
++				m.InitializeActuatedPod(logger, pod)
++			},
++			getExpectedPodActionsFn: func(pod *v1.Pod, podStatus *kubecontainer.PodStatus) *podActions {
++				return &podActions{
++					SandboxID:          podStatus.SandboxStatuses[0].Id,
++					ContainersToStart:  []int{},
++					ContainersToKill:   getKillMap(pod, podStatus, []int{}),
++					ContainersToUpdate: map[v1.ResourceName][]containerToUpdateInfo{},
++				}
++			},
++		},
++		"Non-running exited container with RestartPolicy=Never resized still updates pod cgroup": {
++			setupFn: func(pod *v1.Pod) {
++				pod.Spec.RestartPolicy = v1.RestartPolicyNever
++				c0 := &pod.Spec.Containers[0]
++				c0.Resources = v1.ResourceRequirements{
++					Requests: v1.ResourceList{v1.ResourceCPU: cpu200m, v1.ResourceMemory: mem100M},
++				}
++				setupActuatedResources(pod, c0, v1.ResourceRequirements{
++					Requests: v1.ResourceList{
++						v1.ResourceCPU:    cpu100m,
++						v1.ResourceMemory: mem100M,
++					},
++				})
++			},
++			mutateStatusFn: func(status *kubecontainer.PodStatus) {
++				// Containers[0] exited and will not be restarted because RestartPolicy=Never,
++				// while Containers[1] and Containers[2] remain running.
++				status.ContainerStatuses[0].State = kubecontainer.ContainerStateExited
++				status.ContainerStatuses[0].ExitCode = 0
++			},
++			podLevelResizeEnabled: true,
++			getExpectedPodActionsFn: func(pod *v1.Pod, podStatus *kubecontainer.PodStatus) *podActions {
++				pa := podActions{
++					SandboxID:                  podStatus.SandboxStatuses[0].Id,
++					ContainersToStart:          []int{},
++					ContainersToKill:           getKillMap(pod, podStatus, []int{}),
++					ContainersToUpdate:         map[v1.ResourceName][]containerToUpdateInfo{},
++					PodCgroupResourcesToUpdate: sets.New(v1.ResourceCPU),
+ 				}
+ 				return &pa
+ 			},
+ 		},
++		"Completed pod does not update pod cgroup": {
++			setupFn: func(pod *v1.Pod) {
++				pod.Spec.RestartPolicy = v1.RestartPolicyNever
++				c0 := &pod.Spec.Containers[0]
++				c0.Resources = v1.ResourceRequirements{
++					Requests: v1.ResourceList{v1.ResourceCPU: cpu200m, v1.ResourceMemory: mem100M},
++				}
++				setupActuatedResources(pod, c0, v1.ResourceRequirements{
++					Requests: v1.ResourceList{
++						v1.ResourceCPU:    cpu100m,
++						v1.ResourceMemory: mem100M,
++					},
++				})
++			},
++			mutateStatusFn: func(status *kubecontainer.PodStatus) {
++				for _, cs := range status.ContainerStatuses {
++					cs.State = kubecontainer.ContainerStateExited
++					cs.ExitCode = 0
++				}
++			},
++			podLevelResizeEnabled: true,
++			getExpectedPodActionsFn: func(pod *v1.Pod, podStatus *kubecontainer.PodStatus) *podActions {
++				return &podActions{
++					KillPod:            true,
++					SandboxID:          podStatus.SandboxStatuses[0].Id,
++					ContainersToStart:  []int{},
++					ContainersToKill:   getKillMap(pod, podStatus, []int{}),
++					ContainersToUpdate: map[v1.ResourceName][]containerToUpdateInfo{},
++				}
++			},
++		},
+ 	} {
+ 		t.Run(desc, func(t *testing.T) {
+ 			featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodLevelResourcesVerticalScaling, test.podLevelResizeEnabled)
+@@ -4360,6 +4514,20 @@ func TestComputePodActionsForPodResize(t *testing.T) {
+ 			if test.setupFn != nil {
+ 				test.setupFn(pod)
+ 			}
++			if test.mutateStatusFn != nil {
++				test.mutateStatusFn(status)
++			}
++			if actuated, _ := m.actuatedState.GetPodLevelResources(pod.UID); actuated == nil {
++				// Seed the actuated pod-level resources from the actuated container resources.
++				actuatedPod := pod.DeepCopy()
++				actuatedPod.Spec.Resources = nil
++				for i := range actuatedPod.Spec.Containers {
++					if res, ok := m.actuatedState.GetContainerResources(pod.UID, actuatedPod.Spec.Containers[i].Name); ok {
++						actuatedPod.Spec.Containers[i].Resources = res
++					}
++				}
++				require.NoError(t, m.UpdateActuatedPodLevelResources(logger, actuatedPod))
++			}
+ 			t.Cleanup(func() { _ = m.actuatedState.RemovePod(logger, pod.UID) })
+ 
+ 			for idx := range pod.Spec.Containers {
+@@ -4434,8 +4602,8 @@ func TestComputePodResizeActionForOOMKilledContainer(t *testing.T) {
+ 
+ 	// the container is OOMKilled and must not be added to ContainersToUpdate (no live CRI call).
+ 	assert.Empty(t, actions.ContainersToUpdate, "OOMKilled container must not be in ContainersToUpdate")
+-	// UpdatePodResources must be true so doPodResizeAction updates the pod-level cgroup.
+-	assert.True(t, actions.UpdatePodResources, "UpdatePodResources must be true for OOMKilled container with pending resize")
++	// PodCgroupResourcesToUpdate must contain memory so doPodResizeAction updates the pod-level cgroup.
++	assert.Equal(t, sets.New(v1.ResourceMemory), actions.PodCgroupResourcesToUpdate, "PodCgroupResourcesToUpdate must contain memory for OOMKilled container with pending resize")
+ }
+ 
+ func TestComputePodResizeActionForOOMKilledInitContainer(t *testing.T) {
+@@ -4494,8 +4662,8 @@ func TestComputePodResizeActionForOOMKilledInitContainer(t *testing.T) {
+ 
+ 	// the init container is OOMKilled and must not be in ContainersToUpdate.
+ 	assert.Empty(t, actions.ContainersToUpdate, "OOMKilled init container must not be in ContainersToUpdate")
+-	// UpdatePodResources must be true so doPodResizeAction updates the pod-level cgroup.
+-	assert.True(t, actions.UpdatePodResources, "UpdatePodResources must be true for OOMKilled init container with pending resize")
++	// PodCgroupResourcesToUpdate must contain memory so doPodResizeAction updates the pod-level cgroup.
++	assert.Equal(t, sets.New(v1.ResourceMemory), actions.PodCgroupResourcesToUpdate, "PodCgroupResourcesToUpdate must contain memory for OOMKilled init container with pending resize")
+ }
+ 
+ func TestComputePodResizeActionForOOMKilledSidecarContainer(t *testing.T) {
+@@ -4566,8 +4734,8 @@ func TestComputePodResizeActionForOOMKilledSidecarContainer(t *testing.T) {
+ 
+ 	// the sidecar is OOMKilled and must not be in ContainersToUpdate.
+ 	assert.Empty(t, actions.ContainersToUpdate, "OOMKilled sidecar must not be in ContainersToUpdate")
+-	// UpdatePodResources must be true so doPodResizeAction updates the pod-level cgroup.
+-	assert.True(t, actions.UpdatePodResources, "UpdatePodResources must be true for OOMKilled sidecar with pending resize")
++	// PodCgroupResourcesToUpdate must contain memory so doPodResizeAction updates the pod-level cgroup.
++	assert.Equal(t, sets.New(v1.ResourceMemory), actions.PodCgroupResourcesToUpdate, "PodCgroupResourcesToUpdate must contain memory for OOMKilled sidecar with pending resize")
+ }
+ 
+ func TestUpdatePodContainerResources(t *testing.T) {
+@@ -4885,10 +5053,10 @@ func TestDoPodResizeAction(t *testing.T) {
+ 		otherContainersHaveLimits bool              // set to simulate sibling containers affecting pod cgroup calculations
+ 
+ 		// Pod-level resource state (used for InPlacePodLevelResourcesVerticalScaling feature)
+-		currentPodLevelResources *resourceRequirements
+-		desiredPodLevelResources *resourceRequirements
+-		updatedPodLevelResources bool // indicates if pod-level resource specification changes
+-		enablePLR                bool // enables InPlacePodLevelResourcesVerticalScaling feature gate
++		currentPodLevelResources   *resourceRequirements
++		desiredPodLevelResources   *resourceRequirements
++		podCgroupResourcesToUpdate sets.Set[v1.ResourceName]
++		enablePLR                  bool // enables InPlacePodLevelResourcesVerticalScaling feature gate
+ 
+ 		// Mock configuration and runtime error injection
+ 		runtimeErrors               map[string][]error // mock failures for CRI calls to verify error propagation
+@@ -5170,9 +5338,9 @@ func TestDoPodResizeAction(t *testing.T) {
+ 				cpuRequest: 100, cpuLimit: 100,
+ 				memoryRequest: 200, memoryLimit: 100, // Memory request increase
+ 			},
+-			updatedPodLevelResources: true,
+-			updatedResources:         []v1.ResourceName{},
+-			enablePLR:                true,
++			podCgroupResourcesToUpdate: sets.New(v1.ResourceMemory),
++			updatedResources:           []v1.ResourceName{},
++			enablePLR:                  true,
+ 		},
+ 		{
+ 			testName: "Resize pod-level memory limit (updates cgroups and actuated)",
+@@ -5192,10 +5360,10 @@ func TestDoPodResizeAction(t *testing.T) {
+ 				cpuRequest: 100, cpuLimit: 100,
+ 				memoryRequest: 100, memoryLimit: 200, // Memory limit increase
+ 			},
+-			updatedPodLevelResources: true,
+-			updatedResources:         []v1.ResourceName{},
+-			expectPodCgroupUpdates:   1,
+-			enablePLR:                true,
++			podCgroupResourcesToUpdate: sets.New(v1.ResourceMemory),
++			updatedResources:           []v1.ResourceName{},
++			expectPodCgroupUpdates:     1,
++			enablePLR:                  true,
+ 			expectedPodLevelResources: &cm.ResourceConfig{
+ 				CPUShares: ptr.To[uint64](102),
+ 				CPUQuota:  ptr.To[int64](10000),
+@@ -5216,10 +5384,10 @@ func TestDoPodResizeAction(t *testing.T) {
+ 			desiredPodLevelResources: &resourceRequirements{
+ 				cpuRequest: 200, cpuLimit: 100, // CPU request increase
+ 			},
+-			updatedPodLevelResources: true,
+-			updatedResources:         []v1.ResourceName{},
+-			expectPodCgroupUpdates:   1,
+-			enablePLR:                true,
++			podCgroupResourcesToUpdate: sets.New(v1.ResourceCPU),
++			updatedResources:           []v1.ResourceName{},
++			expectPodCgroupUpdates:     1,
++			enablePLR:                  true,
+ 			expectedPodLevelResources: &cm.ResourceConfig{
+ 				CPUShares: ptr.To[uint64](204),
+ 				CPUQuota:  ptr.To[int64](10000),
+@@ -5239,10 +5407,10 @@ func TestDoPodResizeAction(t *testing.T) {
+ 			desiredPodLevelResources: &resourceRequirements{
+ 				cpuRequest: 100, cpuLimit: 200, // CPU limit increase
+ 			},
+-			updatedPodLevelResources: true,
+-			updatedResources:         []v1.ResourceName{},
+-			expectPodCgroupUpdates:   1,
+-			enablePLR:                true,
++			podCgroupResourcesToUpdate: sets.New(v1.ResourceCPU),
++			updatedResources:           []v1.ResourceName{},
++			expectPodCgroupUpdates:     1,
++			enablePLR:                  true,
+ 			expectedPodLevelResources: &cm.ResourceConfig{
+ 				CPUShares: ptr.To[uint64](102),
+ 				CPUQuota:  ptr.To[int64](20000),
+@@ -5262,10 +5430,10 @@ func TestDoPodResizeAction(t *testing.T) {
+ 			desiredPodLevelResources: &resourceRequirements{
+ 				cpuRequest: 100, cpuLimit: 300, // Pod limit increase
+ 			},
+-			updatedPodLevelResources: true,
+-			updatedResources:         []v1.ResourceName{v1.ResourceCPU},
+-			expectPodCgroupUpdates:   1, // Pod level cgroup update
+-			enablePLR:                true,
++			podCgroupResourcesToUpdate: sets.New(v1.ResourceCPU),
++			updatedResources:           []v1.ResourceName{v1.ResourceCPU},
++			expectPodCgroupUpdates:     1, // Pod level cgroup update
++			enablePLR:                  true,
+ 			expectedPodLevelResources: &cm.ResourceConfig{
+ 				CPUShares: ptr.To[uint64](102),
+ 				CPUQuota:  ptr.To[int64](30000),
+@@ -5289,10 +5457,10 @@ func TestDoPodResizeAction(t *testing.T) {
+ 			desiredPodLevelResources: &resourceRequirements{
+ 				memoryRequest: 200, memoryLimit: 200, // Pod request increase
+ 			},
+-			updatedPodLevelResources: true,
+-			updatedResources:         []v1.ResourceName{v1.ResourceMemory},
+-			expectPodCgroupUpdates:   0, // Memory request doesn't update cgroup
+-			enablePLR:                true,
++			podCgroupResourcesToUpdate: sets.New(v1.ResourceMemory),
++			updatedResources:           []v1.ResourceName{v1.ResourceMemory},
++			expectPodCgroupUpdates:     0, // Memory request doesn't update cgroup
++			enablePLR:                  true,
+ 			expectedContainerResources: &cm.ResourceConfig{
+ 				Memory: ptr.To[int64](200),
+ 			},
+@@ -5311,10 +5479,10 @@ func TestDoPodResizeAction(t *testing.T) {
+ 			desiredPodLevelResources: &resourceRequirements{
+ 				cpuRequest: 200, cpuLimit: 200, // Pod request increase
+ 			},
+-			updatedPodLevelResources: true,
+-			updatedResources:         []v1.ResourceName{v1.ResourceCPU},
+-			expectPodCgroupUpdates:   1, // Pod level cgroup update for cpu shares
+-			enablePLR:                true,
++			podCgroupResourcesToUpdate: sets.New(v1.ResourceCPU),
++			updatedResources:           []v1.ResourceName{v1.ResourceCPU},
++			expectPodCgroupUpdates:     1, // Pod level cgroup update for cpu shares
++			enablePLR:                  true,
+ 			expectedPodLevelResources: &cm.ResourceConfig{
+ 				CPUShares: ptr.To[uint64](204),
+ 				CPUQuota:  ptr.To[int64](20000),
+@@ -5338,10 +5506,10 @@ func TestDoPodResizeAction(t *testing.T) {
+ 			desiredPodLevelResources: &resourceRequirements{
+ 				memoryLimit: 300, // Pod limit increase
+ 			},
+-			updatedPodLevelResources: true,
+-			updatedResources:         []v1.ResourceName{v1.ResourceMemory},
+-			expectPodCgroupUpdates:   1, // Pod level cgroup update for memory limit
+-			enablePLR:                true,
++			podCgroupResourcesToUpdate: sets.New(v1.ResourceMemory),
++			updatedResources:           []v1.ResourceName{v1.ResourceMemory},
++			expectPodCgroupUpdates:     1, // Pod level cgroup update for memory limit
++			enablePLR:                  true,
+ 			expectedPodLevelResources: &cm.ResourceConfig{
+ 				Memory: ptr.To[int64](300),
+ 			},
+@@ -5495,9 +5663,9 @@ func TestDoPodResizeAction(t *testing.T) {
+ 			}
+ 
+ 			actions := podActions{
+-				ContainersToUpdate:      containersToUpdate,
+-				UpdatePodLevelResources: tc.updatedPodLevelResources,
+-				SandboxID:               "sandbox-id",
++				ContainersToUpdate:         containersToUpdate,
++				PodCgroupResourcesToUpdate: tc.podCgroupResourcesToUpdate,
++				SandboxID:                  "sandbox-id",
+ 			}
+ 			resizeResult := m.doPodResizeAction(tCtx, pod, kps, actions)
+ 
+@@ -5519,6 +5687,15 @@ func TestDoPodResizeAction(t *testing.T) {
+ 						assert.Equal(t, tc.currentPodLevelResources.cpuRequest, updatedActuated.Requests.Cpu().MilliValue(), tc.testName)
+ 					}
+ 				}
++				effective := cm.EffectivePodResources(pod)
++				for _, r := range []v1.ResourceName{v1.ResourceCPU, v1.ResourceMemory} {
++					if len(actions.ContainersToUpdate[r]) > 0 || actions.PodCgroupResourcesToUpdate.Has(r) {
++						actuated, found := m.actuatedState.GetPodLevelResources(pod.UID)
++						require.True(t, found, "actuated pod-level resources should exist for pod")
++						assert.True(t, effective.Requests[r].Equal(actuated.Requests[r]), "actuated pod-level %s request", r)
++						assert.True(t, effective.Limits[r].Equal(actuated.Limits[r]), "actuated pod-level %s limit", r)
++					}
++				}
+ 				if tc.expectedContainerResources != nil {
+ 					c, ok := fakeRuntime.Containers[kps.ContainerStatuses[0].ID.ID]
+ 					require.True(t, ok, "Container should exist in fake runtime")
+@@ -6198,6 +6375,7 @@ func TestValidatePodResizeAction(t *testing.T) {
+ 		currentPodMemLimit, desiredPodMemLimit *int64
+ 		containerMemoryUsage, podMemoryUsage   *uint64
+ 		extraNodeAllocatableMemoryLimit        int64
++		podCgroupResourcesToUpdate             sets.Set[v1.ResourceName] // replaces the container update
+ 		expectedError                          bool
+ 	}{
+ 		{
+@@ -6400,6 +6578,21 @@ func TestValidatePodResizeAction(t *testing.T) {
+ 			podMemoryUsage:       nil,
+ 			expectedError:        true,
+ 		},
++		{
++			testName:                   "Pod cgroup CPU update skips memory validation",
++			currentPodMemLimit:         new(int64(200)),
++			desiredPodMemLimit:         new(int64(100)),
++			podCgroupResourcesToUpdate: sets.New(v1.ResourceCPU),
++			expectedError:              false,
++		},
++		{
++			testName:                   "Pod cgroup memory update validates pod memory usage",
++			currentPodMemLimit:         new(int64(200)),
++			desiredPodMemLimit:         new(int64(100)),
++			podMemoryUsage:             new(uint64(150)),
++			podCgroupResourcesToUpdate: sets.New(v1.ResourceMemory),
++			expectedError:              true,
++		},
+ 	} {
+ 		t.Run(tc.testName, func(t *testing.T) {
+ 			tCtx := ktesting.Init(t)
+@@ -6442,6 +6635,9 @@ func TestValidatePodResizeAction(t *testing.T) {
+ 			actions := podActions{
+ 				ContainersToUpdate: containersToUpdate,
+ 			}
++			if tc.podCgroupResourcesToUpdate != nil {
++				actions = podActions{PodCgroupResourcesToUpdate: tc.podCgroupResourcesToUpdate}
++			}
+ 
+ 			podStats := &statsapi.PodStats{
+ 				PodRef: statsapi.PodReference{
+@@ -6625,6 +6821,11 @@ func TestIsPodResizeInProgress(t *testing.T) {
+ 		containers                   []testContainer
+ 		expectHasResize              bool
+ 		inplacePodLevelResizeEnabled bool
++		// actuatedPodResources are the actuated effective resources of pods without pod-level resources.
++		actuatedPodResources *testResources
++		// podCgroupResize marks resizes pending only in the pod cgroup, which is not resized
++		// on platforms without in-place pod vertical scaling.
++		podCgroupResize bool
+ 	}{{
+ 		name: "simple running container",
+ 		containers: []testContainer{{
+@@ -6809,10 +7010,11 @@ func TestIsPodResizeInProgress(t *testing.T) {
+ 			actuated:  &testResources{},
+ 			isRunning: true,
+ 		}},
++		podCgroupResize:              true,
+ 		expectHasResize:              true,
+ 		inplacePodLevelResizeEnabled: true,
+ 	}, {
+-		name: "only-plr/resizing feature gate disabled",
++		name: "only-plr/resizing feature gate disabled still resizes the pod cgroup",
+ 		podLevelResources: &testPLR{
+ 			allocated: testResources{cpuReq: 200},
+ 			actuated:  &testResources{cpuReq: 100},
+@@ -6822,7 +7024,8 @@ func TestIsPodResizeInProgress(t *testing.T) {
+ 			actuated:  &testResources{},
+ 			isRunning: true,
+ 		}},
+-		expectHasResize:              false,
++		podCgroupResize:              true,
++		expectHasResize:              true,
+ 		inplacePodLevelResizeEnabled: false,
+ 	}, {
+ 		name: "plr/container resizing featuregate disabled",
+@@ -6861,6 +7064,7 @@ func TestIsPodResizeInProgress(t *testing.T) {
+ 			actuated:  &testResources{memReq: 100},
+ 			isRunning: true,
+ 		}},
++		podCgroupResize:              true,
+ 		expectHasResize:              true,
+ 		inplacePodLevelResizeEnabled: true,
+ 	}, {
+@@ -6920,6 +7124,50 @@ func TestIsPodResizeInProgress(t *testing.T) {
+ 			removed:   true,
+ 		}},
+ 		expectHasResize: false,
++	}, {
++		name:                 "container-only pod with pending pod-cgroup update after container resize",
++		actuatedPodResources: &testResources{cpuReq: 100},
++		containers: []testContainer{{
++			allocated: testResources{cpuReq: 200},
++			actuated:  &testResources{cpuReq: 200},
++			isRunning: true,
++		}},
++		podCgroupResize: true,
++		expectHasResize: true,
++	}, {
++		name:                 "container-only pod with matching pod-cgroup and container actuated resources",
++		actuatedPodResources: &testResources{cpuReq: 200},
++		containers: []testContainer{{
++			allocated: testResources{cpuReq: 200},
++			actuated:  &testResources{cpuReq: 200},
++			isRunning: true,
++		}},
++		expectHasResize: false,
++	}, {
++		name: "plr/limit-less container feature gate disabled",
++		podLevelResources: &testPLR{
++			allocated: testResources{cpuLim: 200},
++			actuated:  &testResources{cpuLim: 200},
++		},
++		containers: []testContainer{{
++			allocated: testResources{},
++			actuated:  &testResources{cpuLim: 200},
++			isRunning: true,
++		}},
++		expectHasResize: false,
++	}, {
++		name: "plr/pod resizing without running containers",
++		podLevelResources: &testPLR{
++			allocated: testResources{cpuReq: 200},
++			actuated:  &testResources{cpuReq: 100},
++		},
++		containers: []testContainer{{
++			allocated: testResources{},
++			actuated:  &testResources{},
++			isRunning: false,
++		}},
++		expectHasResize:              false,
++		inplacePodLevelResizeEnabled: true,
+ 	}}
+ 
+ 	mkRequirements := func(r testResources) v1.ResourceRequirements {
+@@ -7022,8 +7270,13 @@ func TestIsPodResizeInProgress(t *testing.T) {
+ 				}
+ 			}
+ 
++			if test.actuatedPodResources != nil {
++				actuatedReqs := mkRequirements(*test.actuatedPodResources)
++				require.NoError(t, m.actuatedState.SetPodLevelResources(logger, pod.UID, &actuatedReqs))
++			}
++
+ 			resizeInProgress := m.IsPodResizeInProgress(pod, podStatus)
+-			assert.Equal(t, test.expectHasResize, resizeInProgress)
++			assert.Equal(t, test.expectHasResize && (goruntime.GOOS == "linux" || !test.podCgroupResize), resizeInProgress)
+ 		})
+ 	}
+ }
+@@ -7125,187 +7378,6 @@ func TestDoBackOff(t *testing.T) {
+ 	}
+ }
+ 
+-func TestCmpActuatedAllocated(t *testing.T) {
+-	tests := []struct {
+-		name               string
+-		actuatedResources  *v1.ResourceRequirements
+-		allocatedResources *v1.ResourceRequirements
+-		cpuMemoryequal     bool
+-	}{
+-		{
+-			name:               "both nil",
+-			actuatedResources:  nil,
+-			allocatedResources: nil,
+-			cpuMemoryequal:     true,
+-		},
+-		{
+-			name:               "actuated nil and allocated empty",
+-			actuatedResources:  nil,
+-			allocatedResources: &v1.ResourceRequirements{},
+-			cpuMemoryequal:     true,
+-		},
+-		{
+-			name:               "actuated empty allocated nil",
+-			actuatedResources:  &v1.ResourceRequirements{},
+-			allocatedResources: nil,
+-			cpuMemoryequal:     true,
+-		},
+-		{
+-			name: "actuated empty and allocated empty",
+-			actuatedResources: &v1.ResourceRequirements{
+-				Requests: v1.ResourceList{},
+-				Limits:   v1.ResourceList{},
+-			},
+-			allocatedResources: &v1.ResourceRequirements{},
+-			cpuMemoryequal:     true,
+-		},
+-		{
+-			name:              "actuated empty and allocated requests limits empty",
+-			actuatedResources: &v1.ResourceRequirements{},
+-			allocatedResources: &v1.ResourceRequirements{
+-				Requests: v1.ResourceList{},
+-				Limits:   v1.ResourceList{},
+-			},
+-			cpuMemoryequal: true,
+-		},
+-		{
+-			name:              "actuated empty and allocated request limits nil",
+-			actuatedResources: &v1.ResourceRequirements{},
+-			allocatedResources: &v1.ResourceRequirements{
+-				Requests: nil,
+-				Limits:   nil,
+-			},
+-			cpuMemoryequal: true,
+-		},
+-		{
+-			name: "actuated requests limits nil and allocated empty",
+-			actuatedResources: &v1.ResourceRequirements{
+-				Requests: nil,
+-				Limits:   nil,
+-			},
+-			allocatedResources: &v1.ResourceRequirements{},
+-			cpuMemoryequal:     true,
+-		},
+-		{
+-			name: "actuated requests limits nil and allocated requests non-nil",
+-			actuatedResources: &v1.ResourceRequirements{
+-				Requests: nil,
+-				Limits:   nil,
+-			},
+-			allocatedResources: &v1.ResourceRequirements{
+-				Requests: v1.ResourceList{
+-					v1.ResourceCPU: resource.MustParse("10m"),
+-				},
+-				Limits: nil,
+-			},
+-		},
+-		{
+-			name: "actuated requests limits nil and allocated requests non-nil limits nil",
+-			actuatedResources: &v1.ResourceRequirements{
+-				Requests: nil,
+-				Limits:   nil,
+-			},
+-			allocatedResources: &v1.ResourceRequirements{
+-				Requests: v1.ResourceList{
+-					v1.ResourceMemory: resource.MustParse("10Mi"),
+-					v1.ResourceCPU:    resource.MustParse("10m"),
+-				},
+-				Limits: nil,
+-			},
+-		},
+-		{
+-			name: "actuated requests non-nil limits nil and allocated requests non-nil limits nil",
+-			actuatedResources: &v1.ResourceRequirements{
+-				Requests: v1.ResourceList{
+-					v1.ResourceMemory: resource.MustParse("10Mi"),
+-					v1.ResourceCPU:    resource.MustParse("10m"),
+-				},
+-				Limits: nil,
+-			},
+-			allocatedResources: &v1.ResourceRequirements{
+-				Requests: v1.ResourceList{
+-					v1.ResourceMemory: resource.MustParse("10Mi"),
+-					v1.ResourceCPU:    resource.MustParse("10m"),
+-				},
+-				Limits: nil,
+-			},
+-			cpuMemoryequal: true,
+-		},
+-		{
+-			name: "actuated requests non-nil limits nil and allocated requests nil limits non-nil",
+-			actuatedResources: &v1.ResourceRequirements{
+-				Requests: v1.ResourceList{
+-					v1.ResourceMemory: resource.MustParse("10Mi"),
+-					v1.ResourceCPU:    resource.MustParse("10m"),
+-				},
+-				Limits: nil,
+-			},
+-			allocatedResources: &v1.ResourceRequirements{
+-				Requests: nil,
+-				Limits: v1.ResourceList{
+-					v1.ResourceMemory: resource.MustParse("10Mi"),
+-					v1.ResourceCPU:    resource.MustParse("10m"),
+-				},
+-			},
+-		},
+-		{
+-			name: "actuated equals allocated",
+-			actuatedResources: &v1.ResourceRequirements{
+-				Requests: v1.ResourceList{
+-					v1.ResourceMemory: resource.MustParse("20Mi"),
+-					v1.ResourceCPU:    resource.MustParse("10m"),
+-				},
+-				Limits: v1.ResourceList{
+-					v1.ResourceMemory: resource.MustParse("10Mi"),
+-					v1.ResourceCPU:    resource.MustParse("20m"),
+-				},
+-			},
+-			allocatedResources: &v1.ResourceRequirements{
+-				Requests: v1.ResourceList{
+-					v1.ResourceMemory: resource.MustParse("20Mi"),
+-					v1.ResourceCPU:    resource.MustParse("10m"),
+-				},
+-				Limits: v1.ResourceList{
+-					v1.ResourceMemory: resource.MustParse("10Mi"),
+-					v1.ResourceCPU:    resource.MustParse("20m"),
+-				},
+-			},
+-			cpuMemoryequal: true,
+-		},
+-		{
+-			name: "actuated equals allocated for resizable resources",
+-			actuatedResources: &v1.ResourceRequirements{
+-				Requests: v1.ResourceList{
+-					v1.ResourceMemory: resource.MustParse("20Mi"),
+-					v1.ResourceCPU:    resource.MustParse("10m"),
+-				},
+-				Limits: v1.ResourceList{
+-					v1.ResourceMemory: resource.MustParse("10Mi"),
+-					v1.ResourceCPU:    resource.MustParse("20m"),
+-				},
+-			},
+-			allocatedResources: &v1.ResourceRequirements{
+-				Requests: v1.ResourceList{
+-					v1.ResourceMemory: resource.MustParse("20Mi"),
+-					v1.ResourceCPU:    resource.MustParse("10m"),
+-				},
+-				Limits: v1.ResourceList{
+-					v1.ResourceMemory: resource.MustParse("10Mi"),
+-					v1.ResourceCPU:    resource.MustParse("20m"),
+-				},
+-			},
+-			cpuMemoryequal: true,
+-		},
+-	}
+-
+-	for _, test := range tests {
+-		t.Run(test.name, func(t *testing.T) {
+-			gotEqual := cpuMemoryResourcesEqual(test.actuatedResources, test.allocatedResources)
+-			assert.Equal(t, test.cpuMemoryequal, gotEqual)
+-		})
+-	}
+-}
+-
+ // testRuntimeHelper implements the RuntimeHelper interface for testing OnPodSandboxReady invocation.
+ type testRuntimeHelper struct {
+ 	*containertest.FakeRuntimeHelper
+@@ -8055,3 +8127,421 @@ func TestSyncPodPrunesRemovedContainers(t *testing.T) {
+ 	expected = append(expected, &cRecord{name: "c00", state: runtimeapi.ContainerState_CONTAINER_RUNNING})
+ 	verifyContainerStatuses(t, fakeRuntime, expected, "the re-added container should be started")
+ }
++
++// TestInitializeActuatedPodLevelResources checks the effective pod-level resources seeded for new
++// pods and for pods migrated from a V1 checkpoint.
++func TestInitializeActuatedPodLevelResources(t *testing.T) {
++	logger, tCtx := ktesting.NewTestContext(t)
++	resources := func(cpu, memory string) v1.ResourceRequirements {
++		rl := v1.ResourceList{v1.ResourceCPU: resource.MustParse(cpu), v1.ResourceMemory: resource.MustParse(memory)}
++		return v1.ResourceRequirements{Requests: rl, Limits: rl.DeepCopy()}
++	}
++	newPod := func(containerResources v1.ResourceRequirements) *v1.Pod {
++		return &v1.Pod{
++			ObjectMeta: metav1.ObjectMeta{UID: "12345678", Name: "foo", Namespace: "new"},
++			Spec: v1.PodSpec{
++				Containers: []v1.Container{{Name: "c", Image: "busybox", Resources: containerResources}},
++			},
++		}
++	}
++	pod := newPod(resources("200m", "200Mi"))
++	// The pod was started before the container was resized.
++	resizedPod := newPod(resources("100m", "100Mi"))
++	podStatus := &kubecontainer.PodStatus{ContainerStatuses: []*kubecontainer.Status{{Name: "c", State: kubecontainer.ContainerStateRunning}}}
++
++	for _, tc := range []struct {
++		name         string
++		setup        func(m *kubeGenericRuntimeManager) error
++		expected     *v1.ResourceRequirements
++		expectResize bool
++	}{{
++		name:     "new pod",
++		expected: cm.EffectivePodResources(pod),
++	}, {
++		name: "new pod with recorded pod-level resources",
++		setup: func(m *kubeGenericRuntimeManager) error {
++			return m.UpdateActuatedPodLevelResources(logger, pod)
++		},
++		expected: cm.EffectivePodResources(pod),
++	}, {
++		name: "recorded pod-level resources are kept",
++		setup: func(m *kubeGenericRuntimeManager) error {
++			if err := m.actuatedState.SetPod(logger, pod); err != nil {
++				return err
++			}
++			return m.actuatedState.SetPodLevelResources(logger, pod.UID, cm.EffectivePodResources(resizedPod))
++		},
++		expected:     cm.EffectivePodResources(resizedPod),
++		expectResize: true,
++	}, {
++		name: "V1 checkpoint with a pending container resize",
++		setup: func(m *kubeGenericRuntimeManager) error {
++			return m.actuatedState.SetContainerResources(logger, pod.UID, "c", podutil.Containers, resizedPod.Spec.Containers[0].Resources)
++		},
++		expected:     cm.EffectivePodResources(resizedPod),
++		expectResize: true,
++	}, {
++		name: "V1 checkpoint with explicit pod-level hugepages",
++		setup: func(m *kubeGenericRuntimeManager) error {
++			podLevelResources := cm.EffectivePodResources(pod)
++			podLevelResources.Limits["hugepages-2Mi"] = resource.MustParse("2Mi")
++			if err := m.actuatedState.SetPodLevelResources(logger, pod.UID, podLevelResources); err != nil {
++				return err
++			}
++			if m.isPodLevelResourcesResizeInProgress(pod, podStatus) {
++				return errors.New("hugepages in the V1 record reported as a pod resize")
++			}
++			return m.actuatedState.SetContainerResources(logger, pod.UID, "c", podutil.Containers, pod.Spec.Containers[0].Resources)
++		},
++		expected: cm.EffectivePodResources(pod),
++	}} {
++		t.Run(tc.name, func(t *testing.T) {
++			_, _, m, err := createTestRuntimeManager(tCtx)
++			require.NoError(t, err)
++			if tc.setup != nil {
++				require.NoError(t, tc.setup(m))
++			}
++
++			m.InitializeActuatedPod(logger, pod)
++			got, ok := m.actuatedState.GetPodLevelResources(pod.UID)
++			require.True(t, ok)
++			assert.True(t, apiequality.Semantic.DeepEqual(tc.expected, got), "want %v, got %v", tc.expected, got)
++
++			expectResize := tc.expectResize && goruntime.GOOS == "linux"
++			assert.Equal(t, expectResize, m.computePodLevelResourcesResizeAction(tCtx, pod).Len() > 0, "pod cgroup resize action")
++			assert.Equal(t, expectResize, m.isPodLevelResourcesResizeInProgress(pod, podStatus), "pod cgroup resize in progress")
++		})
++	}
++
++	// A memory-backed emptyDir limit recorded in a V1 checkpoint stays actuated until the pending
++	// pod-level memory resize shrinks it.
++	t.Run("V1 checkpoint with a pending pod-level memory resize and a memory-backed emptyDir", func(t *testing.T) {
++		featuregatetesting.SetFeatureGateDuringTest(t, utilfeature.DefaultFeatureGate, features.InPlacePodVerticalScalingMemoryBackedVolumes, true)
++		_, _, m, err := createTestRuntimeManager(tCtx)
++		require.NoError(t, err)
++		m.runtimeHelper = &containertest.FakeRuntimeHelper{EffectiveEphemeralVolumeLimitFunc: fakeEffectiveEphemeralVolumeLimit}
++		vol := v1.Volume{Name: "vol", VolumeSource: v1.VolumeSource{EmptyDir: &v1.EmptyDirVolumeSource{Medium: v1.StorageMediumMemory}}}
++		podWithVolume := pod.DeepCopy()
++		podWithVolume.Spec.Volumes = []v1.Volume{vol}
++		podWithVolume.Spec.Resources = &v1.ResourceRequirements{Limits: v1.ResourceList{v1.ResourceMemory: resource.MustParse("200Mi")}}
++		actuatedLimit := resource.MustParse("500Mi")
++		require.NoError(t, m.actuatedState.SetPodLevelResources(logger, pod.UID, &v1.ResourceRequirements{Limits: v1.ResourceList{v1.ResourceMemory: actuatedLimit}}))
++		require.NoError(t, m.actuatedState.SetEmptyDirVolumeLimit(logger, pod.UID, vol.Name, &v1.EmptyDirVolumeSource{Medium: v1.StorageMediumMemory, SizeLimit: &actuatedLimit}))
++
++		m.InitializeActuatedPod(logger, podWithVolume)
++		got, ok := m.actuatedState.GetEmptyDirVolumeLimit(pod.UID, vol.Name)
++		require.True(t, ok)
++		assert.True(t, actuatedLimit.Equal(*got), "want %v, got %v", actuatedLimit, got)
++	})
++}
++
++// TestDoPodResizeAction_PodCgroupReconciliation checks that the actuated pod-level resources track
++// each pod cgroup write, so that a partially actuated resize converges on a later sync, including
++// after the resize is reverted or the kubelet restarts.
++func TestDoPodResizeAction_PodCgroupReconciliation(t *testing.T) {
++	if goruntime.GOOS != "linux" {
++		t.Skip("in-place resize is only supported on Linux")
++	}
++	cpu := func(request, limit string) v1.ResourceRequirements {
++		return v1.ResourceRequirements{
++			Requests: v1.ResourceList{v1.ResourceCPU: resource.MustParse(request)},
++			Limits:   v1.ResourceList{v1.ResourceCPU: resource.MustParse(limit)},
++		}
++	}
++	cgroupFor := func(r v1.ResourceRequirements) cm.ResourceConfig {
++		return cm.ResourceConfig{
++			CPUShares: new(cm.MilliCPUToShares(r.Requests.Cpu().MilliValue())),
++			CPUQuota:  new(cm.MilliCPUToQuota(r.Limits.Cpu().MilliValue(), cm.QuotaPeriod)),
++		}
++	}
++	injectedErr := errors.New("injected error")
++
++	for _, tc := range []struct {
++		name                string
++		actuated, resized   v1.ResourceRequirements
++		failCgroupWrite     int  // 1-based index of the pod cgroup write that fails
++		failContainerUpdate bool // fail the container update
++		// expectedAfterFailure is the actuated pod-level resources after the failed sync.
++		expectedAfterFailure v1.ResourceRequirements
++		revert               bool // revert the resize after the failure
++		restart              bool // reload the actuated state from the checkpoint after the failure
++	}{{
++		name:                 "downsize fails on the request write, then is retried",
++		actuated:             cpu("200m", "400m"),
++		resized:              cpu("100m", "200m"),
++		failCgroupWrite:      1,
++		expectedAfterFailure: cpu("200m", "400m"),
++	}, {
++		name:                 "downsize fails on the limit write, then is retried after a restart",
++		actuated:             cpu("200m", "400m"),
++		resized:              cpu("100m", "200m"),
++		failCgroupWrite:      2,
++		expectedAfterFailure: cpu("100m", "400m"),
++		restart:              true,
++	}, {
++		name:                 "upsize fails on the container update, then is reverted",
++		actuated:             cpu("100m", "200m"),
++		resized:              cpu("200m", "400m"),
++		failContainerUpdate:  true,
++		expectedAfterFailure: cpu("200m", "400m"),
++		revert:               true,
++	}} {
++		t.Run(tc.name, func(t *testing.T) {
++			tCtx := ktesting.Init(t)
++			logger := tCtx.Logger()
++			fakeRuntime, _, m, err := createTestRuntimeManager(tCtx)
++			require.NoError(t, err)
++			m.cpuCFSQuota = true
++			stateDir := t.TempDir()
++			loadState := func() {
++				m.actuatedState, err = state.NewStateCheckpoint(logger, stateDir, "actuated_pods_state", KeepOnlyResourceValues)
++				require.NoError(t, err)
++			}
++			loadState()
++
++			cgroup := cgroupFor(tc.actuated)
++			cgroup.Memory = new(int64(1 << 30))
++			cgroupWrites := 0
++			setFakePodCgroup(t, logger, m, &cgroup, func(*cm.ResourceConfig) error {
++				cgroupWrites++
++				if cgroupWrites == tc.failCgroupWrite {
++					return injectedErr
++				}
++				return nil
++			})
++
++			pod, kps := makeBasePodAndStatus()
++			pod.Spec.Containers = pod.Spec.Containers[:1]
++			kps.ContainerStatuses = kps.ContainerStatuses[:1]
++			pod.Spec.Containers[0].Resources = tc.actuated
++			_, fakeContainers := makeAndSetFakePod(tCtx, m, fakeRuntime, pod)
++			kps.ContainerStatuses[0].ID = kubecontainer.ContainerID{Type: "testRuntime", ID: fakeContainers[0].Id}
++			m.InitializeActuatedPod(logger, pod)
++			syncResize := func(resources v1.ResourceRequirements) error {
++				pod.Spec.Containers[0].Resources = resources
++				kps.ContainerStatuses[0].Hash = kubecontainer.HashContainer(&pod.Spec.Containers[0])
++				return m.doPodResizeAction(tCtx, pod, kps, m.computePodActions(tCtx, pod, kps, false)).Error
++			}
++
++			if tc.failContainerUpdate {
++				fakeRuntime.InjectError("UpdateContainerResources", injectedErr)
++			}
++			require.Error(t, syncResize(tc.resized))
++			actuated, _ := m.actuatedState.GetPodLevelResources(pod.UID)
++			assert.True(t, apiequality.Semantic.DeepEqual(&tc.expectedAfterFailure, actuated), "actuated pod-level resources after the failure: want %v, got %v", tc.expectedAfterFailure, actuated)
++			assert.True(t, m.IsPodResizeInProgress(pod, kps))
++
++			if tc.restart {
++				loadState()
++				m.InitializeActuatedPod(logger, pod)
++			}
++			final := tc.resized
++			if tc.revert {
++				final = tc.actuated
++			}
++			require.NoError(t, syncResize(final))
++			got := cm.ResourceConfig{CPUShares: cgroup.CPUShares, CPUQuota: cgroup.CPUQuota}
++			assert.Equal(t, cgroupFor(final), got, "pod cgroup")
++			assert.False(t, m.IsPodResizeInProgress(pod, kps))
++			assert.Empty(t, m.computePodActions(tCtx, pod, kps, false).PodCgroupResourcesToUpdate)
++		})
++	}
++}
++
++// setFakePodCgroup makes m read the pod cgroup configuration from cgroup, and apply the writes that
++// write doesn't fail to it, so that each sync starts from what was actually written.
++func setFakePodCgroup(t *testing.T, logger klog.Logger, m *kubeGenericRuntimeManager, cgroup *cm.ResourceConfig, write func(*cm.ResourceConfig) error) {
++	mockCM := cmtesting.NewMockContainerManager(t)
++	mockCM.EXPECT().PodHasExclusiveCPUs(logger, mock.Anything).Return(false).Maybe()
++	mockCM.EXPECT().ContainerHasExclusiveCPUs(logger, mock.Anything, mock.Anything).Return(false).Maybe()
++	mockPCM := cmtesting.NewMockPodContainerManager(t)
++	mockCM.EXPECT().NewPodContainerManager().Return(mockPCM)
++	mockPCM.EXPECT().GetPodCgroupConfig(mock.Anything, mock.Anything).RunAndReturn(func(*v1.Pod, v1.ResourceName) (*cm.ResourceConfig, error) {
++		return &cm.ResourceConfig{Memory: new(*cgroup.Memory), CPUShares: new(*cgroup.CPUShares), CPUQuota: new(*cgroup.CPUQuota)}, nil
++	}).Maybe()
++	mockPCM.EXPECT().SetPodCgroupConfig(logger, mock.Anything, mock.Anything).RunAndReturn(func(_ klog.Logger, _ *v1.Pod, rc *cm.ResourceConfig) error {
++		if err := write(rc); err != nil {
++			return err
++		}
++		*cgroup = *mergeResourceConfig(cgroup, rc)
++		return nil
++	}).Maybe()
++	m.containerManager = mockCM
++}
++
++// TestDoPodResizeAction_PodCgroupLimits checks which pod cgroup values are written, and in which
++// order relative to the containers, for memory requests with MemoryQoS and for pod limits that
++// appear or disappear.
++func TestDoPodResizeAction_PodCgroupLimits(t *testing.T) {
++	if goruntime.GOOS != "linux" {
++		t.Skip("in-place resize is only supported on Linux")
++	}
++	res := func(cpuReq, memReq, cpuLim, memLim string) v1.ResourceRequirements {
++		list := func(cpu, memory string) v1.ResourceList {
++			rl := v1.ResourceList{}
++			if cpu != "" {
++				rl[v1.ResourceCPU] = resource.MustParse(cpu)
++			}
++			if memory != "" {
++				rl[v1.ResourceMemory] = resource.MustParse(memory)
++			}
++			return rl
++		}
++		return v1.ResourceRequirements{Requests: list(cpuReq, memReq), Limits: list(cpuLim, memLim)}
++	}
++	type podResources struct {
++		pod        *v1.ResourceRequirements
++		containers []v1.ResourceRequirements
++	}
++	limited := res("100m", "100Mi", "200m", "200Mi")
++
++	for _, tc := range []struct {
++		name                         string
++		memoryQoS, dynamicContainers bool
++		before, after                podResources
++		memoryUsage                  uint64
++		expectedWrites               []string
++		expectErr                    bool
++		// containersFirst is whether the resized container has its new limits when the pod limits
++		// are written, if checkOrder is set.
++		checkOrder, containersFirst bool
++	}{{
++		name:           "memory request increase with MemoryQoS writes memory.low and memory.high",
++		memoryQoS:      true,
++		before:         podResources{pod: new(res("", "100Mi", "", "250Mi")), containers: []v1.ResourceRequirements{{}, {}}},
++		after:          podResources{pod: new(res("", "150Mi", "", "250Mi")), containers: []v1.ResourceRequirements{{}, {}}},
++		expectedWrites: []string{"memory.high=209715200 memory.low=157286400"},
++	}, {
++		name:   "memory request increase without MemoryQoS writes nothing",
++		before: podResources{pod: new(res("", "100Mi", "", "250Mi")), containers: []v1.ResourceRequirements{{}, {}}},
++		after:  podResources{pod: new(res("", "150Mi", "", "250Mi")), containers: []v1.ResourceRequirements{{}, {}}},
++	}, {
++		name:              "limits removed by an added container without limits are written first, without a usage check",
++		memoryQoS:         true,
++		dynamicContainers: true,
++		before:            podResources{containers: []v1.ResourceRequirements{limited}},
++		after:             podResources{containers: []v1.ResourceRequirements{res("100m", "100Mi", "300m", "300Mi"), {}}},
++		memoryUsage:       1 << 40,
++		expectedWrites:    []string{"memory=-1 memory.high=max memory.low=104857600", "cpu.quota=-1"},
++		checkOrder:        true,
++	}, {
++		name:        "limits removed by an added container without limits are kept without DynamicContainers",
++		before:      podResources{containers: []v1.ResourceRequirements{limited}},
++		after:       podResources{containers: []v1.ResourceRequirements{res("100m", "100Mi", "300m", "300Mi"), {}}},
++		memoryUsage: 1 << 40,
++	}, {
++		name:        "limits added to an unlimited pod are checked against the memory usage",
++		before:      podResources{containers: []v1.ResourceRequirements{limited, {}}},
++		after:       podResources{containers: []v1.ResourceRequirements{limited, res("", "", "100m", "100Mi")}},
++		memoryUsage: 1 << 40,
++		expectErr:   true,
++	}, {
++		name:            "limits added to an unlimited pod are written after the containers",
++		before:          podResources{containers: []v1.ResourceRequirements{limited, {}}},
++		after:           podResources{containers: []v1.ResourceRequirements{limited, res("", "", "100m", "100Mi")}},
++		expectedWrites:  []string{"memory=314572800", "cpu.quota=30000"},
++		checkOrder:      true,
++		containersFirst: true,
++	}} {
++		t.Run(tc.name, func(t *testing.T) {
++			featuregatetesting.SetFeatureGatesDuringTest(t, utilfeature.DefaultFeatureGate, featuregatetesting.FeatureOverrides{
++				features.MemoryQoS:            tc.memoryQoS,
++				features.NodeDeclaredFeatures: true,
++				features.DynamicContainers:    tc.dynamicContainers,
++			})
++			tCtx := ktesting.Init(t)
++			logger := tCtx.Logger()
++			fakeRuntime, _, m, err := createTestRuntimeManager(tCtx)
++			require.NoError(t, err)
++			if tc.memoryQoS && !m.isMemoryQoSEnforced() {
++				t.Skip("MemoryQoS requires cgroup v2")
++			}
++			m.cpuCFSQuota = true
++			m.memoryReservationPolicy = kubeletconfiginternal.TieredReservationMemoryReservationPolicy
++			m.memoryThrottlingFactor = new(0.5)
++
++			pod, kps := makeBasePodAndStatus()
++			pod.Spec.Containers = pod.Spec.Containers[:len(tc.after.containers)]
++			kps.ContainerStatuses = kps.ContainerStatuses[:len(tc.after.containers)]
++			// The containers run with their resources from before the resize; those added since
++			// were started with their current resources.
++			pod.Spec.Resources = tc.before.pod
++			for i := range pod.Spec.Containers {
++				pod.Spec.Containers[i].Resources = tc.after.containers[i]
++				if i < len(tc.before.containers) {
++					pod.Spec.Containers[i].Resources = tc.before.containers[i]
++				}
++			}
++			_, fakeContainers := makeAndSetFakePod(tCtx, m, fakeRuntime, pod)
++			beforePod := pod.DeepCopy()
++			beforePod.Spec.Containers = beforePod.Spec.Containers[:len(tc.before.containers)]
++			m.InitializeActuatedPod(logger, beforePod)
++
++			pod.Spec.Resources = tc.after.pod
++			resized := -1
++			podStats := &statsapi.PodStats{Memory: &statsapi.MemoryStats{UsageBytes: new(tc.memoryUsage)}}
++			for i := range pod.Spec.Containers {
++				pod.Spec.Containers[i].Resources = tc.after.containers[i]
++				kps.ContainerStatuses[i].ID = kubecontainer.ContainerID{Type: "testRuntime", ID: fakeContainers[i].Id}
++				kps.ContainerStatuses[i].Hash = kubecontainer.HashContainer(&pod.Spec.Containers[i])
++				podStats.Containers = append(podStats.Containers, statsapi.ContainerStats{Name: pod.Spec.Containers[i].Name, Memory: podStats.Memory})
++				if i >= len(tc.before.containers) {
++					require.NoError(t, m.setActuatedContainer(logger, pod, &pod.Spec.Containers[i], podutil.Containers))
++				} else if !apiequality.Semantic.DeepEqual(tc.before.containers[i], tc.after.containers[i]) {
++					resized = i
++				}
++			}
++			m.runtimeHelper = &containertest.FakeRuntimeHelper{PodStats: map[types.UID]*statsapi.PodStats{pod.UID: podStats}}
++
++			// The pod cgroup starts out as configured for the pod before the resize.
++			cgroup := cm.ResourceConfigForPod(beforePod, true, uint64(m.cpuCFSQuotaPeriod.Duration/time.Microsecond), m.isMemoryQoSEnforced(), m.memoryReservationPolicy)
++			if cgroup.Memory == nil {
++				cgroup.Memory = new(unlimitedCgroupLimit)
++			}
++			if cgroup.CPUQuota == nil {
++				cgroup.CPUQuota = new(unlimitedCgroupLimit)
++			}
++			var writes []string
++			setFakePodCgroup(t, logger, m, cgroup, func(rc *cm.ResourceConfig) error {
++				var w []string
++				if rc.Memory != nil {
++					w = append(w, fmt.Sprintf("memory=%d", *rc.Memory))
++				}
++				if rc.CPUShares != nil {
++					w = append(w, fmt.Sprintf("cpu.shares=%d", *rc.CPUShares))
++				}
++				if rc.CPUQuota != nil {
++					w = append(w, fmt.Sprintf("cpu.quota=%d", *rc.CPUQuota))
++				}
++				var unified []string
++				for k, v := range rc.Unified {
++					unified = append(unified, k+"="+v)
++				}
++				sort.Strings(unified)
++				w = append(w, unified...)
++				writes = append(writes, strings.Join(w, " "))
++				if tc.checkOrder {
++					c := fakeRuntime.Containers[fakeContainers[resized].Id].LinuxResources
++					limits := tc.after.containers[resized].Limits
++					if rc.Memory != nil {
++						assert.Equal(t, tc.containersFirst, c.GetMemoryLimitInBytes() == limits.Memory().Value(), "container memory resized before %q", writes[len(writes)-1])
++					}
++					if rc.CPUQuota != nil {
++						assert.Equal(t, tc.containersFirst, c.GetCpuQuota() == cm.MilliCPUToQuota(limits.Cpu().MilliValue(), cm.QuotaPeriod), "container CPU resized before %q", writes[len(writes)-1])
++					}
++				}
++				return nil
++			})
++
++			result := m.doPodResizeAction(tCtx, pod, kps, m.computePodActions(tCtx, pod, kps, false))
++			assert.Equal(t, tc.expectedWrites, writes)
++			if tc.expectErr {
++				require.Error(t, result.Error)
++				return
++			}
++			require.NoError(t, result.Error)
++			assert.False(t, m.IsPodResizeInProgress(pod, kps))
++			assert.Empty(t, m.computePodActions(tCtx, pod, kps, false).PodCgroupResourcesToUpdate)
++		})
++	}
++}

@@ -1,0 +1,531 @@
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
+index 954ede1ff502c..bbc8996296efb 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/cacher_test.go
+@@ -127,7 +127,7 @@ func TestGet(t *testing.T) {
+ func TestDeleteOnce(t *testing.T) {
+ 	ctx, cacher, terminate := testSetup(t)
+ 	t.Cleanup(terminate)
+-	storagetesting.RunTestDeleteOnce(ctx, t, cacher, examplev1ProtoCodec)
++	storagetesting.RunTestDeleteOnce(ctx, t, cacher, etcd3testing.PathPrefix(), examplev1ProtoCodec)
+ }
+ 
+ func TestUpdateOnce(t *testing.T) {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
+index 2a78b7f5ea444..fa22972b9efcc 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/delegator.go
+@@ -91,7 +91,7 @@ func (c *CacheDelegator) Delete(ctx context.Context, key string, out runtime.Obj
+ 	return c.storage.Delete(ctx, key, out, preconditions, validateDeletion, nil, opts)
+ }
+ 
+-func (c *CacheDelegator) DeleteOnce(ctx context.Context, key string, origState *storage.ObjState, out runtime.Object) (bool, error) {
++func (c *CacheDelegator) DeleteOnce(ctx context.Context, key string, origState *storage.ObjState, out runtime.Object) error {
+ 	return c.storage.DeleteOnce(ctx, key, origState, out)
+ }
+ 
+@@ -206,7 +206,7 @@ func (c *CacheDelegator) GuaranteedUpdate(ctx context.Context, key string, desti
+ 	return c.storage.GuaranteedUpdate(ctx, key, destination, ignoreNotFound, preconditions, tryUpdate, nil)
+ }
+ 
+-func (c *CacheDelegator) UpdateOnce(ctx context.Context, key string, origState *storage.ObjState, obj runtime.Object, ttl uint64, destination runtime.Object, ignoreNotFound bool) (*storage.ObjState, bool, error) {
++func (c *CacheDelegator) UpdateOnce(ctx context.Context, key string, origState *storage.ObjState, obj runtime.Object, ttl uint64, destination runtime.Object, ignoreNotFound bool) (*storage.ObjState, error) {
+ 	return c.storage.UpdateOnce(ctx, key, origState, obj, ttl, destination, ignoreNotFound)
+ }
+ 
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/cacher/testing/mock.go b/staging/src/k8s.io/apiserver/pkg/storage/cacher/testing/mock.go
+index 23279149d2e6e..fc1a54ac21cec 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/cacher/testing/mock.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/cacher/testing/mock.go
+@@ -93,8 +93,8 @@ func (d *MockStorage) Delete(ctx context.Context, key string, out runtime.Object
+ 	}
+ 	return fmt.Errorf("unimplemented")
+ }
+-func (d *MockStorage) DeleteOnce(_ context.Context, _ string, _ *storage.ObjState, _ runtime.Object) (bool, error) {
+-	return false, fmt.Errorf("unimplemented")
++func (d *MockStorage) DeleteOnce(_ context.Context, _ string, _ *storage.ObjState, _ runtime.Object) error {
++	return fmt.Errorf("unimplemented")
+ }
+ func (d *MockStorage) Watch(ctx context.Context, key string, opts storage.ListOptions) (watch.Interface, error) {
+ 	if d.WatchFn != nil {
+@@ -126,8 +126,8 @@ func (d *MockStorage) GuaranteedUpdate(ctx context.Context, key string, destinat
+ 	}
+ 	return fmt.Errorf("unimplemented")
+ }
+-func (d *MockStorage) UpdateOnce(_ context.Context, _ string, _ *storage.ObjState, _ runtime.Object, _ uint64, _ runtime.Object, _ bool) (*storage.ObjState, bool, error) {
+-	return nil, false, fmt.Errorf("unimplemented")
++func (d *MockStorage) UpdateOnce(_ context.Context, _ string, _ *storage.ObjState, _ runtime.Object, _ uint64, _ runtime.Object, _ bool) (*storage.ObjState, error) {
++	return nil, fmt.Errorf("unimplemented")
+ }
+ func (d *MockStorage) Stats(_ context.Context) (storage.Stats, error) {
+ 	return storage.Stats{}, fmt.Errorf("unimplemented")
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go b/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go
+index 2ea451b66fb87..c8ad7dd1c9984 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store.go
+@@ -391,17 +391,17 @@ func (s *store) Delete(
+ }
+ 
+ // DeleteOnce implements storage.Interface.
+-func (s *store) DeleteOnce(ctx context.Context, key string, origState *storage.ObjState, out runtime.Object) (bool, error) {
++func (s *store) DeleteOnce(ctx context.Context, key string, origState *storage.ObjState, out runtime.Object) error {
+ 	preparedKey, err := s.prepareKey(key, false)
+ 	if err != nil {
+-		return false, err
++		return err
+ 	}
+ 	v, err := conversion.EnforcePtr(out)
+ 	if err != nil {
+-		return false, fmt.Errorf("unable to convert output object to pointer: %v", err)
++		return fmt.Errorf("unable to convert output object to pointer: %v", err)
+ 	}
+-	_, success, err := s.deleteOnce(ctx, preparedKey, out, origState, v, false, false)
+-	return success, err
++	_, _, err = s.deleteOnce(ctx, preparedKey, out, origState, v, false, false)
++	return err
+ }
+ 
+ func (s *store) deleteOnce(ctx context.Context, key string, out runtime.Object, origState *storage.ObjState, v reflect.Value, getOnFailure, expectTransformOrDecodeError bool) (state *storage.ObjState, success bool, err error) {
+@@ -417,7 +417,7 @@ func (s *store) deleteOnce(ctx context.Context, key string, out runtime.Object,
+ 	if !success {
+ 		klog.V(4).Infof("deletion of %s failed because of a conflict, going to retry", key)
+ 		if !getOnFailure {
+-			return nil, false, nil
++			return nil, false, storage.NewResourceVersionConflictsError(key, txnResp.Revision)
+ 		}
+ 		origState, err = s.stateFromEtcdResponse(ctx, txnResp.KV, txnResp.Revision, key, v, false, expectTransformOrDecodeError)
+ 		return origState, success, err
+@@ -469,16 +469,17 @@ func (s *store) GuaranteedUpdate(
+ }
+ 
+ // UpdateOnce implements storage.Interface.
+-func (s *store) UpdateOnce(ctx context.Context, key string, origState *storage.ObjState, obj runtime.Object, ttl uint64, destination runtime.Object, ignoreNotFound bool) (*storage.ObjState, bool, error) {
++func (s *store) UpdateOnce(ctx context.Context, key string, origState *storage.ObjState, obj runtime.Object, ttl uint64, destination runtime.Object, ignoreNotFound bool) (*storage.ObjState, error) {
+ 	preparedKey, err := s.prepareKey(key, false)
+ 	if err != nil {
+-		return nil, false, err
++		return nil, err
+ 	}
+ 	v, err := conversion.EnforcePtr(destination)
+ 	if err != nil {
+-		return nil, false, fmt.Errorf("unable to convert output object to pointer: %v", err)
++		return nil, fmt.Errorf("unable to convert output object to pointer: %v", err)
+ 	}
+-	return s.updateOnce(ctx, preparedKey, destination, origState, obj, ttl, v, ignoreNotFound, false)
++	state, _, err := s.updateOnce(ctx, preparedKey, destination, origState, obj, ttl, v, ignoreNotFound, false)
++	return state, err
+ }
+ 
+ func (s *store) updateOnce(ctx context.Context, preparedKey string, destination runtime.Object, origState *storage.ObjState, ret runtime.Object, ttl uint64, v reflect.Value, ignoreNotFound, getOnFailure bool) (state *storage.ObjState, success bool, err error) {
+@@ -506,6 +507,9 @@ func (s *store) updateOnce(ctx context.Context, preparedKey string, destination
+ 			}
+ 			if !bytes.Equal(data, origState.Data) {
+ 				// original data changed, restart loop
++				if !getOnFailure {
++					return origState, false, storage.NewResourceVersionConflictsError(preparedKey, origState.Rev)
++				}
+ 				return origState, false, nil
+ 			}
+ 		}
+@@ -553,7 +557,7 @@ func (s *store) updateOnce(ctx context.Context, preparedKey string, destination
+ 	if !success {
+ 		klog.V(4).Infof("GuaranteedUpdate of %s failed because of a conflict, going to retry", preparedKey)
+ 		if !getOnFailure {
+-			return nil, false, nil
++			return nil, false, storage.NewResourceVersionConflictsError(preparedKey, txnResp.Revision)
+ 		}
+ 		origState, err = s.stateFromEtcdResponse(ctx, txnResp.KV, txnResp.Revision, preparedKey, v, ignoreNotFound, false)
+ 		if err != nil {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go b/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go
+index 3ca94ea4fe45f..d637f75f63b5c 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/etcd3/store_test.go
+@@ -347,7 +347,7 @@ func TestOptimisticConcurrency(t *testing.T) {
+ 
+ func TestDeleteOnce(t *testing.T) {
+ 	ctx, store, _ := testSetup(t)
+-	storagetesting.RunTestDeleteOnce(ctx, t, store, store.codec)
++	storagetesting.RunTestDeleteOnce(ctx, t, store, "", store.codec)
+ }
+ 
+ func TestUpdateOnce(t *testing.T) {
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/interfaces.go b/staging/src/k8s.io/apiserver/pkg/storage/interfaces.go
+index 8c76c0753596e..e0576e38fe12c 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/interfaces.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/interfaces.go
+@@ -192,7 +192,8 @@ type Interface interface {
+ 		validateDeletion ValidateObjectFunc, cachedExistingObject runtime.Object, opts DeleteOptions) error
+ 
+ 	// DeleteOnce executes a single conditional delete attempt for key against origState.Rev.
+-	DeleteOnce(ctx context.Context, key string, origState *ObjState, out runtime.Object) (bool, error)
++	// On a revision conflict, it returns a ResourceVersionConflicts StorageError carrying the current storage revision.
++	DeleteOnce(ctx context.Context, key string, origState *ObjState, out runtime.Object) error
+ 
+ 	// Watch begins watching the specified key. Events are decoded into API objects,
+ 	// and any items selected by 'p' are sent down to returned watch.Interface.
+@@ -255,7 +256,9 @@ type Interface interface {
+ 		preconditions *Preconditions, tryUpdate UpdateFunc, cachedExistingObject runtime.Object) error
+ 
+ 	// UpdateOnce executes a single conditional update attempt for key against origState.Rev.
+-	UpdateOnce(ctx context.Context, key string, origState *ObjState, obj runtime.Object, ttl uint64, destination runtime.Object, ignoreNotFound bool) (*ObjState, bool, error)
++	// On a revision conflict, it returns a ResourceVersionConflicts StorageError carrying the current storage revision
++	// (along with the refreshed state if it was already read during a no-op write check).
++	UpdateOnce(ctx context.Context, key string, origState *ObjState, obj runtime.Object, ttl uint64, destination runtime.Object, ignoreNotFound bool) (*ObjState, error)
+ 
+ 	// Stats returns storage stats.
+ 	Stats(ctx context.Context) (Stats, error)
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/storage.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/storage.go
+index 77bc16f46e4ef..d654fedfaa395 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/storage.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/correctness/storage.go
+@@ -155,10 +155,10 @@ func (s *ModelStorage) CompactRevision() int64 {
+ 	return int64(s.state.CompactResourceVersion)
+ }
+ 
+-func (s *ModelStorage) DeleteOnce(ctx context.Context, key string, origState *storage.ObjState, out runtime.Object) (bool, error) {
++func (s *ModelStorage) DeleteOnce(ctx context.Context, key string, origState *storage.ObjState, out runtime.Object) error {
+ 	panic("not implemented")
+ }
+ 
+-func (s *ModelStorage) UpdateOnce(ctx context.Context, key string, origState *storage.ObjState, obj runtime.Object, ttl uint64, destination runtime.Object, ignoreNotFound bool) (*storage.ObjState, bool, error) {
++func (s *ModelStorage) UpdateOnce(ctx context.Context, key string, origState *storage.ObjState, obj runtime.Object, ttl uint64, destination runtime.Object, ignoreNotFound bool) (*storage.ObjState, error) {
+ 	panic("not implemented")
+ }
+diff --git a/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go b/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go
+index 206cd0c3c51e5..d3b41b0c94e23 100644
+--- a/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go
++++ b/staging/src/k8s.io/apiserver/pkg/storage/testing/store_tests.go
+@@ -6359,7 +6359,7 @@ func runOptimisticConcurrencyOp(ctx context.Context, t *testing.T, store Interfa
+ 	}
+ }
+ 
+-func RunTestDeleteOnce(ctx context.Context, t *testing.T, store storage.Interface, codec runtime.Codec) {
++func RunTestDeleteOnce(ctx context.Context, t *testing.T, store storage.Interface, prefix string, codec runtime.Codec) {
+ 	mustState := func(obj runtime.Object) *storage.ObjState {
+ 		state, err := storage.GetStateFromObject(store.Versioner(), codec, obj, true)
+ 		require.NoError(t, err)
+@@ -6367,52 +6367,51 @@ func RunTestDeleteOnce(ctx context.Context, t *testing.T, store storage.Interfac
+ 	}
+ 
+ 	key, existing := testPropagateStore(ctx, t, store, &example.Pod{ObjectMeta: metav1.ObjectMeta{Name: "foo", Namespace: "test-ns"}})
++	existingRev, err := strconv.ParseInt(existing.ResourceVersion, 10, 64)
++	require.NoError(t, err)
+ 	_, emptyKeyErr := storage.PrepareKey("/pods/", "", false)
+ 
+ 	stale := existing.DeepCopy()
+ 	stale.ResourceVersion = "999999"
+ 
+ 	tests := []struct {
+-		name          string
+-		key           string
+-		origState     *storage.ObjState
+-		expectSuccess bool
+-		expectError   error
+-		expectOut     *example.Pod
+-		expectStored  *example.Pod
++		name         string
++		key          string
++		origState    *storage.ObjState
++		expectError  error
++		expectOut    *example.Pod
++		expectStored *example.Pod
+ 	}{
+ 		{
+-			name:          "conflicts on stale revision",
+-			key:           key,
+-			origState:     mustState(stale),
+-			expectSuccess: false,
+-			expectOut:     &example.Pod{},
+-			expectStored:  existing,
++			name:         "conflicts on stale revision",
++			key:          key,
++			origState:    mustState(stale),
++			expectError:  storage.NewResourceVersionConflictsError(prefix+key, existingRev),
++			expectOut:    &example.Pod{},
++			expectStored: existing,
+ 		},
+ 		{
+-			name:          "conflicts when key does not exist",
+-			key:           "/pods/test-ns/missing",
+-			origState:     mustState(existing.DeepCopy()),
+-			expectSuccess: false,
+-			expectOut:     &example.Pod{},
+-			expectStored:  nil,
++			name:         "conflicts when key does not exist",
++			key:          "/pods/test-ns/missing",
++			origState:    mustState(existing.DeepCopy()),
++			expectError:  storage.NewResourceVersionConflictsError(prefix+"/pods/test-ns/missing", existingRev),
++			expectOut:    &example.Pod{},
++			expectStored: nil,
+ 		},
+ 		{
+-			name:          "rejects empty key",
+-			key:           "",
+-			origState:     mustState(existing.DeepCopy()),
+-			expectSuccess: false,
+-			expectError:   emptyKeyErr,
+-			expectOut:     &example.Pod{},
++			name:        "rejects empty key",
++			key:         "",
++			origState:   mustState(existing.DeepCopy()),
++			expectError: emptyKeyErr,
++			expectOut:   &example.Pod{},
+ 		},
+ 		// Placed last because it deletes key from storage.
+ 		{
+-			name:          "deletes object at matching revision",
+-			key:           key,
+-			origState:     mustState(existing.DeepCopy()),
+-			expectSuccess: true,
+-			expectOut:     existing,
+-			expectStored:  nil,
++			name:         "deletes object at matching revision",
++			key:          key,
++			origState:    mustState(existing.DeepCopy()),
++			expectOut:    existing,
++			expectStored: nil,
+ 		},
+ 	}
+ 
+@@ -6420,12 +6419,11 @@ func RunTestDeleteOnce(ctx context.Context, t *testing.T, store storage.Interfac
+ 		tt := &tests[i]
+ 		t.Run(tt.name, func(t *testing.T) {
+ 			out := &example.Pod{}
+-			success, err := store.DeleteOnce(ctx, tt.key, tt.origState, out)
++			err := store.DeleteOnce(ctx, tt.key, tt.origState, out)
+ 			require.Equal(t, tt.expectError, err)
+-			require.Equal(t, tt.expectSuccess, success)
+ 
+ 			wantOut := tt.expectOut.DeepCopy()
+-			if tt.expectSuccess {
++			if tt.expectError == nil {
+ 				require.NotEmpty(t, out.ResourceVersion)
+ 				require.NotEqual(t, tt.expectOut.ResourceVersion, out.ResourceVersion)
+ 				wantOut.ResourceVersion = out.ResourceVersion
+@@ -6482,41 +6480,39 @@ func RunTestUpdateOnce(ctx context.Context, t *testing.T, store storage.Interfac
+ 		obj            *example.Pod
+ 		ignoreNotFound bool
+ 		expectState    *storage.ObjState
+-		expectSuccess  bool
+ 		expectError    error
+ 		expectOut      *example.Pod
+ 		expectRV       string
+ 		expectStored   *example.Pod
+ 	}{
+ 		{
+-			name:          "noop update returns existing object without changing revision",
+-			key:           key,
+-			origState:     mustState(existing.DeepCopy()),
+-			obj:           existing,
+-			expectState:   mustStorageState(existing.DeepCopy()),
+-			expectSuccess: true,
+-			expectOut:     existing,
+-			expectRV:      existing.ResourceVersion,
+-			expectStored:  existing,
++			name:         "noop update returns existing object without changing revision",
++			key:          key,
++			origState:    mustState(existing.DeepCopy()),
++			obj:          existing,
++			expectState:  mustStorageState(existing.DeepCopy()),
++			expectOut:    existing,
++			expectRV:     existing.ResourceVersion,
++			expectStored: existing,
+ 		},
+ 		{
+-			name:          "noop update returns refreshed state when stored object differs",
+-			key:           key,
+-			origState:     mustState(updated.DeepCopy()),
+-			obj:           updated,
+-			expectState:   mustStorageState(existing.DeepCopy()),
+-			expectSuccess: false,
+-			expectOut:     &example.Pod{},
+-			expectStored:  existing,
++			name:         "noop update conflicts and returns refreshed state when stored object differs",
++			key:          key,
++			origState:    mustState(updated.DeepCopy()),
++			obj:          updated,
++			expectState:  mustStorageState(existing.DeepCopy()),
++			expectError:  storage.NewResourceVersionConflictsError(prefix+key, existingRev),
++			expectOut:    &example.Pod{},
++			expectStored: existing,
+ 		},
+ 		{
+-			name:          "conflicts on stale revision",
+-			key:           key,
+-			origState:     mustState(stale),
+-			obj:           updated,
+-			expectSuccess: false,
+-			expectOut:     &example.Pod{},
+-			expectStored:  existing,
++			name:         "conflicts on stale revision",
++			key:          key,
++			origState:    mustState(stale),
++			obj:          updated,
++			expectError:  storage.NewResourceVersionConflictsError(prefix+key, existingRev),
++			expectOut:    &example.Pod{},
++			expectStored: existing,
+ 		},
+ 		{
+ 			name:           "conflicts when creating with zero revision on existing key",
+@@ -6524,37 +6520,35 @@ func RunTestUpdateOnce(ctx context.Context, t *testing.T, store storage.Interfac
+ 			origState:      mustState(&example.Pod{}),
+ 			obj:            updated,
+ 			ignoreNotFound: true,
+-			expectSuccess:  false,
++			expectError:    storage.NewResourceVersionConflictsError(prefix+key, existingRev),
+ 			expectOut:      &example.Pod{},
+ 			expectStored:   existing,
+ 		},
+ 		{
+-			name:          "conflicts when key does not exist",
+-			key:           "/pods/test-ns/missing",
+-			origState:     mustState(existing.DeepCopy()),
+-			obj:           updated,
+-			expectSuccess: false,
+-			expectOut:     &example.Pod{},
+-			expectStored:  nil,
++			name:         "conflicts when key does not exist",
++			key:          "/pods/test-ns/missing",
++			origState:    mustState(existing.DeepCopy()),
++			obj:          updated,
++			expectError:  storage.NewResourceVersionConflictsError(prefix+"/pods/test-ns/missing", existingRev),
++			expectOut:    &example.Pod{},
++			expectStored: nil,
+ 		},
+ 		{
+-			name:          "noop update fails when key is missing and ignoreNotFound is false",
+-			key:           "/pods/test-ns/missing",
+-			origState:     mustState(existing.DeepCopy()),
+-			obj:           existing,
+-			expectSuccess: false,
+-			expectError:   storage.NewKeyNotFoundError(prefix+"/pods/test-ns/missing", existingRev),
+-			expectOut:     &example.Pod{},
+-			expectStored:  nil,
++			name:         "noop update fails when key is missing and ignoreNotFound is false",
++			key:          "/pods/test-ns/missing",
++			origState:    mustState(existing.DeepCopy()),
++			obj:          existing,
++			expectError:  storage.NewKeyNotFoundError(prefix+"/pods/test-ns/missing", existingRev),
++			expectOut:    &example.Pod{},
++			expectStored: nil,
+ 		},
+ 		{
+-			name:          "rejects empty key",
+-			key:           "",
+-			origState:     mustState(existing.DeepCopy()),
+-			obj:           updated,
+-			expectSuccess: false,
+-			expectError:   emptyKeyErr,
+-			expectOut:     &example.Pod{},
++			name:        "rejects empty key",
++			key:         "",
++			origState:   mustState(existing.DeepCopy()),
++			obj:         updated,
++			expectError: emptyKeyErr,
++			expectOut:   &example.Pod{},
+ 		},
+ 		{
+ 			name:           "creates object when origState has zero revision",
+@@ -6563,20 +6557,18 @@ func RunTestUpdateOnce(ctx context.Context, t *testing.T, store storage.Interfac
+ 			obj:            created,
+ 			ignoreNotFound: true,
+ 			expectState:    mustState(&example.Pod{}),
+-			expectSuccess:  true,
+ 			expectOut:      created,
+ 			expectStored:   created,
+ 		},
+ 		// Placed last because it mutates key in storage.
+ 		{
+-			name:          "updates object at matching revision",
+-			key:           key,
+-			origState:     mustState(existing.DeepCopy()),
+-			obj:           updated,
+-			expectState:   mustState(existing.DeepCopy()),
+-			expectSuccess: true,
+-			expectOut:     updated,
+-			expectStored:  updated,
++			name:         "updates object at matching revision",
++			key:          key,
++			origState:    mustState(existing.DeepCopy()),
++			obj:          updated,
++			expectState:  mustState(existing.DeepCopy()),
++			expectOut:    updated,
++			expectStored: updated,
+ 		},
+ 	}
+ 
+@@ -6584,20 +6576,19 @@ func RunTestUpdateOnce(ctx context.Context, t *testing.T, store storage.Interfac
+ 		tt := &tests[i]
+ 		t.Run(tt.name, func(t *testing.T) {
+ 			out := &example.Pod{}
+-			state, success, err := store.UpdateOnce(ctx, tt.key, tt.origState, tt.obj.DeepCopy(), 0, out, tt.ignoreNotFound)
++			state, err := store.UpdateOnce(ctx, tt.key, tt.origState, tt.obj.DeepCopy(), 0, out, tt.ignoreNotFound)
+ 			require.Equal(t, tt.expectError, err)
+-			require.Equal(t, tt.expectSuccess, success)
+ 			require.Equal(t, tt.expectState, state)
+ 
+ 			if tt.expectRV != "" {
+ 				require.Equal(t, tt.expectRV, out.ResourceVersion)
+-			} else if tt.expectSuccess {
++			} else if tt.expectError == nil {
+ 				require.NotEmpty(t, out.ResourceVersion)
+ 				require.NotEqual(t, tt.expectOut.ResourceVersion, out.ResourceVersion)
+ 			}
+ 
+ 			wantOut := tt.expectOut.DeepCopy()
+-			if tt.expectSuccess {
++			if tt.expectError == nil {
+ 				wantOut.ResourceVersion = out.ResourceVersion
+ 			}
+ 			require.Equal(t, wantOut, out)
+@@ -6612,7 +6603,7 @@ func RunTestUpdateOnce(ctx context.Context, t *testing.T, store storage.Interfac
+ 			} else {
+ 				require.NoError(t, err)
+ 				wantStored := tt.expectStored.DeepCopy()
+-				if tt.expectSuccess {
++				if tt.expectError == nil {
+ 					wantStored.ResourceVersion = out.ResourceVersion
+ 				}
+ 				require.Equal(t, wantStored, got)
+diff --git a/test/integration/apiserver/storage/faults.go b/test/integration/apiserver/storage/faults.go
+index efe956835ea16..423f082d4d732 100644
+--- a/test/integration/apiserver/storage/faults.go
++++ b/test/integration/apiserver/storage/faults.go
+@@ -333,14 +333,14 @@ func (s *bookmarkDroppingStore) Delete(ctx context.Context, key string, out runt
+ 	return err
+ }
+ 
+-func (s *bookmarkDroppingStore) DeleteOnce(ctx context.Context, key string, origState *storage.ObjState, out runtime.Object) (bool, error) {
++func (s *bookmarkDroppingStore) DeleteOnce(ctx context.Context, key string, origState *storage.ObjState, out runtime.Object) error {
+ 	s.writeMu.RLock()
+ 	defer s.writeMu.RUnlock()
+-	success, err := s.Interface.DeleteOnce(ctx, key, origState, out)
+-	if err == nil && success {
++	err := s.Interface.DeleteOnce(ctx, key, origState, out)
++	if err == nil {
+ 		s.writesSeen.Add(1)
+ 	}
+-	return success, err
++	return err
+ }
+ 
+ func (s *bookmarkDroppingStore) GuaranteedUpdate(ctx context.Context, key string, destination runtime.Object, ignoreNotFound bool, preconditions *storage.Preconditions, tryUpdate storage.UpdateFunc, cachedExistingObject runtime.Object) error {
+@@ -353,14 +353,14 @@ func (s *bookmarkDroppingStore) GuaranteedUpdate(ctx context.Context, key string
+ 	return err
+ }
+ 
+-func (s *bookmarkDroppingStore) UpdateOnce(ctx context.Context, key string, origState *storage.ObjState, obj runtime.Object, ttl uint64, destination runtime.Object, ignoreNotFound bool) (*storage.ObjState, bool, error) {
++func (s *bookmarkDroppingStore) UpdateOnce(ctx context.Context, key string, origState *storage.ObjState, obj runtime.Object, ttl uint64, destination runtime.Object, ignoreNotFound bool) (*storage.ObjState, error) {
+ 	s.writeMu.RLock()
+ 	defer s.writeMu.RUnlock()
+-	state, success, err := s.Interface.UpdateOnce(ctx, key, origState, obj, ttl, destination, ignoreNotFound)
+-	if err == nil && success {
++	state, err := s.Interface.UpdateOnce(ctx, key, origState, obj, ttl, destination, ignoreNotFound)
++	if err == nil {
+ 		s.writesSeen.Add(1)
+ 	}
+-	return state, success, err
++	return state, err
+ }
+ 
+ func (s *bookmarkDroppingStore) GetCurrentResourceVersion(ctx context.Context) (uint64, error) {
