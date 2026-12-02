@@ -1,0 +1,16 @@
+diff --git a/sample/11-swagger/src/main.ts b/sample/11-swagger/src/main.ts
+index 4b20e34f90c..9a7cd5ccc9b 100644
+--- a/sample/11-swagger/src/main.ts
++++ b/sample/11-swagger/src/main.ts
+@@ -1,9 +1,11 @@
++import { ValidationPipe } from '@nestjs/common';
+ import { NestFactory } from '@nestjs/core';
+ import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
+ import { AppModule } from './app.module.js';
+ 
+ async function bootstrap() {
+   const app = await NestFactory.create(AppModule);
++  app.useGlobalPipes(new ValidationPipe());
+ 
+   const options = new DocumentBuilder()
+     .setTitle('Cats example')

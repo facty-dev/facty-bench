@@ -1,0 +1,169 @@
+diff --git a/integration/send-files/e2e/express.spec.ts b/integration/send-files/e2e/express.spec.ts
+index 45108eaa594..bc8e84baed1 100644
+--- a/integration/send-files/e2e/express.spec.ts
++++ b/integration/send-files/e2e/express.spec.ts
+@@ -4,6 +4,7 @@ import {
+ } from '@nestjs/platform-express';
+ import { Test } from '@nestjs/testing';
+ import { readFileSync } from 'fs';
++import { get } from 'http';
+ import { join } from 'path';
+ import request from 'supertest';
+ import { AppModule } from '../src/app.module.js';
+@@ -84,6 +85,16 @@ describe('Express FileSend', () => {
+   it('should answer a HEAD request with an error if the file does not exist', async () => {
+     return request(app.getHttpServer()).head('/file/not/exist').expect(400);
+   });
++  it('should not complete the response when the stream fails after sending data', async () => {
++    const url = await getHttpBaseOptions(app);
++    const complete = await new Promise<boolean>(resolve => {
++      get(new URL('/file/fails/midway', url), res => {
++        res.resume();
++        res.on('close', () => resolve(res.complete));
++      }).on('error', () => resolve(false));
++    });
++    expect(complete).toBe(false);
++  });
+   // TODO: temporarily turned off (flaky test)
+   it.skip('should allow for the client to end the response and be able to make another', async () => {
+     const url = await getHttpBaseOptions(app);
+diff --git a/integration/send-files/src/app.controller.ts b/integration/send-files/src/app.controller.ts
+index 0c3cd078c7e..405c86158dd 100644
+--- a/integration/send-files/src/app.controller.ts
++++ b/integration/send-files/src/app.controller.ts
+@@ -37,6 +37,11 @@ export class AppController {
+     return this.appService.getFileThatDoesNotExist();
+   }
+ 
++  @Get('file/fails/midway')
++  getFileThatFailsMidway(): StreamableFile {
++    return this.appService.getFileThatFailsMidway();
++  }
++
+   @Get('/file/slow')
+   getSlowFile(): StreamableFile {
+     return this.appService.getSlowStream();
+diff --git a/integration/send-files/src/app.service.ts b/integration/send-files/src/app.service.ts
+index 6d24d80106a..52619daf30a 100644
+--- a/integration/send-files/src/app.service.ts
++++ b/integration/send-files/src/app.service.ts
+@@ -45,6 +45,20 @@ export class AppService {
+     return new StreamableFile(createReadStream('does-not-exist.txt'));
+   }
+ 
++  getFileThatFailsMidway(): StreamableFile {
++    let reads = 0;
++    const stream = new Readable({
++      read() {
++        if (reads++ === 0) {
++          this.push('first chunk');
++        } else {
++          this.destroy(new Error('EIO: i/o error, read'));
++        }
++      },
++    });
++    return new StreamableFile(stream);
++  }
++
+   getSlowStream(): StreamableFile {
+     const stream = new Readable();
+     stream.push(Buffer.from(randomBytes(this.MAX_BITES)));
+diff --git a/packages/common/file-stream/interfaces/streamable-handler-response.interface.ts b/packages/common/file-stream/interfaces/streamable-handler-response.interface.ts
+index c1c77a92289..f167c5b732c 100644
+--- a/packages/common/file-stream/interfaces/streamable-handler-response.interface.ts
++++ b/packages/common/file-stream/interfaces/streamable-handler-response.interface.ts
+@@ -9,4 +9,6 @@ export interface StreamableHandlerResponse {
+   send: (body: string) => void;
+   /** Signals to the server that all of the response headers and body have been sent. */
+   end: () => void;
++  /** Closes the connection without completing the response. */
++  destroy?: (error?: Error) => void;
+ }
+diff --git a/packages/common/file-stream/streamable-file.ts b/packages/common/file-stream/streamable-file.ts
+index a4b8e2acbce..4529040562f 100644
+--- a/packages/common/file-stream/streamable-file.ts
++++ b/packages/common/file-stream/streamable-file.ts
+@@ -25,7 +25,15 @@ export class StreamableFile {
+       return;
+     }
+     if (res.headersSent) {
+-      res.end();
++      // Ending the response would make the truncated file look complete. A
++      // stream that fails after it ended (e.g. while closing the file) has
++      // already handed over every byte, so the response is left to finish.
++      this.logError(err);
++      if (isFunction(res.destroy) && !this.stream?.readableEnded) {
++        res.destroy();
++      } else {
++        res.end();
++      }
+       return;
+     }
+ 
+diff --git a/packages/common/test/file-stream/streamable-file.spec.ts b/packages/common/test/file-stream/streamable-file.spec.ts
+index 02512b2d4fb..dcc7ac20a11 100644
+--- a/packages/common/test/file-stream/streamable-file.spec.ts
++++ b/packages/common/test/file-stream/streamable-file.spec.ts
+@@ -101,9 +101,60 @@ describe('StreamableFile', () => {
+         expect(res.send).not.toHaveBeenCalled();
+       });
+ 
+-      it('should call res.end() when headers are already sent', () => {
++      it('should log the error and destroy the response when headers are already sent', () => {
+         const stream = new Readable();
+-        const streamableFile = new StreamableFile(stream);
++        const errorLogger = vi.fn();
++        const streamableFile = new StreamableFile(stream).setErrorLogger(
++          errorLogger,
++        );
++        const res = {
++          destroyed: false,
++          headersSent: true,
++          statusCode: 200,
++          end: vi.fn(),
++          send: vi.fn(),
++          destroy: vi.fn(),
++        };
++        const error = new Error('EIO: i/o error, read');
++
++        streamableFile.errorHandler(error, res as any);
++
++        expect(errorLogger).toHaveBeenCalledWith(error);
++        expect(res.destroy).toHaveBeenCalledOnce();
++        expect(res.end).not.toHaveBeenCalled();
++        expect(res.send).not.toHaveBeenCalled();
++      });
++
++      it('should not destroy the response when the stream fails after it ended', async () => {
++        const stream = Readable.from(['data']);
++        const errorLogger = vi.fn();
++        const streamableFile = new StreamableFile(stream).setErrorLogger(
++          errorLogger,
++        );
++        stream.resume();
++        await new Promise(resolve => stream.once('end', resolve));
++        const res = {
++          destroyed: false,
++          headersSent: true,
++          statusCode: 200,
++          end: vi.fn(),
++          send: vi.fn(),
++          destroy: vi.fn(),
++        };
++        const error = new Error('EIO: i/o error, close');
++
++        streamableFile.errorHandler(error, res as any);
++
++        expect(errorLogger).toHaveBeenCalledWith(error);
++        expect(res.destroy).not.toHaveBeenCalled();
++        expect(res.end).toHaveBeenCalledOnce();
++      });
++
++      it('should call res.end() when headers are already sent and the response has no destroy()', () => {
++        const stream = new Readable();
++        const streamableFile = new StreamableFile(stream).setErrorLogger(
++          vi.fn(),
++        );
+         const res = {
+           destroyed: false,
+           headersSent: true,

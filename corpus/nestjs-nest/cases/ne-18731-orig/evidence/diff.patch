@@ -1,0 +1,55 @@
+diff --git a/packages/core/application-config.ts b/packages/core/application-config.ts
+index ffa5cdac31a..6bb20401fb0 100644
+--- a/packages/core/application-config.ts
++++ b/packages/core/application-config.ts
+@@ -162,12 +162,13 @@ export class ApplicationConfig {
+   }
+ 
+   public enableVersioning(options: VersioningOptions): void {
+-    if (Array.isArray(options.defaultVersion)) {
+-      // Drop duplicated versions
+-      options.defaultVersion = Array.from(new Set(options.defaultVersion));
+-    }
+-
+-    this.versioningOptions = options;
++    // Drop duplicated versions, on a copy: the options belong to the caller
++    this.versioningOptions = Array.isArray(options.defaultVersion)
++      ? {
++          ...options,
++          defaultVersion: Array.from(new Set(options.defaultVersion)),
++        }
++      : options;
+   }
+ 
+   public getVersioning(): VersioningOptions | undefined {
+diff --git a/packages/core/test/application-config.spec.ts b/packages/core/test/application-config.spec.ts
+index a4046144ade..d23c1081d48 100644
+--- a/packages/core/test/application-config.spec.ts
++++ b/packages/core/test/application-config.spec.ts
+@@ -224,6 +224,26 @@ describe('ApplicationConfig', () => {
+ 
+       expect(appConfig.getVersioning()!.defaultVersion).toEqual('1');
+     });
++
++    it('should not modify the options it is given', () => {
++      const defaultVersion = ['1', '2', '2', '1'];
++      const options = { type: 'test', defaultVersion };
++      appConfig.enableVersioning(options as any);
++
++      expect(options.defaultVersion).toBe(defaultVersion);
++      expect(defaultVersion).toEqual(['1', '2', '2', '1']);
++      expect(appConfig.getVersioning()!.defaultVersion).toEqual(['1', '2']);
++    });
++
++    it('should accept frozen options', () => {
++      const options = Object.freeze({
++        type: 'test',
++        defaultVersion: Object.freeze(['1', '1', '2']),
++      });
++
++      expect(() => appConfig.enableVersioning(options as any)).not.toThrow();
++      expect(appConfig.getVersioning()!.defaultVersion).toEqual(['1', '2']);
++    });
+   });
+ 
+   describe('constructor', () => {

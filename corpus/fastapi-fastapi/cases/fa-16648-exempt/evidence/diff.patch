@@ -1,0 +1,1293 @@
+diff --git a/docs/ja/docs/advanced/advanced-python-types.md b/docs/ja/docs/advanced/advanced-python-types.md
+index b4409bcf6608a..772f2551de4dc 100644
+--- a/docs/ja/docs/advanced/advanced-python-types.md
++++ b/docs/ja/docs/advanced/advanced-python-types.md
+@@ -13,17 +13,17 @@ from typing import Union
+ 
+ 
+ def say_hi(name: Union[str, None]):
+-        print(f"Hi {name}!")
++    print(f"Hi {name}!")
+ ```
+ 
+ `typing` には、`None` を取り得ることを宣言するための短縮形として `Optional` もあります。
+ 
+-ここからは私のとても主観的な提案です:
++ここからは私のとても**主観的**な提案です:
+ 
+ - 🚨 `Optional[SomeType]` の使用は避けましょう
+ - 代わりに ✨ **`Union[SomeType, None]` を使いましょう** ✨。
+ 
+-どちらも等価で内部的には同一ですが、「optional（任意）」という語が値が任意だと誤解させやすく、実際の意味は「`None` を取り得る」であり、任意ではなく依然として必須である場合でもそうです。そのため `Optional` より `Union` を勧めます。
++どちらも等価で内部的には同一ですが、「**optional（任意）**」という語が値が任意だと誤解させやすく、実際の意味は「`None` を取り得る」であり、任意ではなく依然として必須である場合でもそうです。そのため `Optional` より `Union` を勧めます。
+ 
+ `Union[SomeType, None]` の方が意味がより明確だと思います。
+ 
+@@ -39,13 +39,13 @@ def say_hi(name: Optional[str]):
+     print(f"Hey {name}!")
+ ```
+ 
+-パラメータ `name` は `Optional[str]` と定義されていますが、任意ではありません。このパラメータなしで関数を呼び出すことはできません:
++パラメータ `name` は `Optional[str]` と定義されていますが、**任意ではありません**。このパラメータなしで関数を呼び出すことはできません:
+ 
+ ```Python
+ say_hi()  # あっ、これはエラーになります！😱
+ ```
+ 
+-`name` パラメータにはデフォルト値がないため、依然として必須（任意ではない）です。ただし、`name` は値として `None` を受け付けます:
++`name` パラメータにはデフォルト値がないため、**依然として必須**（*任意*ではない）です。ただし、`name` は値として `None` を受け付けます:
+ 
+ ```Python
+ say_hi(name=None)  # これは動作します。None は有効です 🎉
+diff --git a/docs/ja/docs/advanced/async-tests.md b/docs/ja/docs/advanced/async-tests.md
+index b07e15d8d9243..3abcfc2ca23a3 100644
+--- a/docs/ja/docs/advanced/async-tests.md
++++ b/docs/ja/docs/advanced/async-tests.md
+@@ -12,7 +12,7 @@
+ 
+ ## HTTPX { #httpx }
+ 
+-**FastAPI** アプリケーションが通常の `def` 関数を使っていても、その内側は依然として `async` アプリケーションです。
++**FastAPI** アプリケーションが `async def` の代わりに通常の `def` 関数を使っていても、その内側は依然として `async` アプリケーションです。
+ 
+ `TestClient` は、標準の pytest を使って通常の `def` のテスト関数から非同期の FastAPI アプリを呼び出すための「おまじない」を内部で行います。しかし、その「おまじない」はテスト関数自体が非同期の場合には機能しません。テストを非同期で実行すると、テスト関数内で `TestClient` は使えなくなります。
+ 
+@@ -71,7 +71,7 @@ $ uv run pytest
+ これは次と同等です:
+ 
+ ```Python
+-response = client.get('/')
++response = client.get("/")
+ ```
+ 
+ ...これまでは `TestClient` でリクエストを送っていました。
+diff --git a/docs/ja/docs/advanced/behind-a-proxy.md b/docs/ja/docs/advanced/behind-a-proxy.md
+index bf0e899a24fe1..c6c8ad349d82a 100644
+--- a/docs/ja/docs/advanced/behind-a-proxy.md
++++ b/docs/ja/docs/advanced/behind-a-proxy.md
+@@ -1,14 +1,14 @@
+ # プロキシの背後 { #behind-a-proxy }
+ 
+-多くの状況で、FastAPI アプリの前段に **Traefik** や **Nginx** のような**プロキシ**を置きます。
++多くの状況で、FastAPI アプリの前段に Traefik や Nginx のような**プロキシ**を置きます。
+ 
+ これらのプロキシは HTTPS 証明書などの処理を担います。
+ 
+ ## プロキシの転送ヘッダー { #proxy-forwarded-headers }
+ 
+-アプリケーションの前段にある **プロキシ** は通常、リクエストを **サーバー** に送る前に、そのリクエストがプロキシによって転送されたことを知らせるためのヘッダーを動的に付与し、使用中の元の（公開）URL（ドメインを含む）や HTTPS 使用などの情報を伝えます。
++アプリケーションの前段にある **プロキシ** は通常、リクエストを **サーバー** に送る前に、そのリクエストがプロキシによって**転送**されたことを知らせるためのヘッダーを動的に付与し、使用中の元の（公開）URL（ドメインを含む）や HTTPS 使用などの情報を伝えます。
+ 
+-**サーバー** プログラム（例えば **FastAPI CLI** 経由の **Uvicorn**）はこれらのヘッダーを解釈し、その情報をアプリケーションに渡すことができます。
++`fastapi run` で起動される **サーバー** はこれらのヘッダーを解釈し、その情報をアプリケーションに渡すことができます。
+ 
+ しかしセキュリティ上、サーバーは自分が信頼できるプロキシの背後にあると分からないため、これらのヘッダーを解釈しません。
+ 
+@@ -34,8 +34,6 @@ FastAPI CLI を *CLI オプション* `--forwarded-allow-ips` 付きで起動し
+ 
+ ```console
+ $ uv run fastapi run --forwarded-allow-ips="*"
+-
+-<span style="color: green;">INFO</span>:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+ ```
+ 
+ </div>
+@@ -101,7 +99,7 @@ sequenceDiagram
+ 
+ アプリケーションにパスプレフィックスを付与するプロキシを使う場合があります。
+ 
+-そのような場合は `root_path` でアプリケーションを設定できます。
++そのような場合は `fastapi run --root-path` でサーバーを設定できます。
+ 
+ `root_path` は（FastAPI が Starlette を通して基づいている）ASGI 仕様で提供されている仕組みです。
+ 
+@@ -117,7 +115,7 @@ sequenceDiagram
+ 
+ {* ../../docs_src/behind_a_proxy/tutorial001_py310.py hl[6] *}
+ 
+-そしてプロキシは、アプリサーバー（おそらく FastAPI CLI 経由の Uvicorn）に転送する前に、その場で **パスプレフィックス** を**「削除」**し、アプリケーション側には自分が `/app` で提供されているように見せかけます。これにより、コードのすべてを `/api/v1` のプレフィックス付きに書き換える必要がありません。
++そしてプロキシは、サーバーにリクエストを転送する前に、その場で **パスプレフィックス** を**「削除」**し、アプリケーション側には自分が `/app` で提供されているように見せかけます。これにより、コードのすべてを `/api/v1` のプレフィックス付きに書き換える必要がありません。
+ 
+ ここまでは通常どおりに動作します。
+ 
+@@ -161,7 +159,7 @@ IP `0.0.0.0` は、そのマシン/サーバーで利用可能なすべての IP
+ }
+ ```
+ 
+-この例では「Proxy」は **Traefik** のようなもの、サーバーは **Uvicorn** と FastAPI CLI で FastAPI アプリケーションを実行しているものを想定しています。
++この例では「Proxy」は **Traefik** のようなものを想定しています。そして `fastapi run` が FastAPI アプリケーションを実行するサーバーを起動します。
+ 
+ ### `root_path` の指定 { #providing-the-root-path }
+ 
+@@ -171,14 +169,10 @@ IP `0.0.0.0` は、そのマシン/サーバーで利用可能なすべての IP
+ 
+ ```console
+ $ uv run fastapi run main.py --forwarded-allow-ips="*" --root-path /api/v1
+-
+-<span style="color: green;">INFO</span>:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+ ```
+ 
+ </div>
+ 
+-Hypercorn を使う場合も、同様に `--root-path` オプションがあります。
+-
+ /// note | 技術詳細
+ 
+ このユースケース向けに、ASGI 仕様は `root_path` を定義しています。
+@@ -195,14 +189,12 @@ Hypercorn を使う場合も、同様に `--root-path` オプションがあり
+ 
+ {* ../../docs_src/behind_a_proxy/tutorial001_py310.py hl[8] *}
+ 
+-そのうえで、次のように Uvicorn を起動すると:
++そのうえで、次のようにサーバーを起動すると:
+ 
+ <div class="termy">
+ 
+ ```console
+ $ uv run fastapi run main.py --forwarded-allow-ips="*" --root-path /api/v1
+-
+-<span style="color: green;">INFO</span>:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+ ```
+ 
+ </div>
+@@ -216,30 +208,11 @@ $ uv run fastapi run main.py --forwarded-allow-ips="*" --root-path /api/v1
+ }
+ ```
+ 
+-### FastAPI アプリでの `root_path` 設定 { #setting-the-root-path-in-the-fastapi-app }
+-
+-あるいは、`--root-path` のようなコマンドラインオプションを渡せない場合は、FastAPI アプリ作成時にパラメータ `root_path` を設定できます:
++/// warning | 非推奨の `root_path` パラメータ
+ 
+-{* ../../docs_src/behind_a_proxy/tutorial002_py310.py hl[3] *}
++FastAPI 0.145.0 以前では、`FastAPI()` でも `root_path` を設定できました。このパラメータは、動作がサーバーの設定と一致していなかったため、現在は非推奨です。代わりに `fastapi run --root-path /api/v1` を使用してください。
+ 
+-`FastAPI` に `root_path` を渡すのは、Uvicorn や Hypercorn にコマンドラインオプション `--root-path` を渡すのと同等です。
+-
+-### `root_path` について { #about-root-path }
+-
+-サーバー（Uvicorn）は、その `root_path` をアプリに渡す以外の用途では使用しない点に注意してください。
+-
+-しかし、ブラウザで [http://127.0.0.1:8000/app](http://127.0.0.1:8000/app) にアクセスすると、通常どおりのレスポンスが表示されます:
+-
+-```JSON
+-{
+-    "message": "Hello World",
+-    "root_path": "/api/v1"
+-}
+-```
+-
+-つまり、`http://127.0.0.1:8000/api/v1/app` でアクセスされることは想定していません。
+-
+-Uvicorn は、プロキシが `http://127.0.0.1:8000/app` にアクセスしてくることを想定しており、その上に追加の `/api/v1` プレフィックスを付けるのはプロキシの責務です。
++///
+ 
+ ## パスプレフィックスを削除するプロキシについて { #about-proxies-with-a-stripped-path-prefix }
+ 
+@@ -247,7 +220,7 @@ Uvicorn は、プロキシが `http://127.0.0.1:8000/app` にアクセスして
+ 
+ 多くの場合、プロキシはパスプレフィックスを削除しない設定が既定でしょう。
+ 
+-そのような場合（パスプレフィックスを削除しない場合）は、プロキシは `https://myawesomeapp.com` のようなアドレスで待ち受け、ブラウザが `https://myawesomeapp.com/api/v1/app` にアクセスし、サーバー（例: Uvicorn）が `http://127.0.0.1:8000` で待ち受けているなら、プロキシ（プレフィックスを削除しない）は同じパス `http://127.0.0.1:8000/api/v1/app` で Uvicorn にアクセスします。
++そのような場合（パスプレフィックスを削除しない場合）は、プロキシは `https://myawesomeapp.com` のようなアドレスで待ち受け、ブラウザが `https://myawesomeapp.com/api/v1/app` にアクセスし、サーバーが `http://127.0.0.1:8000` で待ち受けているなら、プロキシ（プレフィックスを削除しない）は同じパス `http://127.0.0.1:8000/api/v1/app` でサーバーにアクセスします。
+ 
+ ## Traefik を使ったローカル検証 { #testing-locally-with-traefik }
+ 
+@@ -302,7 +275,7 @@ Uvicorn は、プロキシが `http://127.0.0.1:8000/app` にアクセスして
+ 
+ このファイルは Traefik に `/api/v1` のパスプレフィックスを使うよう設定します。
+ 
+-そして Traefik は、`http://127.0.0.1:8000` で動作している Uvicorn へリクエストを転送します。
++そして Traefik は、`http://127.0.0.1:8000` で動作しているサーバーへリクエストを転送します。
+ 
+ では Traefik を起動します:
+ 
+@@ -322,15 +295,13 @@ INFO[0000] Configuration loaded from file: /home/user/awesomeapi/traefik.toml
+ 
+ ```console
+ $ uv run fastapi run main.py --forwarded-allow-ips="*" --root-path /api/v1
+-
+-<span style="color: green;">INFO</span>:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)
+ ```
+ 
+ </div>
+ 
+ ### レスポンスの確認 { #check-the-responses }
+ 
+-ここで、Uvicorn のポートの URL [http://127.0.0.1:8000/app](http://127.0.0.1:8000/app) にアクセスすると、通常どおりのレスポンスが表示されます:
++ここで、サーバーのポートの URL [http://127.0.0.1:8000/app](http://127.0.0.1:8000/app) にアクセスすると、通常どおりのレスポンスが表示されます:
+ 
+ ```JSON
+ {
+@@ -360,15 +331,15 @@ $ uv run fastapi run main.py --forwarded-allow-ips="*" --root-path /api/v1
+ 
+ もちろん、ここでの想定は全員がプロキシ経由でアプリにアクセスすることです。したがって、パスプレフィックス `/api/v1` のある版が「正しい」アクセス方法になります。
+ 
+-一方、プレフィックスのない版（`http://127.0.0.1:8000/app`。Uvicorn が直接提供）は、_プロキシ_（Traefik）専用の接続先になります。
++一方、プレフィックスのない版（`http://127.0.0.1:8000/app`。サーバーが直接提供）は、_プロキシ_（Traefik）専用の接続先になります。
+ 
+-これにより、プロキシ（Traefik）がパスプレフィックスをどのように用い、サーバー（Uvicorn）が `--root-path` の `root_path` をどのように利用するかが分かります。
++これにより、プロキシ（Traefik）がパスプレフィックスをどのように用い、サーバーが `--root-path` の `root_path` をどのように利用するかが分かります。
+ 
+ ### ドキュメント UI の確認 { #check-the-docs-ui }
+ 
+ ここがポイントです。✨
+ 
+-「公式な」アクセス方法は、定義したパスプレフィックス付きのプロキシ経由です。したがって想定どおり、プレフィックスなしの URL で Uvicorn が直接提供するドキュメント UI にアクセスすると動作しません。プロキシ経由でアクセスされることを前提としているためです。
++「公式な」アクセス方法は、定義したパスプレフィックス付きのプロキシ経由です。したがって想定どおり、プレフィックスなしの URL でサーバーが直接提供するドキュメント UI にアクセスすると動作しません。プロキシ経由でアクセスされることを前提としているためです。
+ 
+ [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) を確認してください:
+ 
+@@ -398,7 +369,7 @@ $ uv run fastapi run main.py --forwarded-allow-ips="*" --root-path /api/v1
+ 
+ カスタムの `servers` リストを渡していて、かつ `root_path`（API がプロキシの背後にあるため）が設定されている場合、**FastAPI** はこの `root_path` を用いた「server」をリストの先頭に挿入します。
+ 
+-例えば:
++例えば、同じ `fastapi run --root-path /api/v1` のサーバー設定を使用すると:
+ 
+ {* ../../docs_src/behind_a_proxy/tutorial003_py310.py hl[4:7] *}
+ 
+@@ -455,7 +426,7 @@ OpenAPI 仕様の `servers` プロパティは任意です。
+ 
+ `root_path` を用いた自動的な server を **FastAPI** に含めてほしくない場合は、パラメータ `root_path_in_servers=False` を使用します:
+ 
+-{* ../../docs_src/behind_a_proxy/tutorial004_py310.py hl[9] *}
++{* ../../docs_src/behind_a_proxy/tutorial004_py310.py hl[8] *}
+ 
+ すると、OpenAPI スキーマには含まれません。
+ 
+diff --git a/docs/ja/docs/advanced/security/http-basic-auth.md b/docs/ja/docs/advanced/security/http-basic-auth.md
+index b8e47dcbb76a0..3d00899b0d158 100644
+--- a/docs/ja/docs/advanced/security/http-basic-auth.md
++++ b/docs/ja/docs/advanced/security/http-basic-auth.md
+@@ -4,7 +4,7 @@
+ 
+ HTTP Basic 認証では、アプリケーションはユーザー名とパスワードを含むヘッダーを期待します。
+ 
+-それを受け取れない場合、HTTP 401 "Unauthorized" エラーを返します。
++それを受け取れない場合、HTTP 401「Unauthorized」エラーを返します。
+ 
+ そして、値が `Basic` のヘッダー `WWW-Authenticate` を、任意の `realm` パラメータとともに返します。
+ 
+@@ -45,7 +45,9 @@ URL を最初に開こうとしたとき（またはドキュメントで「Exec
+ これは次のようなコードに相当します:
+ 
+ ```Python
+-if not (credentials.username == "stanleyjobson") or not (credentials.password == "swordfish"):
++if not (credentials.username == "stanleyjobson") or not (
++    credentials.password == "swordfish"
++):
+     # 何らかのエラーを返す
+     ...
+ ```
+diff --git a/docs/ja/docs/advanced/templates.md b/docs/ja/docs/advanced/templates.md
+index 17b371c372618..8c318e9b6b273 100644
+--- a/docs/ja/docs/advanced/templates.md
++++ b/docs/ja/docs/advanced/templates.md
+@@ -1,3 +1,7 @@
++---
++render_macros: false
++---
++
+ # テンプレート { #templates }
+ 
+ **FastAPI** では任意のテンプレートエンジンを使用できます。
+@@ -25,13 +29,13 @@ $ uv add jinja2
+ * `Jinja2Templates` をインポートします。
+ * 後で再利用できる `templates` オブジェクトを作成します。
+ * テンプレートを返す *path operation* に `Request` パラメータを宣言します。
+-* 作成した `templates` を使って `TemplateResponse` をレンダリングして返します。テンプレート名、リクエストオブジェクト、Jinja2 テンプレート内で使用するキーと値のペアからなる "context" の辞書を渡します。
++* 作成した `templates` を使って `TemplateResponse` をレンダリングして返します。テンプレート名、リクエストオブジェクト、Jinja2 テンプレート内で使用するキーと値のペアからなる「context」の辞書を渡します。
+ 
+ {* ../../docs_src/templates/tutorial001_py310.py hl[4,11,15:18] *}
+ 
+ /// note | 備考
+ 
+-FastAPI 0.108.0、Starlette 0.29.0 以前では、`name` は最初のパラメータでした。
++FastAPI 0.108.0、Starlette 0.29.0 より前では、`name` は最初のパラメータでした。
+ 
+ またそれ以前のバージョンでは、`request` オブジェクトは Jinja2 用のコンテキスト内のキーと値のペアの一部として渡されていました。
+ 
+@@ -63,15 +67,11 @@ FastAPI 0.108.0、Starlette 0.29.0 以前では、`name` は最初のパラメ
+ 
+ 次のような HTML 内で:
+ 
+-{% raw %}
+-
+ ```jinja
+ Item ID: {{ id }}
+ ```
+ 
+-{% endraw %}
+-
+-...渡した "context" の `dict` から取得した `id` が表示されます:
++...渡した「context」の `dict` から取得した `id` が表示されます:
+ 
+ ```Python
+ {"id": id}
+@@ -89,22 +89,48 @@ Item ID: 42
+ 
+ したがって、次の部分は:
+ 
+-{% raw %}
+-
+ ```jinja
+ <a href="{{ url_for('read_item', id=id) }}">
+ ```
+ 
+-{% endraw %}
+-
+ ...*path operation 関数* `read_item(id=id)` が処理するのと同じ URL へのリンクを生成します。
+ 
+-例えば、ID が `42` の場合は次のようにレンダリングされます:
++`url_for()` は、現在のリクエストに基づいて、スキームとホストを含む絶対 URL を返します。
++
++例えば、アプリケーションが `https://example.com` で配信されていて、ID が `42` の場合は次のようにレンダリングされます:
++
++```html
++<a href="https://example.com/items/42">
++```
++
++### テンプレート内の URL パス { #url-paths-in-templates }
++
++同じサイトへのリンクには、`.path` 属性を使って URL パスのみを取得できます。例えば、`templates/item_path.html` では次のようにします:
++
++```jinja hl_lines="4 7"
++{!../../docs_src/templates/templates/item_path.html!}
++```
++
++テンプレート名を `TemplateResponse` に渡します:
++
++{* ../../docs_src/templates/tutorial002_py310.py ln[14:18] hl[17] *}
++
++同じ例では、アイテムへのリンクは次のようにレンダリングされます:
+ 
+ ```html
+ <a href="/items/42">
+ ```
+ 
++先頭の `/` により、このパスは現在のサイトのルートからの相対パスになります。
++
++`.path` 属性には、スキーム、ホスト、クエリパラメータ、フラグメントは含まれません。別のホストへのリンクには完全な URL を使用してください。
++
++/// tip | 豆知識
++
++アプリケーションがプロキシの背後にある場合は、[プロキシの背後](behind-a-proxy.md)の説明に従って、転送ヘッダーと `root_path` を設定してください。
++
++///
++
+ ## テンプレートと静的ファイル { #templates-and-static-files }
+ 
+ テンプレート内で `url_for()` を使用し、例えば `name="static"` でマウントした `StaticFiles` に対して利用できます。
+diff --git a/docs/ja/docs/async.md b/docs/ja/docs/async.md
+index 6c4a85cf3d669..4143159ae1c40 100644
+--- a/docs/ja/docs/async.md
++++ b/docs/ja/docs/async.md
+@@ -15,7 +15,7 @@ results = await some_library()
+ *path operation 関数*は次のように `async def` で宣言します:
+ 
+ ```Python hl_lines="2"
+-@app.get('/')
++@app.get("/")
+ async def read_results():
+     results = await some_library()
+     return results
+@@ -32,7 +32,7 @@ async def read_results():
+ データベース、API、ファイルシステムなどと通信しつつ `await` の使用をサポートしていないサードパーティライブラリ (現在のところ多くのデータベースライブラリが該当します) を使っている場合、*path operation 関数*は通常どおり `def` で宣言してください:
+ 
+ ```Python hl_lines="2"
+-@app.get('/')
++@app.get("/")
+ def results():
+     results = some_library()
+     return results
+@@ -129,7 +129,7 @@ def results():
+ 
+ <img src="/img/async/concurrent-burgers/concurrent-burgers-05.png" class="illustration">
+ 
+-時々カウンターの表示を見て、自分の番号になっているか確認します。
++好きな人と話しながら待つ間、時々カウンターの表示を見て、自分の番号になっているか確認します。
+ 
+ やがてあなたの番になります。カウンターに行き、ハンバーガーを受け取り、テーブルに戻ります。
+ 
+@@ -155,7 +155,7 @@ def results():
+ 
+ しかし、ハンバーガーはまだ出来上がっていないので、レジ係とのやり取りは「一時停止」⏸ になります。ハンバーガーができるまで待つ 🕙 必要があるからです。
+ 
+-ただし、番号札を持ってカウンターから離れテーブルに座れば、注意を好きな人に切り替え 🔀、「その作業」⏯ 🤓 に取り組めます。好きな人といちゃつくという、とても「生産的」🤓 なことがまたできます。
++ただし、番号札を持ってカウンターから離れテーブルに座れば、注意を好きな人に切り替え 🔀、「その作業」⏯ 🤓 に取り組めます。好きな人といちゃつくという、とても「生産的」なことがまたできます 😍。
+ 
+ レジ係 💁 がカウンターの表示にあなたの番号を出して「ハンバーガーができました」と知らせても、あなたは表示が切り替わった瞬間に飛び跳ねたりしません。自分の番号札があり、他の人にもそれぞれ番号札があるので、ハンバーガーを盗られることはないと知っているからです。
+ 
+@@ -169,13 +169,13 @@ def results():
+ 
+ あなたは好きな人と「並列」ファストフードを買いに行きます。
+ 
+-複数のレジ係 (例えば 8 人) が同時に料理人でもあり、前の人たちの注文を受けています。
++複数のレジ係 (例えば 8 人) が同時に料理人でもあり、前の人たちの注文を受ける間、あなたは列に並びます。
+ 
+ 8 人のレジ係はそれぞれ、次の注文を取る前にすぐに調理に取りかかるため、あなたの前の人たちはカウンターを離れず、ハンバーガーができるのを待っています。
+ 
+ <img src="/img/async/parallel-burgers/parallel-burgers-01.png" class="illustration">
+ 
+-ようやくあなたの番になり、好きな人と自分のために豪華なハンバーガーを 2 つ注文します。
++ようやくあなたの番になり、好きな人と自分のためにとても豪華なハンバーガーを 2 つ注文します。
+ 
+ 支払いをします 💸。
+ 
+@@ -343,7 +343,7 @@ burgers = get_burgers(2)
+ そのため、`await` で呼べると謳っているライブラリを使っている場合は、それを使う *path operation 関数* を `async def` で作る必要があります。例えば:
+ 
+ ```Python hl_lines="2-3"
+-@app.get('/burgers')
++@app.get("/burgers")
+ async def read_burgers():
+     burgers = await get_burgers(2)
+     return burgers
+@@ -359,7 +359,7 @@ async def read_burgers():
+ 
+ **FastAPI** を使っている場合は心配ありません。その「最初の」関数は *path operation 関数* で、FastAPI が適切に実行してくれます。
+ 
+-しかし、FastAPI を使わずに `async` / `await` を使いたい場合もあります。
++しかし、FastAPI を使わずに `async` / `await` を使いたい場合も、それは可能です。
+ 
+ ### 自分で async コードを書く { #write-your-own-async-code }
+ 
+diff --git a/docs/ja/docs/features.md b/docs/ja/docs/features.md
+index bb4871c4f654a..c9c084da296ac 100644
+--- a/docs/ja/docs/features.md
++++ b/docs/ja/docs/features.md
+@@ -17,7 +17,7 @@
+ 
+ * [**Swagger UI**](https://github.com/swagger-api/swagger-ui)。インタラクティブに探索しつつ、ブラウザから直接 API を呼び出してテストできます。
+ 
+-![Swagger UI interaction](https://fastapi.tiangolo.com/img/index/index-03-swagger-02.png)
++![Swagger UI の操作](https://fastapi.tiangolo.com/img/index/index-03-swagger-02.png)
+ 
+ * [**ReDoc**](https://github.com/Redocly/redoc) による代替の API ドキュメント。
+ 
+@@ -36,6 +36,7 @@ from datetime import date
+ 
+ from pydantic import BaseModel
+ 
++
+ # 変数を str として宣言
+ # 関数内でエディタの支援を受ける
+ def main(user_id: str):
+@@ -85,11 +86,11 @@ Python 開発者調査では、[最もよく使われる機能の 1 つが「オ
+ 
+ * [Visual Studio Code](https://code.visualstudio.com/) の場合:
+ 
+-![editor support](https://fastapi.tiangolo.com/img/vscode-completion.png)
++![エディタのサポート](https://fastapi.tiangolo.com/img/vscode-completion.png)
+ 
+ * [PyCharm](https://www.jetbrains.com/pycharm/) の場合:
+ 
+-![editor support](https://fastapi.tiangolo.com/img/pycharm-completion.png)
++![エディタのサポート](https://fastapi.tiangolo.com/img/pycharm-completion.png)
+ 
+ 以前は不可能だと思っていたコードでも補完が得られます。例えば、リクエストから届く（ネストされている可能性のある）JSON ボディ内の `price` キーなどです。
+ 
+diff --git a/docs/ja/docs/index.md b/docs/ja/docs/index.md
+index ac1e3383cf361..900c5e5a78c43 100644
+--- a/docs/ja/docs/index.md
++++ b/docs/ja/docs/index.md
+@@ -17,16 +17,16 @@ include_yaml:
+ </p>
+ <p align="center">
+ <a href="https://github.com/fastapi/fastapi/actions?query=workflow%3ATest+event%3Apush+branch%3Amaster">
+-    <img src="https://github.com/fastapi/fastapi/actions/workflows/test.yml/badge.svg?event=push&branch=master" alt="Test">
++    <img src="https://github.com/fastapi/fastapi/actions/workflows/test.yml/badge.svg?event=push&branch=master" alt="テスト">
+ </a>
+ <a href="https://coverage-badge.samuelcolvin.workers.dev/redirect/fastapi/fastapi">
+-    <img src="https://coverage-badge.samuelcolvin.workers.dev/fastapi/fastapi.svg" alt="Coverage">
++    <img src="https://coverage-badge.samuelcolvin.workers.dev/fastapi/fastapi.svg" alt="カバレッジ">
+ </a>
+ <a href="https://pypi.org/project/fastapi">
+-    <img src="https://img.shields.io/pypi/v/fastapi?color=%2334D058&label=pypi%20package" alt="Package version">
++    <img src="https://img.shields.io/pypi/v/fastapi?color=%2334D058&label=pypi%20package" alt="パッケージバージョン">
+ </a>
+ <a href="https://pypi.org/project/fastapi">
+-    <img src="https://img.shields.io/pypi/pyversions/fastapi.svg?color=%2334D058" alt="Supported Python versions">
++    <img src="https://img.shields.io/pypi/pyversions/fastapi.svg?color=%2334D058" alt="対応する Python バージョン">
+ </a>
+ </p>
+ 
+@@ -45,7 +45,7 @@ FastAPI は、Python の標準である型ヒントに基づいて Python で AP
+ * **高速**: **NodeJS** や **Go** 並みのとても高いパフォーマンス（Starlette と Pydantic のおかげです）。 [利用可能な最も高速な Python フレームワークの一つです](#performance)。
+ * **高速なコーディング**: 開発速度を約 200%〜300% 向上させます。*
+ * **少ないバグ**: 開発者起因のヒューマンエラーを約 40% 削減します。*
+-* **直感的**: 素晴らしいエディタサポート。<dfn title="別名: auto-complete、autocompletion、IntelliSense">補完</dfn> があらゆる場所で使えます。デバッグ時間を削減します。
++* **直感的**: 素晴らしいエディタサポート。<dfn title="別名: 自動補完、IntelliSense">補完</dfn> があらゆる場所で使えます。デバッグ時間を削減します。
+ * **簡単**: 簡単に利用・習得できるようにデザインされています。ドキュメントを読む時間を削減します。
+ * **短い**: コードの重複を最小限にします。各パラメータ宣言から複数の機能を得られます。バグも減ります。
+ * **堅牢性**: 自動対話型ドキュメントにより、本番環境向けのコードが得られます。
+@@ -89,7 +89,7 @@ FastAPI は、Python の標準である型ヒントに基づいて Python で AP
+ 
+ <!-- only-mkdocs -->
+ <div class="fastapi-opinions" data-fastapi-opinions>
+-  <div class="fastapi-opinions__tabs" role="tablist" aria-label="Companies using FastAPI">
++  <div class="fastapi-opinions__tabs" role="tablist" aria-label="FastAPI を使用している企業">
+     <button class="fastapi-opinions__tab" role="tab" type="button" id="fo-tab-microsoft" aria-controls="fo-panel-microsoft" aria-selected="true" tabindex="0">
+       <span class="fastapi-opinions__mark"><img src="/img/logos/microsoft.svg" alt="Microsoft" loading="lazy"></span>
+     </button>
+@@ -106,46 +106,46 @@ FastAPI は、Python の標準である型ヒントに基づいて Python で AP
+ 
+   <div class="fastapi-opinions__panel" id="fo-panel-microsoft" role="tabpanel" aria-labelledby="fo-tab-microsoft" tabindex="0">
+     <blockquote class="fastapi-opinions__quote">「最近は <strong>FastAPI</strong> をたくさん使っています。実際、私のチームの <strong>Microsoft の ML サービス</strong> 全てで使用する予定です。そのいくつかはコアな <strong>Windows</strong> 製品や <strong>Office</strong> 製品に統合されつつあります。」</blockquote>
+-    <div class="fastapi-opinions__attr">— Kabir Khan, <strong>Microsoft</strong> <a href="https://github.com/fastapi/fastapi/pull/26">(ref)</a></div>
++    <div class="fastapi-opinions__attr">— Kabir Khan, <strong>Microsoft</strong> <a href="https://github.com/fastapi/fastapi/pull/26">(参照)</a></div>
+   </div>
+   <div class="fastapi-opinions__panel" id="fo-panel-uber" role="tabpanel" aria-labelledby="fo-tab-uber" tabindex="0" hidden>
+-    <blockquote class="fastapi-opinions__quote">「<strong>FastAPI</strong> ライブラリを採用し、クエリで <strong>予測値</strong> を取得できる <strong>REST</strong> サーバを構築しました。」<em>[for Ludwig]</em></blockquote>
+-    <div class="fastapi-opinions__attr">— Piero Molino, Yaroslav Dudin, Sai Sumanth Miryala, <strong>Uber</strong> <a href="https://www.uber.com/us/en/blog/ludwig-v0-2/">(ref)</a></div>
++    <blockquote class="fastapi-opinions__quote">「<strong>FastAPI</strong> ライブラリを採用し、クエリで <strong>予測値</strong> を取得できる <strong>REST</strong> サーバを構築しました。」<em>[Ludwig 向け]</em></blockquote>
++    <div class="fastapi-opinions__attr">— Piero Molino, Yaroslav Dudin, Sai Sumanth Miryala, <strong>Uber</strong> <a href="https://www.uber.com/us/en/blog/ludwig-v0-2/">(参照)</a></div>
+   </div>
+   <div class="fastapi-opinions__panel" id="fo-panel-netflix" role="tabpanel" aria-labelledby="fo-tab-netflix" tabindex="0" hidden>
+-    <blockquote class="fastapi-opinions__quote">「<strong>Netflix</strong> は、私たちの <strong>危機管理</strong> オーケストレーションフレームワーク、<strong>Dispatch</strong> のオープンソースリリースを発表できることをうれしく思います！」<em>[built with FastAPI]</em></blockquote>
+-    <div class="fastapi-opinions__attr">— Kevin Glisson, Marc Vilanova, Forest Monsen, <strong>Netflix</strong> <a href="https://netflixtechblog.com/introducing-dispatch-da4b8a2a8072">(ref)</a></div>
++    <blockquote class="fastapi-opinions__quote">「<strong>Netflix</strong> は、私たちの <strong>危機管理</strong> オーケストレーションフレームワーク、<strong>Dispatch</strong> のオープンソースリリースを発表できることをうれしく思います！」<em>[FastAPI で構築]</em></blockquote>
++    <div class="fastapi-opinions__attr">— Kevin Glisson, Marc Vilanova, Forest Monsen, <strong>Netflix</strong> <a href="https://netflixtechblog.com/introducing-dispatch-da4b8a2a8072">(参照)</a></div>
+   </div>
+   <div class="fastapi-opinions__panel" id="fo-panel-cisco" role="tabpanel" aria-labelledby="fo-tab-cisco" tabindex="0" hidden>
+     <blockquote class="fastapi-opinions__quote">「本番の Python API を構築したい方には、<strong>FastAPI</strong> を強くおすすめします。<strong>美しく設計</strong>され、<strong>使いやすく</strong>、<strong>高いスケーラビリティ</strong>があります。私たちの API ファースト開発戦略の <strong>主要コンポーネント</strong> となりました。」</blockquote>
+-    <div class="fastapi-opinions__attr">— Deon Pillsbury, <strong>Cisco</strong> <a href="https://www.linkedin.com/posts/deonpillsbury_cisco-cx-python-activity-6963242628536487936-trAp/">(ref)</a></div>
++    <div class="fastapi-opinions__attr">— Deon Pillsbury, <strong>Cisco</strong> <a href="https://www.linkedin.com/posts/deonpillsbury_cisco-cx-python-activity-6963242628536487936-trAp/">(参照)</a></div>
+   </div>
+ </div>
+ <!-- /only-mkdocs -->
+ 
+ <div class="only-github" markdown="1">
+ 
+-"_[...] 最近 **FastAPI** をたくさん使っています。 [...] 実際に私のチームの全ての **Microsoft の ML サービス** で使用する予定です。 そのうちのいくつかのコアな **Windows** 製品と **Office** 製品に統合されつつあります。_"
++「_[...] 最近 **FastAPI** をたくさん使っています。 [...] 実際に私のチームの全ての **Microsoft の ML サービス** で使用する予定です。 そのいくつかはコアな **Windows** 製品や **Office** 製品に統合されつつあります。_」
+ 
+-<div style="text-align: right; margin-right: 10%;">Kabir Khan - <strong>Microsoft</strong> <a href="https://github.com/fastapi/fastapi/pull/26"><small>(ref)</small></a></div>
++<div style="text-align: right; margin-right: 10%;">Kabir Khan - <strong>Microsoft</strong> <a href="https://github.com/fastapi/fastapi/pull/26"><small>(参照)</small></a></div>
+ 
+ ---
+ 
+-"_FastAPIライブラリを採用し、クエリで **予測値** を取得できる **REST** サーバを構築しました。 [for Ludwig]_"
++「_**FastAPI** ライブラリを採用し、クエリで **予測値** を取得できる **REST** サーバを構築しました。 [Ludwig 向け]_」
+ 
+-<div style="text-align: right; margin-right: 10%;">Piero Molino, Yaroslav Dudin, and Sai Sumanth Miryala - <strong>Uber</strong> <a href="https://www.uber.com/us/en/blog/ludwig-v0-2/"><small>(ref)</small></a></div>
++<div style="text-align: right; margin-right: 10%;">Piero Molino, Yaroslav Dudin, and Sai Sumanth Miryala - <strong>Uber</strong> <a href="https://www.uber.com/us/en/blog/ludwig-v0-2/"><small>(参照)</small></a></div>
+ 
+ ---
+ 
+-"_**Netflix** は、**危機管理**オーケストレーションフレームワーク、**Dispatch** のオープンソースリリースを発表できることをうれしく思います。 [built with **FastAPI**]_"
++「_**Netflix** は、私たちの **危機管理**オーケストレーションフレームワーク、**Dispatch** のオープンソースリリースを発表できることをうれしく思います。 [**FastAPI** で構築]_」
+ 
+-<div style="text-align: right; margin-right: 10%;">Kevin Glisson, Marc Vilanova, Forest Monsen - <strong>Netflix</strong> <a href="https://netflixtechblog.com/introducing-dispatch-da4b8a2a8072"><small>(ref)</small></a></div>
++<div style="text-align: right; margin-right: 10%;">Kevin Glisson, Marc Vilanova, Forest Monsen - <strong>Netflix</strong> <a href="https://netflixtechblog.com/introducing-dispatch-da4b8a2a8072"><small>(参照)</small></a></div>
+ 
+ ---
+ 
+-"_本番運用の Python API を構築したい方には、**FastAPI** を強くおすすめします。**美しく設計**されており、**使いやすく**、**高いスケーラビリティ**があります。私たちの API ファースト開発戦略の **主要コンポーネント** となり、Virtual TAC Engineer などの多くの自動化やサービスを推進しています。_"
++「_本番運用の Python API を構築したい方には、**FastAPI** を強くおすすめします。**美しく設計**されており、**使いやすく**、**高いスケーラビリティ**があります。私たちの API ファースト開発戦略の **主要コンポーネント** となり、Virtual TAC Engineer などの多くの自動化やサービスを推進しています。_」
+ 
+-<div style="text-align: right; margin-right: 10%;">Deon Pillsbury - <strong>Cisco</strong> <a href="https://www.linkedin.com/posts/deonpillsbury_cisco-cx-python-activity-6963242628536487936-trAp/"><small>(ref)</small></a></div>
++<div style="text-align: right; margin-right: 10%;">Deon Pillsbury - <strong>Cisco</strong> <a href="https://www.linkedin.com/posts/deonpillsbury_cisco-cx-python-activity-6963242628536487936-trAp/"><small>(参照)</small></a></div>
+ 
+ ---
+ 
+@@ -155,7 +155,7 @@ FastAPI は、Python の標準である型ヒントに基づいて Python で AP
+ 
+ 2025 年末に公開された [FastAPI ミニドキュメンタリー](https://www.youtube.com/watch?v=mpR8ngthqiE)があります。オンラインで視聴できます:
+ 
+-<a class="fastapi-feature-banner" href="https://www.youtube.com/watch?v=mpR8ngthqiE"><img src="https://fastapi.tiangolo.com/img/fastapi-documentary.jpg" alt="FastAPI Mini Documentary"></a>
++<a class="fastapi-feature-banner" href="https://www.youtube.com/watch?v=mpR8ngthqiE"><img src="https://fastapi.tiangolo.com/img/fastapi-documentary.jpg" alt="FastAPI ミニドキュメンタリー"></a>
+ 
+ ## **Typer**、CLI 版 FastAPI { #typer-the-fastapi-of-clis }
+ 
+@@ -235,7 +235,7 @@ async def read_item(item_id: int, q: str | None = None):
+ 
+ **注**:
+ 
+-わからない場合は、_「In a hurry?」_ セクションの [ドキュメントの `async` と `await`](https://fastapi.tiangolo.com/ja/async/#in-a-hurry) を確認してください。
++わからない場合は、_「急いでいますか？」_ セクションの [ドキュメントの `async` と `await`](https://fastapi.tiangolo.com/ja/async/#in-a-hurry) を確認してください。
+ 
+ </details>
+ 
+@@ -277,7 +277,7 @@ INFO:     Application startup complete.
+ 
+ デフォルトでは、`fastapi dev` はローカル開発向けに自動リロードを有効にして起動します。
+ 
+-詳しくは [FastAPI CLI docs](https://fastapi.tiangolo.com/ja/fastapi-cli/) を参照してください。
++詳しくは [FastAPI CLI ドキュメント](https://fastapi.tiangolo.com/ja/fastapi-cli/) を参照してください。
+ 
+ </details>
+ 
+@@ -360,11 +360,11 @@ def update_item(item_id: int, item: Item):
+ 
+ * 「Try it out」ボタンをクリックします。パラメータを入力して API と直接やりとりできます。
+ 
+-![Swagger UI interaction](https://fastapi.tiangolo.com/img/index/index-04-swagger-03.png)
++![Swagger UI での操作](https://fastapi.tiangolo.com/img/index/index-04-swagger-03.png)
+ 
+ * 次に、「Execute」ボタンをクリックします。ユーザーインターフェースは API と通信し、パラメータを送信し、結果を取得して画面に表示します。
+ 
+-![Swagger UI interaction](https://fastapi.tiangolo.com/img/index/index-05-swagger-04.png)
++![Swagger UI での操作](https://fastapi.tiangolo.com/img/index/index-05-swagger-04.png)
+ 
+ ### 代替 API ドキュメントのアップグレード { #alternative-api-docs-upgrade }
+ 
+@@ -404,7 +404,7 @@ item: Item
+ * データの検証:
+     * データが無効な場合に自動で明確なエラーを返します。
+     * 深い入れ子になった JSON オブジェクトでも検証が可能です。
+-* 入力データの <dfn title="別名: serialization、parsing、marshalling">変換</dfn>: ネットワークから Python のデータや型へ。以下から読み取ります:
++* 入力データの <dfn title="別名: シリアライズ、パース、マーシャリング">変換</dfn>: ネットワークから Python のデータや型へ。以下から読み取ります:
+     * JSON。
+     * パスパラメータ。
+     * クエリパラメータ。
+@@ -412,7 +412,7 @@ item: Item
+     * ヘッダー。
+     * フォーム。
+     * ファイル。
+-* 出力データの <dfn title="別名: serialization、parsing、marshalling">変換</dfn>: Python のデータや型からネットワークデータへ（JSON として）変換します:
++* 出力データの <dfn title="別名: シリアライズ、パース、マーシャリング">変換</dfn>: Python のデータや型からネットワークデータへ（JSON として）変換します:
+     * Python の型（`str`、`int`、`float`、`bool`、`list` など）の変換。
+     * `datetime` オブジェクト。
+     * `UUID` オブジェクト。
+@@ -475,7 +475,7 @@ item: Item
+ 
+ * **ヘッダー**、**Cookie**、**フォームフィールド**、**ファイル**など、他のさまざまな場所からの **パラメータ** 宣言。
+ * `maximum_length` や `regex` のような **検証制約** を設定する方法。
+-* 非常に強力で使いやすい **<dfn title="別名: components、resources、providers、services、injectables">依存性注入</dfn>** システム。
++* 非常に強力で使いやすい **<dfn title="別名: コンポーネント、リソース、プロバイダ、サービス、注入可能なオブジェクト">依存性注入</dfn>** システム。
+ * **JWT トークン**を用いた **OAuth2** や **HTTP Basic** 認証のサポートを含む、セキュリティと認証。
+ * **深くネストされた JSON モデル**を宣言するための、より高度な（しかし同様に簡単な）手法（Pydantic のおかげです）。
+ * [Strawberry](https://strawberry.rocks) および他のライブラリによる **GraphQL** 統合。
+@@ -483,7 +483,7 @@ item: Item
+     * **WebSockets**
+     * HTTPX と `pytest` に基づく極めて簡単なテスト
+     * **CORS**
+-    * **Cookie Sessions**
++    * **Cookie セッション**
+     * ...などなど。
+ 
+ ### アプリをデプロイ（任意） { #deploy-your-app-optional }
+@@ -528,7 +528,7 @@ FastAPI はオープンソースであり、標準に基づいています。選
+ 
+ 独立した TechEmpower のベンチマークでは、Uvicorn で動作する **FastAPI** アプリケーションが、[利用可能な最も高速な Python フレームワークの一つ](https://www.techempower.com/benchmarks/#section=test&runid=7464e520-0dc2-473d-bd34-dbdfd7e85911&hw=ph&test=query&l=zijzen-7)であり、Starlette と Uvicorn（FastAPI で内部的に使用されています）にのみ下回っていると示されています。（*）
+ 
+-詳細は [Benchmarks](https://fastapi.tiangolo.com/ja/benchmarks/) セクションをご覧ください。
++詳細は [ベンチマーク](https://fastapi.tiangolo.com/ja/benchmarks/) セクションをご覧ください。
+ 
+ ## 依存関係 { #dependencies }
+ 
+@@ -544,9 +544,9 @@ Pydantic によって使用されるもの:
+ 
+ Starlette によって使用されるもの:
+ 
+-* [`httpx`](https://www.python-httpx.org) - `TestClient` を使用したい場合に必要です。
++* [`httpx2`](https://pydantic.dev/docs/httpx2/)（または `httpx`） - `TestClient` によって使用されます。
+ * [`jinja2`](https://jinja.palletsprojects.com) - デフォルトのテンプレート設定を使用したい場合に必要です。
+-* [`python-multipart`](https://github.com/Kludex/python-multipart) - `request.form()` とともに、フォームの <dfn title="HTTP リクエストから届く文字列を Python データに変換すること">「parsing」</dfn> をサポートしたい場合に必要です。
++* [`python-multipart`](https://github.com/Kludex/python-multipart) - `request.form()` とともに、フォームの <dfn title="HTTP リクエストから届く文字列を Python データに変換すること">「パース」</dfn> をサポートしたい場合に必要です。
+ 
+ FastAPI によって使用されるもの:
+ 
+diff --git a/docs/ja/docs/tutorial/bigger-applications.md b/docs/ja/docs/tutorial/bigger-applications.md
+index ebed896f3d803..7b731aa19cfa6 100644
+--- a/docs/ja/docs/tutorial/bigger-applications.md
++++ b/docs/ja/docs/tutorial/bigger-applications.md
+@@ -123,7 +123,7 @@ from app.routers import items
+ 
+ この例を簡単にするために架空のヘッダーを使っています。
+ 
+-しかし実際には、組み込みの [Security utilities](security/index.md) を使う方が良い結果になります。
++しかし実際には、組み込みの [セキュリティユーティリティ](security/index.md) を使う方が良い結果になります。
+ 
+ ///
+ 
+@@ -155,8 +155,7 @@ from app.routers import items
+ 
+ ```Python hl_lines="1"
+ @router.get("/{item_id}")
+-async def read_item(item_id: str):
+-    ...
++async def read_item(item_id: str): ...
+ ```
+ 
+ ...prefix の末尾に `/` を含めてはいけません。
+@@ -492,7 +491,7 @@ $ uv run fastapi dev app/main.py
+ 
+ しかし、そのたびに `fastapi` コマンドを呼ぶ際、正しいパスを渡すのを忘れないようにする必要があります。
+ 
+-さらに、[VS Code Extension](../editor-support.md) や [FastAPI Cloud](https://fastapicloud.com) など、他のツールが見つけられない場合があります。そのため、`pyproject.toml` の `entrypoint` を使うことを推奨します。
++さらに、[VS Code 拡張機能](../editor-support.md) や [FastAPI Cloud](https://fastapicloud.com) など、他のツールが見つけられない場合があります。そのため、`pyproject.toml` の `entrypoint` を使うことを推奨します。
+ 
+ ///
+ 
+diff --git a/docs/ja/docs/tutorial/body-fields.md b/docs/ja/docs/tutorial/body-fields.md
+index 234c99d529b23..46dbf34b586f7 100644
+--- a/docs/ja/docs/tutorial/body-fields.md
++++ b/docs/ja/docs/tutorial/body-fields.md
+@@ -25,11 +25,11 @@
+ 
+ /// note | 技術詳細
+ 
+-実際には次に見る`Query`や`Path`などは、共通の`Param`クラスのサブクラスのオブジェクトを作成しますが、それ自体はPydanticの`FieldInfo`クラスのサブクラスです。
++実際には次に見る`Query`や`Path`などは、共通の`Param`クラスのサブクラスのオブジェクトを作成しますが、`Param`自体はPydanticの`FieldInfo`クラスのサブクラスです。
+ 
+ また、Pydanticの`Field`は`FieldInfo`のインスタンスも返します。
+ 
+-`Body`は`FieldInfo`のサブクラスのオブジェクトを直接返すこともできます。そして、他にも`Body`クラスのサブクラスであるものがあります。
++`Body`も`FieldInfo`のサブクラスのオブジェクトを直接返します。そして、後で見るものの中には、他にも`Body`クラスのサブクラスであるものがあります。
+ 
+ `fastapi`から`Query`や`Path`などをインポートする場合、これらは実際には特殊なクラスを返す関数であることに注意してください。
+ 
+@@ -43,13 +43,13 @@
+ 
+ ## 追加情報の追加 { #add-extra-information }
+ 
+-追加情報は`Field`や`Query`、`Body`などで宣言することができます。そしてそれは生成されたJSONスキーマに含まれます。
++追加情報は`Field`や`Query`、`Body`などの`json_schema_extra`で宣言することができます。そしてそれは生成されたJSONスキーマに含まれます。
+ 
+-後に例を用いて宣言を学ぶ際に、追加情報を追加する方法を学べます。
++後にドキュメントで例の宣言について学ぶ際に、追加情報を追加する方法を詳しく学べます。
+ 
+ /// warning | 注意
+ 
+-`Field`に渡された追加のキーは、結果として生成されるアプリケーションのOpenAPIスキーマにも含まれます。
++`json_schema_extra`に渡された追加のキーは、結果として生成されるアプリケーションのOpenAPIスキーマにも含まれます。
+ これらのキーは必ずしもOpenAPI仕様の一部であるとは限らないため、例えば[OpenAPI validator](https://validator.swagger.io/)などの一部のOpenAPIツールは、生成されたスキーマでは動作しない場合があります。
+ 
+ ///
+@@ -58,4 +58,4 @@
+ 
+ Pydanticの`Field`を使用して、モデルの属性に追加のバリデーションやメタデータを宣言することができます。
+ 
+-追加のキーワード引数を使用して、追加のJSONスキーマのメタデータを渡すこともできます。
++`json_schema_extra`を使用して、追加のJSONスキーマのメタデータを渡すこともできます。
+diff --git a/docs/ja/docs/tutorial/cookie-param-models.md b/docs/ja/docs/tutorial/cookie-param-models.md
+index a90ffdbb727d4..d8d274d0d259e 100644
+--- a/docs/ja/docs/tutorial/cookie-param-models.md
++++ b/docs/ja/docs/tutorial/cookie-param-models.md
+@@ -71,6 +71,22 @@ Pydanticのモデルの Configuration を利用して、 `extra` フィールド
+ }
+ ```
+ 
++## パラメータモデルの組み合わせ { #combine-parameter-models }
++
++複数のクッキーパラメータモデルを、個別のクッキーパラメータや依存関係と組み合わせることができます。[クエリパラメータモデル](query-param-models.md#combine-parameter-models)で説明されているように、各モデルは独立して抽出・バリデーションされます。
++
++各モデルの `extra` 設定は、他のモデルや依存関係で宣言されたものを含め、すべてのクッキーパラメータに適用されます。`extra="forbid"` の場合、そのモデルに含まれないクッキーはすべて拒否されます。`extra="allow"` の場合、それらのクッキーはモデルの追加フィールドとして含まれます。
++
++## 任意のクッキーパラメータモデル { #optional-cookie-parameter-models }
++
++クッキーパラメータモデルに `| None` とデフォルト値 `None` を指定して宣言すると、グループを任意にできます。
++
++{* ../../docs_src/cookie_param_models/tutorial003_an_py310.py hl[15] *}
++
++`theme` も `locale` も送信されない場合、`preferences` は `None` になります。どちらかが送信されると、FastAPIはモデルをバリデーションし、両方のフィールドを必須とします。
++
++デフォルト値、追加フィールド、OpenAPIについては、[任意のクエリパラメータモデル](query-param-models.md#optional-query-parameter-models)と同じルールが適用されます。
++
+ ## まとめ { #summary }
+ 
+ **FastAPI**では、<dfn title="帰る前に最後のクッキーをどうぞ。🍪">**クッキー**</dfn>を宣言するために、**Pydanticモデル**を使用できます。😎
+diff --git a/docs/ja/docs/tutorial/dependencies/sub-dependencies.md b/docs/ja/docs/tutorial/dependencies/sub-dependencies.md
+index 5d6533b11d357..0eebc50b3bb0a 100644
+--- a/docs/ja/docs/tutorial/dependencies/sub-dependencies.md
++++ b/docs/ja/docs/tutorial/dependencies/sub-dependencies.md
+@@ -64,8 +64,10 @@ query_extractor --> query_or_cookie_extractor --> read_query
+ 
+ //// tab | Python 3.10+
+ 
+-```Python hl_lines="1"
+-async def needy_dependency(fresh_value: Annotated[str, Depends(get_value, use_cache=False)]):
++```Python hl_lines="2"
++async def needy_dependency(
++    fresh_value: Annotated[str, Depends(get_value, use_cache=False)],
++):
+     return {"fresh_value": fresh_value}
+ ```
+ 
+@@ -100,6 +102,6 @@ async def needy_dependency(fresh_value: str = Depends(get_value, use_cache=False
+ 
+ しかし、**security** についての章で、それがどれほど有用であるかがわかるでしょう。
+ 
+-そして、あなたを救うコードの量もみることになるでしょう。
++そして、どれほど多くのコードを省けるかもわかるでしょう。
+ 
+ ///
+diff --git a/docs/ja/docs/tutorial/extra-models.md b/docs/ja/docs/tutorial/extra-models.md
+index 1d64e95899410..42378471f240e 100644
+--- a/docs/ja/docs/tutorial/extra-models.md
++++ b/docs/ja/docs/tutorial/extra-models.md
+@@ -4,7 +4,7 @@
+ 
+ これはユーザーモデルの場合は特にそうです。なぜなら:
+ 
+-* **入力モデル** にはパスワードが必要です。
++* **入力モデル** にはパスワードを持たせられる必要があります。
+ * **出力モデル**はパスワードをもつべきではありません。
+ * **データベースモデル**はおそらくハッシュ化されたパスワードが必要になるでしょう。
+ 
+@@ -54,10 +54,10 @@ print(user_dict)
+ 
+ ```Python
+ {
+-    'username': 'john',
+-    'password': 'secret',
+-    'email': 'john.doe@example.com',
+-    'full_name': None,
++    "username": "john",
++    "password": "secret",
++    "email": "john.doe@example.com",
++    "full_name": None,
+ }
+ ```
+ 
+@@ -86,10 +86,10 @@ UserInDB(
+ 
+ ```Python
+ UserInDB(
+-    username = user_dict["username"],
+-    password = user_dict["password"],
+-    email = user_dict["email"],
+-    full_name = user_dict["full_name"],
++    username=user_dict["username"],
++    password=user_dict["password"],
++    email=user_dict["email"],
++    full_name=user_dict["full_name"],
+ )
+ ```
+ 
+@@ -108,7 +108,7 @@ UserInDB(**user_dict)
+ UserInDB(**user_in.model_dump())
+ ```
+ 
+-...なぜなら`user_in.model_dump()`は`dict`であり、`**`を付与して`UserInDB`を渡してPythonに「展開」させているからです。
++...なぜなら`user_in.model_dump()`は`dict`であり、`**`を付与して`UserInDB`に渡してPythonに「展開」させているからです。
+ 
+ そこで、別のPydanticモデルのデータからPydanticモデルを取得します。
+ 
+@@ -124,11 +124,11 @@ UserInDB(**user_in.model_dump(), hashed_password=hashed_password)
+ 
+ ```Python
+ UserInDB(
+-    username = user_dict["username"],
+-    password = user_dict["password"],
+-    email = user_dict["email"],
+-    full_name = user_dict["full_name"],
+-    hashed_password = hashed_password,
++    username=user_dict["username"],
++    password=user_dict["password"],
++    email=user_dict["email"],
++    full_name=user_dict["full_name"],
++    hashed_password=hashed_password,
+ )
+ ```
+ 
+@@ -144,7 +144,7 @@ UserInDB(
+ 
+ コードの重複が増えると、バグやセキュリティの問題、コードの非同期化問題（ある場所では更新しても他の場所では更新されない場合）などが発生する可能性が高くなります。
+ 
+-そして、これらのモデルは全てのデータを共有し、属性名や型を重複させています。
++そして、これらのモデルは全て多くのデータを共有し、属性名や型を重複させています。
+ 
+ もっと良い方法があります。
+ 
+diff --git a/docs/ja/docs/tutorial/header-param-models.md b/docs/ja/docs/tutorial/header-param-models.md
+index e1e102c87e76d..862f6af2c1a44 100644
+--- a/docs/ja/docs/tutorial/header-param-models.md
++++ b/docs/ja/docs/tutorial/header-param-models.md
+@@ -67,6 +67,26 @@ Pydantic のモデル設定で `extra` フィールドを `forbid` にして禁
+ 
+ ///
+ 
++## パラメータモデルの組み合わせ { #combine-parameter-models }
++
++複数のヘッダーパラメータモデルを、個別のヘッダーパラメータや依存関係と組み合わせることができます。[クエリパラメータのモデル](query-param-models.md#combine-parameter-models)で説明されているように、各モデルの抽出とバリデーションは独立して行われます。
++
++各モデルの `extra` 設定は、他のモデルや依存関係で宣言されたものも含め、すべてのヘッダーパラメータに適用されます。`extra="forbid"` の場合、そのモデルに含まれないヘッダーはすべて拒否されます。`extra="allow"` の場合、それらのヘッダーはモデルの追加フィールドとして含まれます。
++
++各モデルは、リクエストの読み取り時と OpenAPI の生成時の両方で、独自の `Header(convert_underscores=...)` 設定を使用します。明示的なフィールドエイリアスは、そのままヘッダー名として扱われます。
++
++## オプショナルなヘッダーパラメータモデル { #optional-header-parameter-models }
++
++ヘッダーパラメータモデルを `| None` とデフォルト値 `None` で宣言すると、グループ全体を省略可能にできます。
++
++{* ../../docs_src/header_param_models/tutorial004_an_py310.py hl[15] *}
++
++`x-client-name` も `x-client-version` も送信されない場合、`client` は `None` になります。どちらかが送信されると、FastAPI はモデルをバリデーションし、両方のフィールドを必須とします。
++
++デフォルト値、追加フィールド、OpenAPI には、[オプショナルなクエリパラメータモデル](query-param-models.md#optional-query-parameter-models)と同じルールが適用されます。
++
++`Host` などのヘッダーもモデルの `extra` 設定に従います。`extra="allow"` の場合、宣言されたどちらのフィールドも指定されていなくても、これらのヘッダーによってモデルが存在するものとして扱われます。
++
+ ## まとめ { #summary }
+ 
+ **Pydantic モデル**を使って **FastAPI** で **ヘッダー**を宣言できます。😎
+diff --git a/docs/ja/docs/tutorial/path-params-numeric-validations.md b/docs/ja/docs/tutorial/path-params-numeric-validations.md
+index 1e36e7dd18e8d..c274fa6cde2c6 100644
+--- a/docs/ja/docs/tutorial/path-params-numeric-validations.md
++++ b/docs/ja/docs/tutorial/path-params-numeric-validations.md
+@@ -28,7 +28,7 @@ FastAPI はバージョン 0.95.0 で`Annotated`のサポートを追加し（
+ 
+ /// note | 備考
+ 
+-パスパラメータはパスの一部でなければならないので、常に必須です。`None`で宣言したりデフォルト値を設定したりしても何も影響せず、常に必須のままです。
++パスパラメータはURLパスの一部でなければならないので、常に必須です。型に`None`を追加しても省略可能にはなりません。`Path`で宣言したパラメータにデフォルト値を設定することはできません。
+ 
+ ///
+ 
+@@ -81,7 +81,7 @@ Pythonは「デフォルト」を持つ値を「デフォルト」を持たな
+ 
+ 関数の最初のパラメータとして`*`を渡します。
+ 
+-Pythonはその`*`で何かをすることはありませんが、それ以降のすべてのパラメータがキーワード引数（キーと値のペア）として呼ばれるべきものであると知っているでしょう。それは<abbr title="From: K-ey W-ord Arg-uments - キーワード引数"><code>kwargs</code></abbr>としても知られています。たとえデフォルト値がなくても。
++Pythonはその`*`で何かをすることはありませんが、それ以降のすべてのパラメータがキーワード引数（キーと値のペア）として呼ばれるべきものであると知っているでしょう。それは<abbr title="由来: K-ey W-ord Arg-uments - キーワード引数"><code>kwargs</code></abbr>としても知られています。たとえデフォルト値がなくても。
+ 
+ {* ../../docs_src/path_params_numeric_validations/tutorial003_py310.py hl[7] *}
+ 
+@@ -112,11 +112,11 @@ Pythonはその`*`で何かをすることはありませんが、それ以降
+ 
+ 数値のバリデーションは`float`の値に対しても有効です。
+ 
+-ここで重要になってくるのは<abbr title="greater than – より大きい"><code>gt</code></abbr>だけでなく<abbr title="greater than or equal – 以上"><code>ge</code></abbr>も宣言できることです。これと同様に、例えば、値が`1`より小さくても`0`より大きくなければならないことを要求することができます。
++ここで重要になってくるのは<abbr title="greater than - より大きい"><code>gt</code></abbr>だけでなく<abbr title="greater than or equal - 以上"><code>ge</code></abbr>も宣言できることです。これと同様に、例えば、値が`1`より小さくても`0`より大きくなければならないことを要求することができます。
+ 
+ したがって、`0.5`は有効な値ですが、`0.0`や`0`はそうではありません。
+ 
+-これは<abbr title="less than – より小さい"><code>lt</code></abbr>も同じです。
++これは<abbr title="less than - より小さい"><code>lt</code></abbr>も同じです。
+ 
+ {* ../../docs_src/path_params_numeric_validations/tutorial006_an_py310.py hl[13] *}
+ 
+diff --git a/docs/ja/docs/tutorial/query-param-models.md b/docs/ja/docs/tutorial/query-param-models.md
+index d892a57d22747..7cc5bb379287e 100644
+--- a/docs/ja/docs/tutorial/query-param-models.md
++++ b/docs/ja/docs/tutorial/query-param-models.md
+@@ -57,6 +57,42 @@ https://example.com/items/?limit=10&tool=plumbus
+ }
+ ```
+ 
++## パラメータモデルの組み合わせ { #combine-parameter-models }
++
++複数のクエリパラメータモデルを宣言し、個別のクエリパラメータや依存関係と組み合わせることができます。
++
++{* ../../docs_src/query_param_models/tutorial003_an_py310.py hl[9:15,20:22] *}
++
++リクエストパラメータは同じ階層のままです。
++
++```http
++https://example.com/items/?limit=5&offset=10&tags=red&tags=blue&search=shirt
++```
++
++クエリ文字列に `pagination` や `filters` キーはありません。各モデルは、それぞれのデフォルト値、フィールドバリデータ、モデルバリデータを使って、クエリパラメータを独立して検証します。モデルや個別のパラメータを依存関係で宣言した場合も同様です。
++
++複数のモデルがパラメータ名やエイリアスを共有している場合、各モデルはそのリクエストパラメータを独立して検証します。独立した値には、異なる名前やエイリアスを使用してください。OpenAPIでは、依存関係と共有するパラメータと同様に、共有パラメータは一度だけ記載されるため、共有する宣言では同じ型と制約を記述する必要があります。
++
++各モデルの `extra` 設定は、他のモデルや依存関係で宣言されたものも含め、すべてのクエリパラメータに適用されます。`extra="forbid"` の場合、そのモデルに含まれないパラメータはすべて拒否されます。`extra="allow"` の場合、それらのパラメータはモデルの余分なフィールドとして含まれます。
++
++これは `Header` モデルと `Cookie` モデルでも機能します。
++
++## 任意のクエリパラメータモデル { #optional-query-parameter-models }
++
++クエリパラメータモデルに `| None` とデフォルト値 `None` を指定して宣言すると、そのグループを任意にできます。
++
++{* ../../docs_src/query_param_models/tutorial004_an_py310.py hl[18] *}
++
++`start` も `end` も送信されない場合、`date_range` は `None` になります。どちらかが送信された場合、FastAPIはモデルを検証し、両方のフィールドを必須とします。
++
++デフォルト値なしで `| None` を使用した場合、パラメータは引き続き必須です。
++
++余分なパラメータはモデルの `extra` 設定に従います。無視される余分なパラメータがあっても、モデルが存在するとはみなされません。
++
++OpenAPIでは、グループのフィールドが個別に記載され、任意としてマークされます。
++
++任意の[ヘッダーパラメータモデル](header-param-models.md#optional-header-parameter-models)や[クッキーパラメータモデル](cookie-param-models.md#optional-cookie-parameter-models)も宣言できます。
++
+ ## まとめ { #summary }
+ 
+ **FastAPI**では、**クエリパラメータ**を宣言するために、**Pydanticモデル**を使用できます。😎
+diff --git a/docs/ja/docs/tutorial/query-params-str-validations.md b/docs/ja/docs/tutorial/query-params-str-validations.md
+index 1391505990a39..7713388aa3e5b 100644
+--- a/docs/ja/docs/tutorial/query-params-str-validations.md
++++ b/docs/ja/docs/tutorial/query-params-str-validations.md
+@@ -220,14 +220,22 @@ q: Annotated[str | None, Query(min_length=3)] = None
+ 
+ {* ../../docs_src/query_params_str_validations/tutorial006_an_py310.py hl[9] *}
+ 
+-### 必須、`None` にできる { #required-can-be-none }
++### 必須パラメータと `None` { #required-parameters-and-none }
+ 
+-パラメータが `None` を受け付けるが、それでも必須である、と宣言できます。これにより、値が `None` であってもクライアントは値を送らなければならなくなります。
+-
+-そのために、`None` が有効な型であることを宣言しつつ、単にデフォルト値を宣言しません:
++`str | None` 型は Python の値として `None` を許可しますが、クエリパラメータをオプショナルにするわけではありません。デフォルト値がなければ、パラメータは依然として必須です:
+ 
+ {* ../../docs_src/query_params_str_validations/tutorial006c_an_py310.py hl[9] *}
+ 
++クエリパラメータの値は文字列として届き、`None` を表す組み込みの表現はありません。`?q=None` や `?q=null` を送信すると、それぞれ文字列 `"None"` と `"null"` が送信されます。`?q=` を送信すると空文字列が送信され、この例では `min_length=3` のバリデーションに失敗します。
++
++クライアントが `q` を省略し、その値として `None` を使えるようにするには、デフォルト値を `None` にします:
++
++```Python
++q: Annotated[str | None, Query(min_length=3)] = None
++```
++
++JSON リクエストボディは、クエリパラメータとは異なり、明示的な `null` 値を含むことができます。
++
+ ## クエリパラメータのリスト / 複数の値 { #query-parameter-list-multiple-values }
+ 
+ クエリパラメータを明示的に `Query` で定義すると、値のリストを受け取るように宣言したり、言い換えると複数の値を受け取るように宣言したりすることもできます。
+diff --git a/docs/ja/docs/tutorial/query-params.md b/docs/ja/docs/tutorial/query-params.md
+index 2bca43a954908..2316cba807d2d 100644
+--- a/docs/ja/docs/tutorial/query-params.md
++++ b/docs/ja/docs/tutorial/query-params.md
+@@ -108,7 +108,13 @@ http://127.0.0.1:8000/items/foo?short=on
+ http://127.0.0.1:8000/items/foo?short=yes
+ ```
+ 
+-もしくは、他の大文字小文字のバリエーション (アッパーケース、最初の文字だけアッパーケース、など)で、関数は `short` パラメータを `True` な `bool` 値として扱います。それ以外は `False` になります。
++もしくは、他の大文字小文字のバリエーション (アッパーケース、最初の文字だけアッパーケース、など)で、関数は `short` パラメータを `True` な `bool` 値として扱います。
++
++`0`、`false`、`off`、`no` などの値 (大文字小文字のバリエーションを含む) は `False` に変換されます。
++
++`short` が省略された場合、**FastAPI** はそのデフォルト値を使用します。この例では `False` です。
++
++空の値 (`?short=`) や認識できない値 (例えば `?short=maybe`) は、`422` バリデーションエラーを引き起こします。
+ 
+ 
+ ## 複数のパスパラメータとクエリパラメータ { #multiple-path-and-query-parameters }
+diff --git a/docs/ja/docs/tutorial/request-form-models.md b/docs/ja/docs/tutorial/request-form-models.md
+index 2230f8ff7a13b..b71b8dd209668 100644
+--- a/docs/ja/docs/tutorial/request-form-models.md
++++ b/docs/ja/docs/tutorial/request-form-models.md
+@@ -1,6 +1,6 @@
+ # フォームモデル { #form-models }
+ 
+-FastAPI では、フォームフィールドを宣言するために **Pydantic モデル**を使用できます。
++FastAPI では、**フォームフィールド**を宣言するために **Pydantic モデル**を使用できます。
+ 
+ /// note | 備考
+ 
+@@ -28,6 +28,8 @@ $ uv add python-multipart
+ 
+ **FastAPI** はリクエストの **フォームデータ** から **各フィールド** のデータを **抽出** し、定義した Pydantic モデルとして渡します。
+ 
++[HTML チェックボックス](request-forms.md#boolean-form-fields)には、デフォルト値を `False` とした真偽値フィールドを宣言します。
++
+ ## ドキュメントで確認 { #check-the-docs }
+ 
+ `/docs` のドキュメント UI で確認できます:
+@@ -73,6 +75,58 @@ Pydantic のモデル設定で、`extra` フィールドを `forbid` にでき
+ }
+ ```
+ 
++## フォームモデルの組み合わせ { #combine-form-models }
++
++複数のフォームモデルと個別の `Form` パラメータを組み合わせることができます。
++
++{* ../../docs_src/request_form_models/tutorial003_an_py310.py hl[9:14,19:21] *}
++
++クライアントは `name`、`tags`、`token` をフォームフィールドとして送信します。各モデルはフォームフィールドを個別に検証します。
++
++各モデルの `extra` 設定は、他のパラメータや依存関係で宣言されたフィールドやファイルを含む、すべてのフォームフィールドに適用されます。`extra="forbid"` では、そのモデルにないフィールドはすべて拒否されます。`extra="allow"` では、それらのフィールドはモデルの追加データとして含まれます。
++
++複数の宣言で同じフォームフィールド名を使用すると、それぞれがそのフィールドの値を検証します。OpenAPI スキーマで一貫した記述ができるように、共有フィールドには互換性のある型と制約を使用してください。
++
++## オプションのフォームモデル { #optional-form-models }
++
++フォームモデルに `| None` とデフォルト値 `None` を指定して宣言すると、フィールドのグループをオプションにできます。
++
++{* ../../docs_src/request_form_models/tutorial005_an_py310.py hl[17] *}
++
++`name` も `age` も送信されない場合、`profile` は `None` になります。どちらかが送信された場合、FastAPI はモデルを検証し、両方のフィールドを必須とします。空の値を送信した場合も、フィールドが指定されたものとして扱われます。
++
++デフォルト値なしで `| None` を使用した場合、パラメータは必須のままです。
++
++追加のフィールドはモデルの `extra` 設定に従います。無視された追加フィールドによって、モデルが指定されたことにはなりません。
++
++チェックされていないチェックボックスのみを含むオプションのモデルは省略されます。明示的に指定するには、`enabled=false` などの値を送信してください。
++
++## フォームモデルのオプションの Union { #optional-unions-of-form-models }
++
++モデルのオプションの Union も使用できます。
++
++{* ../../docs_src/request_form_models/tutorial006_an_py310.py hl[9:16,21] *}
++
++フォームフィールドが送信されない場合、`contact` は `None` になります。`kind=person` と `name`、または `kind=company` と `company_name` を送信してください。判別子によって検証するモデルが選択されます。
++
++## フォームモデルの Union の組み合わせ { #combine-unions-of-form-models }
++
++Union を他のフォームモデル、個別の `Form` パラメータ、`File` パラメータと組み合わせることができます。各 Union は個別に検証されます。
++
++{* ../../docs_src/request_form_models/tutorial007_an_py310.py hl[31:35] *}
++
++すべてのフィールドを同じフォームで送信してください。例えば、`contact_type=person`、`name=Rick`、`notification_type=email`、`email=rick@example.com`、`token=secret` を送信します。
++
++`notification` を `None` のままにするには、通知用のフィールドを省略してください。
++
++## フォームモデルとファイル { #form-models-and-files }
++
++フォームモデルを[ファイルパラメータ](request-files.md)と組み合わせることもできます。
++
++{* ../../docs_src/request_form_models/tutorial004_an_py310.py hl[14] *}
++
++ここでは、クライアントは `multipart/form-data` を使用して `name` フィールドと `avatar` ファイルを送信します。
++
+ ## まとめ { #summary }
+ 
+ FastAPI でフォームフィールドを宣言するために Pydantic モデルを使用できます。😎
+diff --git a/docs/ja/docs/tutorial/request-forms.md b/docs/ja/docs/tutorial/request-forms.md
+index 64d98fbdb48c0..e1285d92d3a86 100644
+--- a/docs/ja/docs/tutorial/request-forms.md
++++ b/docs/ja/docs/tutorial/request-forms.md
+@@ -1,6 +1,6 @@
+ # フォームデータ { #form-data }
+ 
+-JSONの代わりにフィールドを受け取る場合は、`Form`を使用します。
++JSONの代わりにフォームフィールドを受け取る場合は、`Form`を使用します。
+ 
+ /// note | 備考
+ 
+@@ -44,6 +44,14 @@ $ uv add python-multipart
+ 
+ ///
+ 
++## ブール型のフォームフィールド { #boolean-form-fields }
++
++ブラウザはHTMLフォームを送信する際、チェックされていないチェックボックスを省略します。チェックされていない場合に`False`を受け取るには、デフォルト値を`False`にしたブール型のフォームパラメータを宣言します:
++
++{* ../../docs_src/request_forms/tutorial002_an_py310.py hl[9] *}
++
++チェックされたチェックボックスはその値を送信し、デフォルトの値は`"on"`です。**FastAPI**は`"on"`を`True`として受け付けます。
++
+ ## 「フォームフィールド」について { #about-form-fields }
+ 
+ HTMLフォーム（`<form></form>`）がサーバにデータを送信する方法は、通常、そのデータに「特別な」エンコーディングを使用していますが、これはJSONとは異なります。
+@@ -56,13 +64,15 @@ HTMLフォーム（`<form></form>`）がサーバにデータを送信する方
+ 
+ しかし、フォームがファイルを含む場合は、`multipart/form-data`としてエンコードされます。ファイルの扱いについては次の章で説明します。
+ 
++`Form(media_type="multipart/form-data")`を使用すると、OpenAPIでマルチパートフォームを記述できます。フォームパラメータやモデルを組み合わせる場合は、１つのパラメータに設定するだけで十分です。
++
+ これらのエンコーディングやフォームフィールドの詳細については、[<abbr title="Mozilla Developer Network - Mozilla 開発者ネットワーク">MDN</abbr> の `POST` のウェブドキュメント](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods/POST)を参照してください。
+ 
+ ///
+ 
+ /// warning | 注意
+ 
+-*path operation*で複数の`Form`パラメータを宣言することができますが、JSONとして受け取ることを期待している`Body`フィールドを宣言することはできません。なぜなら、リクエストは`application/x-www-form-urlencoded`の代わりに`application/json`を使ってボディをエンコードするからです。
++*path operation*で複数の`Form`パラメータを宣言することができますが、JSONとして受け取ることを期待している`Body`フィールドを宣言することはできません。なぜなら、リクエストは`application/json`の代わりに`application/x-www-form-urlencoded`を使ってボディをエンコードするからです。
+ 
+ これは **FastAPI**の制限ではなく、HTTPプロトコルの一部です。
+ 
+diff --git a/docs/ja/docs/tutorial/response-model.md b/docs/ja/docs/tutorial/response-model.md
+index 2626ab1b110af..82163325fe33b 100644
+--- a/docs/ja/docs/tutorial/response-model.md
++++ b/docs/ja/docs/tutorial/response-model.md
+@@ -266,6 +266,7 @@ Pydanticフィールドとして有効ではないものを返し、ツール（
+ 
+ しかし、ID `bar` のitemのように、デフォルト値が設定されているモデルのフィールドに値が設定されている場合:
+ 
++<!-- fmt:off -->
+ ```Python hl_lines="3  5"
+ {
+     "name": "Bar",
+@@ -274,6 +275,7 @@ Pydanticフィールドとして有効ではないものを返し、ツール（
+     "tax": 20.2
+ }
+ ```
++<!-- fmt:on -->
+ 
+ それらはレスポンスに含まれます。
+ 
+@@ -281,6 +283,7 @@ Pydanticフィールドとして有効ではないものを返し、ツール（
+ 
+ ID `baz` のitemのようにデフォルト値と同じ値を持つデータの場合:
+ 
++<!-- fmt:off -->
+ ```Python hl_lines="3  5-6"
+ {
+     "name": "Baz",
+@@ -290,6 +293,7 @@ ID `baz` のitemのようにデフォルト値と同じ値を持つデータの
+     "tags": []
+ }
+ ```
++<!-- fmt:on -->
+ 
+ FastAPIは十分に賢いので（実際には、Pydanticが十分に賢い）、`description` や `tax`、`tags` がデフォルト値と同じ値であっても、明示的に設定された（デフォルトから取得されたのではない）ことを理解します。
+ 
+diff --git a/docs/ja/docs/tutorial/security/simple-oauth2.md b/docs/ja/docs/tutorial/security/simple-oauth2.md
+index 84f6101b7aad7..446107060d9ee 100644
+--- a/docs/ja/docs/tutorial/security/simple-oauth2.md
++++ b/docs/ja/docs/tutorial/security/simple-oauth2.md
+@@ -136,11 +136,11 @@ OAuth2 の仕様では、固定値 `password` を持つフィールド `grant_ty
+ 
+ ```Python
+ UserInDB(
+-    username = user_dict["username"],
+-    email = user_dict["email"],
+-    full_name = user_dict["full_name"],
+-    disabled = user_dict["disabled"],
+-    hashed_password = user_dict["hashed_password"],
++    username=user_dict["username"],
++    email=user_dict["email"],
++    full_name=user_dict["full_name"],
++    disabled=user_dict["disabled"],
++    hashed_password=user_dict["hashed_password"],
+ )
+ ```
+ 
+@@ -158,11 +158,11 @@ UserInDB(
+ 
+ そして `access_token` を含め、その中にアクセストークンの文字列を入れます。
+ 
+-この単純な例では、完全に安全ではありませんが、トークンとして同じ `username` をそのまま返します。
++この単純な例では、まったく安全ではありませんが、トークンとして同じ `username` をそのまま返します。
+ 
+ /// tip | 豆知識
+ 
+-次の章では、パスワードハッシュ化と <abbr title="JSON Web Tokens - JSON Web Token">JWT</abbr> トークンを使った本当に安全な実装を見ます。
++次の章では、パスワードハッシュ化と <abbr title="JSON Web Tokens - JSONウェブトークン">JWT</abbr> トークンを使った本当に安全な実装を見ます。
+ 
+ しかし今は、必要な特定の詳細に集中しましょう。
+ 
+@@ -210,7 +210,7 @@ HTTP（エラー）ステータスコード 401「UNAUTHORIZED」は、`WWW-Auth
+ 
+ また、（今または将来）それを想定して利用するツールがあるかもしれず、あなたやユーザーにとって有用になる可能性があります。
+ 
+-これが標準の利点です…。
++これが標準の利点です...
+ 
+ ///
+ 
+@@ -224,9 +224,9 @@ HTTP（エラー）ステータスコード 401「UNAUTHORIZED」は、`WWW-Auth
+ 
+ 次の認証情報を使います:
+ 
+-User: `johndoe`
++ユーザー: `johndoe`
+ 
+-Password: `secret`
++パスワード: `secret`
+ 
+ <img src="/img/tutorial/security/image04.png">
+ 
+@@ -264,9 +264,9 @@ Password: `secret`
+ 
+ 今度は非アクティブなユーザーで試してみます。次で認証してください:
+ 
+-User: `alice`
++ユーザー: `alice`
+ 
+-Password: `secret2`
++パスワード: `secret2`
+ 
+ そして path `/users/me` で operation `GET` を使ってみます。
+ 
+@@ -286,4 +286,4 @@ Password: `secret2`
+ 
+ 唯一欠けている点は、実際にはまだ「安全」ではないことです。
+ 
+-次の章では、安全なパスワードハッシュライブラリと <abbr title="JSON Web Tokens - JSON Web Token">JWT</abbr> トークンの使い方を見ていきます。
++次の章では、安全なパスワードハッシュライブラリと <abbr title="JSON Web Tokens - JSONウェブトークン">JWT</abbr> トークンの使い方を見ていきます。

@@ -1,0 +1,530 @@
+diff --git a/fastapi/_compat/v2.py b/fastapi/_compat/v2.py
+index 46a31ccabc440..06f3d20f3b9b1 100644
+--- a/fastapi/_compat/v2.py
++++ b/fastapi/_compat/v2.py
+@@ -244,11 +244,35 @@ def __hash__(self) -> int:
+         return id(self)
+ 
+ 
++def _annotation_has_computed_fields(
++    annotation: Any, *, known_models: set[type[BaseModel]]
++) -> bool:
++    if lenient_issubclass(annotation, BaseModel):
++        if annotation in known_models:
++            return False
++        known_models.add(annotation)
++        if annotation.model_computed_fields:
++            return True
++        return any(
++            _annotation_has_computed_fields(
++                field_info.annotation, known_models=known_models
++            )
++            for field_info in annotation.model_fields.values()
++        )
++    return any(
++        _annotation_has_computed_fields(arg, known_models=known_models)
++        for arg in get_args(annotation)
++    )
++
++
+ def _has_computed_fields(field: ModelField) -> bool:
+-    computed_fields = field._type_adapter.core_schema.get("schema", {}).get(
+-        "computed_fields", []
++    type_adapter_core_schema = field._type_adapter.core_schema
++    # Dataclasses can have computed fields without being BaseModel subclasses.
++    if type_adapter_core_schema.get("schema", {}).get("computed_fields", []):
++        return True
++    return _annotation_has_computed_fields(
++        field.field_info.annotation, known_models=set()
+     )
+-    return len(computed_fields) > 0
+ 
+ 
+ def get_schema_from_model_field(
+@@ -261,11 +285,9 @@ def get_schema_from_model_field(
+     separate_input_output_schemas: bool = True,
+     field_alias: str | None = None,
+ ) -> dict[str, Any]:
+-    override_mode: Literal["validation"] | None = (
+-        None
+-        if (separate_input_output_schemas or _has_computed_fields(field))
+-        else "validation"
+-    )
++    override_mode: Literal["validation"] | None = None
++    if not separate_input_output_schemas:
++        override_mode = None if _has_computed_fields(field) else "validation"
+     if field_alias is None:
+         field_alias = (
+             (field.validation_alias or field.alias)
+diff --git a/tests/test_computed_fields.py b/tests/test_computed_fields.py
+index af6654a6396f2..c88b4e7a795ba 100644
+--- a/tests/test_computed_fields.py
++++ b/tests/test_computed_fields.py
+@@ -1,7 +1,15 @@
++from typing import Annotated
++
+ import pytest
+ from fastapi import FastAPI
+ from fastapi.testclient import TestClient
+ from inline_snapshot import snapshot
++from pydantic import (
++    BaseModel,
++    GetPydanticSchema,
++    computed_field,
++    model_validator,
++)
+ 
+ 
+ @pytest.fixture(name="client")
+@@ -9,8 +17,6 @@ def get_client(request):
+     separate_input_output_schemas = request.param
+     app = FastAPI(separate_input_output_schemas=separate_input_output_schemas)
+ 
+-    from pydantic import BaseModel, computed_field
+-
+     class Rectangle(BaseModel):
+         width: int
+         length: int
+@@ -106,3 +112,168 @@ def test_openapi_schema(client: TestClient):
+             },
+         }
+     )
++
++
++class ComputedItem(BaseModel):
++    name: str
++
++    @computed_field
++    @property
++    def label(self) -> str:
++        return f"Item: {self.name}"
++
++
++class ValidatedComputedItem(ComputedItem):
++    @model_validator(mode="after")
++    def validate_name(self) -> "ValidatedComputedItem":
++        if not self.name:
++            raise ValueError("Name must not be empty")
++        return self
++
++
++def test_nested_computed_field_schemas():
++    class Envelope(BaseModel):
++        children: list["Envelope"] = []
++        item: ComputedItem
++
++    app = FastAPI(separate_input_output_schemas=False)
++
++    @app.post("/")
++    def create_item(item: Envelope) -> Envelope:
++        return item
++
++    client = TestClient(app)
++    response = client.post("/", json={"item": {"name": "a"}, "children": []})
++    assert response.status_code == 200, response.text
++    assert response.json() == {
++        "children": [],
++        "item": {"name": "a", "label": "Item: a"},
++    }
++
++    schema = app.openapi()
++    operation = schema["paths"]["/"]["post"]
++    assert operation["requestBody"]["content"]["application/json"]["schema"] == {
++        "$ref": "#/components/schemas/Envelope-Input"
++    }
++    assert operation["responses"]["200"]["content"]["application/json"]["schema"] == {
++        "$ref": "#/components/schemas/Envelope-Output"
++    }
++    schemas = schema["components"]["schemas"]
++    properties = schemas["Envelope-Output"]["properties"]
++    assert properties["children"]["items"] == {
++        "$ref": "#/components/schemas/Envelope-Output"
++    }
++    assert properties["item"] == {"$ref": "#/components/schemas/ComputedItem-Output"}
++    assert "label" not in schemas["ComputedItem-Input"]["properties"]
++    assert schemas["ComputedItem-Output"]["properties"]["label"]["readOnly"] is True
++
++
++def test_computed_field_with_after_model_validator():
++    app = FastAPI(separate_input_output_schemas=False)
++
++    @app.post("/")
++    def create_item(item: ValidatedComputedItem) -> list[ValidatedComputedItem]:
++        return [item]
++
++    client = TestClient(app)
++    response = client.post("/", json={"name": "a"})
++    assert response.status_code == 200, response.text
++    assert response.json() == [{"name": "a", "label": "Item: a"}]
++    response = client.post("/", json={"name": ""})
++    assert response.status_code == 422, response.text
++
++    schema = app.openapi()
++    operation = schema["paths"]["/"]["post"]
++    assert operation["requestBody"]["content"]["application/json"]["schema"] == {
++        "$ref": "#/components/schemas/ValidatedComputedItem-Input"
++    }
++    response_schema = operation["responses"]["200"]["content"]["application/json"][
++        "schema"
++    ]
++    assert response_schema["items"] == {
++        "$ref": "#/components/schemas/ValidatedComputedItem-Output"
++    }
++    schemas = schema["components"]["schemas"]
++    assert "label" not in schemas["ValidatedComputedItem-Input"]["properties"]
++    assert (
++        schemas["ValidatedComputedItem-Output"]["properties"]["label"]["readOnly"]
++        is True
++    )
++
++
++def test_recursive_computed_field_schemas():
++    class RecursiveItem(ComputedItem):
++        children: list["RecursiveItem"] = []
++
++    app = FastAPI(separate_input_output_schemas=False)
++
++    @app.post("/")
++    def create_item(item: RecursiveItem) -> RecursiveItem:
++        return item
++
++    client = TestClient(app)
++    response = client.post("/", json={"name": "a", "children": [{"name": "b"}]})
++    assert response.status_code == 200, response.text
++    assert response.json() == {
++        "name": "a",
++        "children": [{"name": "b", "children": [], "label": "Item: b"}],
++        "label": "Item: a",
++    }
++
++    schema = app.openapi()
++    operation = schema["paths"]["/"]["post"]
++    assert operation["requestBody"]["content"]["application/json"]["schema"] == {
++        "$ref": "#/components/schemas/RecursiveItem-Input"
++    }
++    output_ref = {"$ref": "#/components/schemas/RecursiveItem-Output"}
++    assert (
++        operation["responses"]["200"]["content"]["application/json"]["schema"]
++        == output_ref
++    )
++    schemas = schema["components"]["schemas"]
++    assert "label" not in schemas["RecursiveItem-Input"]["properties"]
++    properties = schemas["RecursiveItem-Output"]["properties"]
++    assert properties["children"]["items"] == output_ref
++    assert properties["label"]["readOnly"] is True
++
++
++def test_shared_models_do_not_rebuild_field_schemas_per_route():
++    schema_builds = 0
++
++    def count_schema_builds(source_type, handler):
++        nonlocal schema_builds
++        schema_builds += 1
++        return handler(source_type)
++
++    class Item(BaseModel):
++        value: Annotated[int, GetPydanticSchema(count_schema_builds)]
++        child: "Item | None" = None
++
++    class Envelope(BaseModel):
++        first: Item
++        second: Item
++
++    def read_item() -> Envelope:
++        return Envelope(first=Item(value=1), second=Item(value=2))
++
++    build_counts = []
++    schemas = []
++    for route_count in (1, 10):
++        app = FastAPI(separate_input_output_schemas=False)
++        for index in range(route_count):
++            app.get(f"/items/{index}")(read_item)
++        schema_builds = 0
++        schemas.append(app.openapi()["components"]["schemas"])
++        build_counts.append(schema_builds)
++
++    assert build_counts[0] > 0
++    assert build_counts[0] == build_counts[1]
++    assert schemas[0] == schemas[1]
++    assert set(schemas[0]) == {"Item", "Envelope"}
++
++    response = TestClient(app).get("/items/0")
++    assert response.status_code == 200, response.text
++    assert response.json() == {
++        "first": {"value": 1, "child": None},
++        "second": {"value": 2, "child": None},
++    }
+diff --git a/tests/test_openapi_separate_input_output_schemas.py b/tests/test_openapi_separate_input_output_schemas.py
+index 50255ed09aa57..e5d2e012d6a93 100644
+--- a/tests/test_openapi_separate_input_output_schemas.py
++++ b/tests/test_openapi_separate_input_output_schemas.py
+@@ -2,6 +2,7 @@
+ from fastapi.testclient import TestClient
+ from inline_snapshot import snapshot
+ from pydantic import BaseModel, computed_field
++from pydantic.dataclasses import dataclass
+ 
+ 
+ class SubItem(BaseModel):
+@@ -27,6 +28,16 @@ def computed_field(self) -> str:
+         return f"computed {self.name}"
+ 
+ 
++@dataclass
++class DataclassWithComputedField:
++    name: str
++
++    @computed_field
++    @property
++    def computed_field(self) -> str:
++        return f"computed {self.name}"
++
++
+ def get_app_client(separate_input_output_schemas: bool = True) -> TestClient:
+     app = FastAPI(separate_input_output_schemas=separate_input_output_schemas)
+ 
+@@ -55,6 +66,16 @@ def create_with_computed_field(
+     ) -> WithComputedField:
+         return with_computed_field
+ 
++    @app.get("/list-with-computed-field/")
++    def read_list_with_computed_field() -> list[WithComputedField]:
++        return [WithComputedField(name="example")]
++
++    @app.post("/dataclass-with-computed-field/")
++    def create_dataclass_with_computed_field(
++        dataclass_with_computed_field: DataclassWithComputedField,
++    ) -> DataclassWithComputedField:
++        return dataclass_with_computed_field
++
+     client = TestClient(app)
+     return client
+ 
+@@ -140,6 +161,19 @@ def test_read_items():
+     )
+ 
+ 
++def test_read_list_with_computed_field():
++    client = get_app_client()
++    client_no = get_app_client(separate_input_output_schemas=False)
++    response = client.get("/list-with-computed-field/")
++    response2 = client_no.get("/list-with-computed-field/")
++    assert response.status_code == response2.status_code == 200, response.text
++    assert (
++        response.json()
++        == response2.json()
++        == [{"name": "example", "computed_field": "computed example"}]
++    )
++
++
+ def test_with_computed_field():
+     client = get_app_client()
+     client_no = get_app_client(separate_input_output_schemas=False)
+@@ -156,6 +190,21 @@ def test_with_computed_field():
+     )
+ 
+ 
++def test_dataclass_with_computed_field():
++    client = get_app_client()
++    client_no = get_app_client(separate_input_output_schemas=False)
++    response = client.post("/dataclass-with-computed-field/", json={"name": "example"})
++    response2 = client_no.post(
++        "/dataclass-with-computed-field/", json={"name": "example"}
++    )
++    assert response.status_code == response2.status_code == 200, response.text
++    assert (
++        response.json()
++        == response2.json()
++        == {"name": "example", "computed_field": "computed example"}
++    )
++
++
+ def test_openapi_schema():
+     client = get_app_client()
+     response = client.get("/openapi.json")
+@@ -307,6 +356,66 @@ def test_openapi_schema():
+                         },
+                     },
+                 },
++                "/dataclass-with-computed-field/": {
++                    "post": {
++                        "summary": "Create Dataclass With Computed Field",
++                        "operationId": "create_dataclass_with_computed_field_dataclass_with_computed_field__post",
++                        "requestBody": {
++                            "content": {
++                                "application/json": {
++                                    "schema": {
++                                        "$ref": "#/components/schemas/DataclassWithComputedField-Input"
++                                    }
++                                }
++                            },
++                            "required": True,
++                        },
++                        "responses": {
++                            "200": {
++                                "description": "Successful Response",
++                                "content": {
++                                    "application/json": {
++                                        "schema": {
++                                            "$ref": "#/components/schemas/DataclassWithComputedField-Output"
++                                        }
++                                    }
++                                },
++                            },
++                            "422": {
++                                "description": "Validation Error",
++                                "content": {
++                                    "application/json": {
++                                        "schema": {
++                                            "$ref": "#/components/schemas/HTTPValidationError"
++                                        }
++                                    }
++                                },
++                            },
++                        },
++                    },
++                },
++                "/list-with-computed-field/": {
++                    "get": {
++                        "summary": "Read List With Computed Field",
++                        "operationId": "read_list_with_computed_field_list_with_computed_field__get",
++                        "responses": {
++                            "200": {
++                                "description": "Successful Response",
++                                "content": {
++                                    "application/json": {
++                                        "schema": {
++                                            "items": {
++                                                "$ref": "#/components/schemas/WithComputedField-Output"
++                                            },
++                                            "type": "array",
++                                            "title": "Response Read List With Computed Field List With Computed Field  Get",
++                                        }
++                                    }
++                                },
++                            }
++                        },
++                    }
++                },
+             },
+             "components": {
+                 "schemas": {
+@@ -414,6 +523,25 @@ def test_openapi_schema():
+                         "required": ["name", "computed_field"],
+                         "title": "WithComputedField",
+                     },
++                    "DataclassWithComputedField-Input": {
++                        "properties": {"name": {"type": "string", "title": "Name"}},
++                        "type": "object",
++                        "required": ["name"],
++                        "title": "DataclassWithComputedField",
++                    },
++                    "DataclassWithComputedField-Output": {
++                        "properties": {
++                            "name": {"type": "string", "title": "Name"},
++                            "computed_field": {
++                                "type": "string",
++                                "title": "Computed Field",
++                                "readOnly": True,
++                            },
++                        },
++                        "type": "object",
++                        "required": ["name", "computed_field"],
++                        "title": "DataclassWithComputedField",
++                    },
+                     "ValidationError": {
+                         "properties": {
+                             "ctx": {"title": "Context", "type": "object"},
+@@ -581,6 +709,66 @@ def test_openapi_schema_no_separate():
+                         },
+                     },
+                 },
++                "/dataclass-with-computed-field/": {
++                    "post": {
++                        "summary": "Create Dataclass With Computed Field",
++                        "operationId": "create_dataclass_with_computed_field_dataclass_with_computed_field__post",
++                        "requestBody": {
++                            "content": {
++                                "application/json": {
++                                    "schema": {
++                                        "$ref": "#/components/schemas/DataclassWithComputedField-Input"
++                                    }
++                                }
++                            },
++                            "required": True,
++                        },
++                        "responses": {
++                            "200": {
++                                "description": "Successful Response",
++                                "content": {
++                                    "application/json": {
++                                        "schema": {
++                                            "$ref": "#/components/schemas/DataclassWithComputedField-Output"
++                                        }
++                                    }
++                                },
++                            },
++                            "422": {
++                                "description": "Validation Error",
++                                "content": {
++                                    "application/json": {
++                                        "schema": {
++                                            "$ref": "#/components/schemas/HTTPValidationError"
++                                        }
++                                    }
++                                },
++                            },
++                        },
++                    },
++                },
++                "/list-with-computed-field/": {
++                    "get": {
++                        "summary": "Read List With Computed Field",
++                        "operationId": "read_list_with_computed_field_list_with_computed_field__get",
++                        "responses": {
++                            "200": {
++                                "description": "Successful Response",
++                                "content": {
++                                    "application/json": {
++                                        "schema": {
++                                            "items": {
++                                                "$ref": "#/components/schemas/WithComputedField-Output"
++                                            },
++                                            "type": "array",
++                                            "title": "Response Read List With Computed Field List With Computed Field  Get",
++                                        }
++                                    }
++                                },
++                            }
++                        },
++                    }
++                },
+             },
+             "components": {
+                 "schemas": {
+@@ -652,6 +840,25 @@ def test_openapi_schema_no_separate():
+                         "required": ["name", "computed_field"],
+                         "title": "WithComputedField",
+                     },
++                    "DataclassWithComputedField-Input": {
++                        "properties": {"name": {"type": "string", "title": "Name"}},
++                        "type": "object",
++                        "required": ["name"],
++                        "title": "DataclassWithComputedField",
++                    },
++                    "DataclassWithComputedField-Output": {
++                        "properties": {
++                            "name": {"type": "string", "title": "Name"},
++                            "computed_field": {
++                                "type": "string",
++                                "title": "Computed Field",
++                                "readOnly": True,
++                            },
++                        },
++                        "type": "object",
++                        "required": ["name", "computed_field"],
++                        "title": "DataclassWithComputedField",
++                    },
+                     "ValidationError": {
+                         "properties": {
+                             "ctx": {"title": "Context", "type": "object"},

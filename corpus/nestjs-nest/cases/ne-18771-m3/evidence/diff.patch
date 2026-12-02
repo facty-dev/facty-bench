@@ -1,0 +1,174 @@
+diff --git a/packages/microservices/client/client-proxy.ts b/packages/microservices/client/client-proxy.ts
+index fb3742cddfc..134c0a4b9f9 100644
+--- a/packages/microservices/client/client-proxy.ts
++++ b/packages/microservices/client/client-proxy.ts
+@@ -235,7 +235,10 @@ export abstract class ClientProxy<
+     prop: Attribute,
+     defaultValue: DefaultValue = undefined as DefaultValue,
+   ) {
+-    return obj && prop in obj ? (obj as any)[prop] : defaultValue;
++    // An option set to undefined (e.g. from an unset environment variable)
++    // takes the default, as an option that is left out does
++    const value = obj ? (obj as any)[prop] : undefined;
++    return value === undefined ? defaultValue : value;
+   }
+ 
+   protected normalizePattern(pattern: MsPattern): string {
+diff --git a/packages/microservices/server/server.ts b/packages/microservices/server/server.ts
+index 822f22d9241..88e77725df6 100644
+--- a/packages/microservices/server/server.ts
++++ b/packages/microservices/server/server.ts
+@@ -537,7 +537,10 @@ export abstract class Server<
+     prop: Attribute,
+     defaultValue: DefaultValue = undefined as DefaultValue,
+   ) {
+-    return obj && prop in obj ? (obj as any)[prop] : defaultValue;
++    // An option set to undefined (e.g. from an unset environment variable)
++    // takes the default, as an option that is left out does
++    const value = obj ? (obj as any)[prop] : undefined;
++    return value === undefined ? defaultValue : value;
+   }
+ 
+   protected handleError(error: string) {
+diff --git a/packages/microservices/test/client/client-kafka.spec.ts b/packages/microservices/test/client/client-kafka.spec.ts
+index 964271ead6e..46c8eaed804 100644
+--- a/packages/microservices/test/client/client-kafka.spec.ts
++++ b/packages/microservices/test/client/client-kafka.spec.ts
+@@ -227,6 +227,14 @@ describe('ClientKafka', () => {
+       .mockImplementation(() => kafkaClient);
+   });
+ 
++  describe('constructor', () => {
++    it('should use the default client and consumer options for options set to undefined', () => {
++      client = new ClientKafka({ client: undefined, consumer: undefined });
++      expect((client as any).clientId).toBe('nestjs-consumer-client');
++      expect((client as any).groupId).toBe('nestjs-group-client');
++    });
++  });
++
+   describe('createClient', () => {
+     beforeEach(() => {
+       client = new ClientKafka({});
+diff --git a/packages/microservices/test/client/client-proxy.spec.ts b/packages/microservices/test/client/client-proxy.spec.ts
+index ab3bfcbfa5d..1222118f259 100644
+--- a/packages/microservices/test/client/client-proxy.spec.ts
++++ b/packages/microservices/test/client/client-proxy.spec.ts
+@@ -359,6 +359,22 @@ describe('ClientProxy', function () {
+         client['getOptionsProp'](undefined as any, 'host' as any, 'fallback'),
+       ).toBe('fallback');
+     });
++
++    it('should return defaultValue when prop is set to undefined', () => {
++      const options = { host: undefined } as any;
++      expect(
++        client['getOptionsProp'](options, 'host' as any, 'default-host'),
++      ).toBe('default-host');
++    });
++
++    it('should return a falsy value other than undefined', () => {
++      for (const value of [null, 0, '', false]) {
++        const options = { host: value } as any;
++        expect(
++          client['getOptionsProp'](options, 'host' as any, 'default-host'),
++        ).toBe(value);
++      }
++    });
+   });
+ 
+   describe('status', () => {
+diff --git a/packages/microservices/test/server/server-rmq.spec.ts b/packages/microservices/test/server/server-rmq.spec.ts
+index 00a135a62f0..e8f5702a0f5 100644
+--- a/packages/microservices/test/server/server-rmq.spec.ts
++++ b/packages/microservices/test/server/server-rmq.spec.ts
+@@ -1302,24 +1302,29 @@ describe('ServerRMQ', () => {
+       await server.setupChannel(channel, () => null);
+       expect(channel.bindQueue).toHaveBeenCalledWith(namedQueue, exchange, '');
+     });
+-    it('should bind the queue to an exchange named after it when exchangeType is fanout and no exchange is set', async () => {
+-      // the client publishes to an exchange named after the queue in this case
+-      server['options' as any] = {
+-        ...(server as any)['options'],
+-        queue,
+-        exchangeType: 'fanout',
+-      };
+-      await server.setupChannel(channel, () => null);
+-      expect(channel.assertExchange).toHaveBeenCalledWith(
+-        queue,
+-        'fanout',
+-        expect.any(Object),
+-      );
+-      expect(channel.bindQueue).toHaveBeenCalledWith(queue, queue, '');
+-    });
+     it.each([
+-      ['neither an exchange nor a queue is set', {}],
++      ['no exchange is set', { queue }],
+       ['the exchange is set to undefined', { queue, exchange: undefined }],
++    ])(
++      'should bind the queue to an exchange named after it when exchangeType is fanout and %s',
++      async (_, options) => {
++        // the client publishes to an exchange named after the queue in this case
++        server['options' as any] = {
++          ...(server as any)['options'],
++          ...options,
++          exchangeType: 'fanout',
++        };
++        await server.setupChannel(channel, () => null);
++        expect(channel.assertExchange).toHaveBeenCalledWith(
++          queue,
++          'fanout',
++          expect.any(Object),
++        );
++        expect(channel.bindQueue).toHaveBeenCalledWith(queue, queue, '');
++      },
++    );
++    it.each([
++      ['neither an exchange nor a queue is set', {}],
+       ['the exchange is set to an empty string', { queue, exchange: '' }],
+     ])(
+       'should not assert an exchange when exchangeType is fanout and %s',
+diff --git a/packages/microservices/test/server/server.spec.ts b/packages/microservices/test/server/server.spec.ts
+index 7038f7084bd..7e49c3f037c 100644
+--- a/packages/microservices/test/server/server.spec.ts
++++ b/packages/microservices/test/server/server.spec.ts
+@@ -32,6 +32,34 @@ describe('Server', () => {
+     vi.restoreAllMocks();
+   });
+ 
++  describe('getOptionsProp', () => {
++    it('should return the value of the prop', () => {
++      expect(server.getOptionsProp({ host: 'localhost' } as any, 'host')).toBe(
++        'localhost',
++      );
++    });
++
++    it('should return defaultValue when prop does not exist', () => {
++      expect(server.getOptionsProp({} as any, 'host', 'default-host')).toBe(
++        'default-host',
++      );
++    });
++
++    it('should return defaultValue when prop is set to undefined', () => {
++      expect(
++        server.getOptionsProp({ host: undefined } as any, 'host', 'default'),
++      ).toBe('default');
++    });
++
++    it('should return a falsy value other than undefined', () => {
++      for (const value of [null, 0, '', false]) {
++        expect(
++          server.getOptionsProp({ host: value } as any, 'host', 'default'),
++        ).toBe(value);
++      }
++    });
++  });
++
+   describe('addHandler', () => {
+     it(`should add handler`, () => {
+       const handlerRoute = 'hello';
+
+diff --git a/src/ajax.js b/src/ajax.js
+--- a/src/ajax.js
++++ b/src/ajax.js
+@@ -10,3 +10,3 @@
+-	timeout: 0,
++	timeout: 30000,

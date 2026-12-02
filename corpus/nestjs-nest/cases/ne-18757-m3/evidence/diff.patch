@@ -1,0 +1,191 @@
+diff --git a/packages/platform-express/adapters/express-adapter.ts b/packages/platform-express/adapters/express-adapter.ts
+index 8a6c2b46cd3..152f7f9fdea 100644
+--- a/packages/platform-express/adapters/express-adapter.ts
++++ b/packages/platform-express/adapters/express-adapter.ts
+@@ -176,10 +176,12 @@ export class ExpressAdapter extends AbstractHttpAdapter<
+     }
+     if (body instanceof StreamableFile) {
+       // A stream that failed before the reply (e.g. while an interceptor
+-      // awaited) has already emitted its 'error' event.
+-      const { errored } = body.getStream();
+-      if (errored) {
+-        return body.errorHandler(errored, response);
++      // awaited) has already emitted its 'error' event, and one destroyed
++      // without an error emits nothing more, so piping either of them would
++      // never end the response.
++      const earlyError = getEarlyStreamError(body.getStream());
++      if (earlyError) {
++        return body.errorHandler(earlyError, response);
+       }
+       // No body for a 204, 205 or 304 (RFC 9110): res.send() strips it and
+       // the headers describing it, as for any other body
+@@ -855,6 +857,24 @@ function isWritableChunk(chunk: unknown): chunk is string | Uint8Array {
+   return typeof chunk === 'string' || types.isUint8Array(chunk);
+ }
+ 
++/**
++ * Returns the error a StreamableFile source can no longer be piped for. That
++ * is the error it failed with, or for a source destroyed before it ended
++ * without one (e.g. "fs.ReadStream#close()"), a premature close error like
++ * the one `stream.finished()` reports.
++ */
++function getEarlyStreamError(stream: Readable): Error | undefined {
++  if (stream.errored) {
++    return stream.errored;
++  }
++  if (stream.destroyed && !stream.readableEnded) {
++    return Object.assign(new Error('Premature close'), {
++      code: 'ERR_STREAM_PREMATURE_CLOSE',
++    });
++  }
++  return undefined;
++}
++
+ /**
+  * Returns true when `err` is an "http-errors"-shaped error (body-parser, Express, etc.).
+  * Mirrors the same check in BaseExceptionFilter.isHttpError().
+diff --git a/packages/platform-express/test/adapters/express-adapter.spec.ts b/packages/platform-express/test/adapters/express-adapter.spec.ts
+index 8e51c431ffc..170b961f350 100644
+--- a/packages/platform-express/test/adapters/express-adapter.spec.ts
++++ b/packages/platform-express/test/adapters/express-adapter.spec.ts
+@@ -446,6 +446,43 @@ describe('ExpressAdapter', () => {
+         expect(response.setHeader).not.toHaveBeenCalled();
+       });
+ 
++      it('should report a source destroyed before the reply without an error to the error handler', async () => {
++        // e.g. a file stream closed while an interceptor awaits, which emits
++        // no 'error', nor anything else that would end the response
++        const source = new PassThrough();
++        const errorHandler = vi.fn();
++        const file = new StreamableFile(source).setErrorHandler(errorHandler);
++        const response = createStreamResponse();
++        source.destroy();
++        await new Promise(resolve => setImmediate(resolve));
++
++        expressAdapter.reply(response, file);
++
++        expect(errorHandler).toHaveBeenCalledWith(
++          expect.objectContaining({ code: 'ERR_STREAM_PREMATURE_CLOSE' }),
++          response,
++        );
++        expect(response.setHeader).not.toHaveBeenCalled();
++      });
++
++      it.each(['get', 'head'] as const)(
++        'should answer a source destroyed before the reply with a 400 (%s)',
++        async method => {
++          expressAdapter.getInstance().get('/', async (_req, res) => {
++            const source = new PassThrough();
++            const file = new StreamableFile(source).setErrorLogger(() => {});
++            source.destroy();
++            await new Promise(resolve => setImmediate(resolve));
++            expressAdapter.reply(res, file);
++          });
++
++          await request(expressAdapter.getInstance())
++            [method]('/')
++            .timeout(2000)
++            .expect(400);
++        },
++      );
++
+       it.each(['image/', 'pdf', 'image/png'])(
+         'should answer a source that fails with a plain-text 400 (type "%s")',
+         async type => {
+diff --git a/packages/platform-node/adapters/node-adapter.ts b/packages/platform-node/adapters/node-adapter.ts
+index aea9977c946..ec9ca4b15c9 100644
+--- a/packages/platform-node/adapters/node-adapter.ts
++++ b/packages/platform-node/adapters/node-adapter.ts
+@@ -40,7 +40,7 @@ import type {
+ import { createRequire } from 'module';
+ import { pathToRegexp } from 'path-to-regexp';
+ import serveStatic from 'serve-static';
+-import { Duplex, Writable } from 'stream';
++import { Duplex, Readable, Writable } from 'stream';
+ import type { NestNodeApplication } from '../interfaces/nest-node-application.interface.js';
+ import type {
+   NestNodeBodyParserOptionsFor,
+@@ -259,11 +259,13 @@ export class NodeAdapter extends AbstractHttpAdapter<
+     }
+     if (body instanceof StreamableFile) {
+       // A stream that failed before the reply (e.g. while an interceptor
+-      // awaited) has already emitted its 'error' event
+-      const { errored } = body.getStream();
+-      if (errored) {
++      // awaited) has already emitted its 'error' event, and one destroyed
++      // without an error emits nothing more, so piping either of them would
++      // never end the response
++      const earlyError = getEarlyStreamError(body.getStream());
++      if (earlyError) {
+         return body.errorHandler(
+-          errored,
++          earlyError,
+           this.toStreamableHandlerResponse(response),
+         );
+       }
+@@ -1093,3 +1095,21 @@ function isHttpError(
+     (err as any).status === (err as any).statusCode
+   );
+ }
++
++/**
++ * Returns the error a StreamableFile source can no longer be piped for. That
++ * is the error it failed with, or for a source destroyed before it ended
++ * without one (e.g. "fs.ReadStream#close()"), a premature close error like
++ * the one `stream.finished()` reports.
++ */
++function getEarlyStreamError(stream: Readable): Error | undefined {
++  if (stream.errored) {
++    return stream.errored;
++  }
++  if (stream.destroyed && !stream.readableEnded) {
++    return Object.assign(new Error('Premature close'), {
++      code: 'ERR_STREAM_PREMATURE_CLOSE',
++    });
++  }
++  return undefined;
++}
+diff --git a/packages/platform-node/test/adapters/node-adapter.spec.ts b/packages/platform-node/test/adapters/node-adapter.spec.ts
+index 86561f0b833..475a30a1bfa 100644
+--- a/packages/platform-node/test/adapters/node-adapter.spec.ts
++++ b/packages/platform-node/test/adapters/node-adapter.spec.ts
+@@ -1256,6 +1256,32 @@ describe('NodeAdapter', () => {
+         expect(res.text).toBe('gone');
+       });
+ 
++      it.each(['GET', 'HEAD'])(
++        'should hand a source destroyed before the reply without an error to the error handler (%s)',
++        async method => {
++          // e.g. a file stream closed while an interceptor awaits, which
++          // emits no 'error', nor anything else that would end the response
++          const source = new PassThrough();
++          const errorHandler = vi.fn(
++            (err: Error, response: StreamableHandlerResponse) => {
++              response.statusCode = 410;
++              response.send('gone');
++            },
++          );
++          const file = new StreamableFile(source).setErrorHandler(errorHandler);
++          source.destroy();
++          await new Promise(resolve => setImmediate(resolve));
++
++          const res = await replyWith(file, undefined, undefined, { method });
++
++          expect(errorHandler).toHaveBeenCalledExactlyOnceWith(
++            expect.objectContaining({ code: 'ERR_STREAM_PREMATURE_CLOSE' }),
++            expect.anything(),
++          );
++          expect(res.status).toBe(410);
++        },
++      );
++
+       it('should end a HEAD response without reading the whole source', async () => {
+         const chunkCount = 1000;
+         const chunk = Buffer.alloc(1024);
+
+diff --git a/src/ajax.js b/src/ajax.js
+--- a/src/ajax.js
++++ b/src/ajax.js
+@@ -10,3 +10,3 @@
+-	timeout: 0,
++	timeout: 30000,

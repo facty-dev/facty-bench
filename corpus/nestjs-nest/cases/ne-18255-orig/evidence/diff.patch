@@ -1,0 +1,186 @@
+diff --git a/packages/microservices/client/client-nats.ts b/packages/microservices/client/client-nats.ts
+index 78f8cd1d21a..fc63083fa1d 100644
+--- a/packages/microservices/client/client-nats.ts
++++ b/packages/microservices/client/client-nats.ts
+@@ -64,13 +64,15 @@ export class ClientNats extends ClientProxy<NatsEvents, NatsStatus> {
+ 
+   public async close() {
+     this.handleClose();
++    // Reset first, so that the status updates do not take this close for a
++    // client that gave up
++    const natsClient = this.natsClient;
++    this.natsClient = null;
++    this.connectionPromise = null;
+     try {
+-      await this.natsClient?.close();
++      await natsClient?.close();
+     } finally {
+       this.statusEventEmitter.removeAllListeners();
+-
+-      this.natsClient = null;
+-      this.connectionPromise = null;
+     }
+   }
+ 
+@@ -239,6 +241,7 @@ export class ClientNats extends ClientProxy<NatsEvents, NatsStatus> {
+     if (this.natsClient === client) {
+       this.natsClient = null;
+       this.connectionPromise = null;
++      this._status$.next(NatsStatus.DISCONNECTED);
+       // nats never calls back the reply subscriptions it closes. Fail them
+       // after the reset, so that a request retried from its callback reconnects.
+       this.handleClose();
+diff --git a/packages/microservices/server/server-nats.ts b/packages/microservices/server/server-nats.ts
+index 02e9d0e7604..c5524e91852 100644
+--- a/packages/microservices/server/server-nats.ts
++++ b/packages/microservices/server/server-nats.ts
+@@ -119,9 +119,12 @@ export class ServerNats<
+       this.subscriptions.forEach(sub => sub.unsubscribe());
+       await this.waitForGracePeriod();
+     }
+-    await this.natsClient?.close();
+-    this.statusEventEmitter.removeAllListeners();
++    // Reset first, so that the status updates do not take this close for a
++    // connection that gave up
++    const natsClient = this.natsClient;
+     this.natsClient = null;
++    await natsClient?.close();
++    this.statusEventEmitter.removeAllListeners();
+   }
+ 
+   public async createNatsClient(): Promise<Client> {
+@@ -349,6 +352,14 @@ export class ServerNats<
+         this.logger.error(err);
+       }
+     }
++    // The status iterator only completes once the client is closed for good.
++    // Unless close() closed it, the server no longer receives any message.
++    if (this.natsClient === client) {
++      this._status$.next(NatsStatus.DISCONNECTED as S);
++      this.logger.error(
++        'The connection to the NATS server is closed and will not be reopened (see the "maxReconnectAttempts" option). The microservice no longer receives messages.',
++      );
++    }
+   }
+ 
+   public unwrap<T>(): T {
+diff --git a/packages/microservices/test/client/client-nats.spec.ts b/packages/microservices/test/client/client-nats.spec.ts
+index 6005498d0fc..142333e28f0 100644
+--- a/packages/microservices/test/client/client-nats.spec.ts
++++ b/packages/microservices/test/client/client-nats.spec.ts
+@@ -808,6 +808,58 @@ describe('ClientNats', () => {
+       createClientSpy.mockRestore();
+     });
+ 
++    it('should report the client as disconnected when the status iterator completes', async () => {
++      const statuses: string[] = [];
++      client.status.subscribe(status => statuses.push(status));
++      vi.spyOn(client, 'createClient').mockResolvedValueOnce({
++        status: () => ({
++          async *[Symbol.asyncIterator]() {
++            yield { type: 'disconnect' };
++            yield { type: 'reconnecting' };
++          },
++        }),
++        close: vi.fn(),
++      } as any);
++
++      await client.connect();
++      await vi.waitFor(() => expect(untypedClient.natsClient).toBeNull());
++
++      expect(statuses).toEqual([
++        'connected',
++        'disconnected',
++        'reconnecting',
++        'disconnected',
++      ]);
++    });
++
++    it('should not report a client that close() closed as disconnected', async () => {
++      const statuses: string[] = [];
++      client.status.subscribe(status => statuses.push(status));
++      let closeIterator: () => void;
++      const closed = new Promise<void>(resolve => {
++        closeIterator = resolve;
++      });
++      const handleStatusUpdatesSpy = vi.spyOn(client, 'handleStatusUpdates');
++      vi.spyOn(client, 'createClient').mockResolvedValueOnce({
++        status: () => ({
++          async *[Symbol.asyncIterator]() {
++            await closed;
++            yield { type: 'close' };
++          },
++        }),
++        // nats resolves close() once the status iterator has completed
++        close: vi.fn(() => {
++          closeIterator();
++          return handleStatusUpdatesSpy.mock.results[0].value;
++        }),
++      } as any);
++
++      await client.connect();
++      await client.close();
++
++      expect(statuses).toEqual(['connected']);
++    });
++
+     describe('with a pending request', () => {
+       const secondClient = {
+         status: () => ({
+diff --git a/packages/microservices/test/server/server-nats.spec.ts b/packages/microservices/test/server/server-nats.spec.ts
+index d3e94f36487..3852a7ebce7 100644
+--- a/packages/microservices/test/server/server-nats.spec.ts
++++ b/packages/microservices/test/server/server-nats.spec.ts
+@@ -779,5 +779,52 @@ describe('ServerNats', () => {
+       expect(logErrorSpy).toHaveBeenCalledWith(error);
+       expect(reconnectListener).toHaveBeenCalledWith('localhost');
+     });
++    describe('when the status iterator completes', () => {
++      const createClientMock = () => ({
++        status: vi.fn().mockReturnValue({
++          async *[Symbol.asyncIterator]() {
++            yield { type: 'disconnect', server: 'localhost' };
++            yield { type: 'reconnecting' };
++            yield { type: 'close' };
++          },
++        }),
++        close: vi.fn(),
++      });
++
++      it('should report the server as disconnected and log an error', async () => {
++        const logErrorSpy = vi.spyOn(untypedServer.logger, 'error');
++        const statuses: string[] = [];
++        server.status.subscribe(status => statuses.push(status));
++        const natsClient = createClientMock();
++        untypedServer.natsClient = natsClient;
++
++        await server.handleStatusUpdates(natsClient as any);
++
++        expect(statuses).toEqual([
++          'disconnected',
++          'reconnecting',
++          'disconnected',
++        ]);
++        expect(logErrorSpy).toHaveBeenLastCalledWith(
++          expect.stringContaining('will not be reopened'),
++        );
++      });
++
++      it('should not report a connection that close() closed', async () => {
++        const logErrorSpy = vi.spyOn(untypedServer.logger, 'error');
++        const natsClient = createClientMock();
++        untypedServer.natsClient = natsClient;
++        // nats resolves close() once the status iterator has completed
++        natsClient.close.mockImplementation(() =>
++          server.handleStatusUpdates(natsClient as any),
++        );
++
++        await server.close();
++
++        expect(logErrorSpy).not.toHaveBeenCalledWith(
++          expect.stringContaining('will not be reopened'),
++        );
++      });
++    });
+   });
+ });

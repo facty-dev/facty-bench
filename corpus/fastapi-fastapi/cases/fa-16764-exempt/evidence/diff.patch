@@ -1,0 +1,270 @@
+diff --git a/docs/zh-hant/docs/advanced/advanced-dependencies.md b/docs/zh-hant/docs/advanced/advanced-dependencies.md
+index d3ef4e61ee19d..4b3167df94063 100644
+--- a/docs/zh-hant/docs/advanced/advanced-dependencies.md
++++ b/docs/zh-hant/docs/advanced/advanced-dependencies.md
+@@ -65,6 +65,93 @@ checker(q="somequery")
+ 
+ ///
+ 
++## 限制相依的並行數 { #limit-dependency-concurrency }
++
++在某些情況下，你可能想限制同時能使用某個相依的請求數量。
++
++例如，你的資料庫可能只有有限的可用連線。你可以讓新的請求在建立 session 之前等待，直到另一個請求使用完它的 session。
++
++你可以透過 `Depends()` 中的 `max_concurrency` 來達成這點。
++
++讓我們更新 [SQL 資料庫教學](../tutorial/sql-databases.md)中的 `SessionDep` 別名：
++
++```Python
++SessionDep = Annotated[Session, Depends(get_session, max_concurrency=5)]
++```
++
++現在，同一時間最多有**五個請求**能透過這個相依保持資料庫 session 開啟。
++
++如果另一個請求需要 session，它會等待，直到其中一個 session 關閉。
++
++等待期間，它**不會占用工作執行緒**，因此這些執行緒可以用來執行其他程式碼。
++
++這個值必須是正整數。預設值為 `None`，表示 FastAPI 不會限制該相依同時執行的次數。
++
++### 在路由之間共用限制 { #share-the-limit-between-routes }
++
++該範例中的所有路由都使用相同的 `SessionDep` 別名，因此它們共用五個 session 的限制。
++
++若要共用限制，請重複使用**同一個 `Depends()` 物件**，例如將它放在像這樣的 `Annotated` 別名中。
++
++如果你為每個路由各自撰寫一個新的 `Depends(get_session, max_concurrency=5)`，每個路由都會有各自的五個 session 限制。即使它們都使用相同的 `get_session` 函式，也是如此。
++
++在另一個應用中重複使用同一個 `SessionDep` 也會共用限制，只要兩個應用在同一個事件迴圈中執行。這也包含掛載的應用。
++
++例如，如果兩個應用對同一個資料庫連線池使用這個 `SessionDep`，它們透過這個相依開啟的 session 合計最多只能有五個。
++
++如果應用使用不同的連線池，且需要各自獨立的限制，請為每個應用建立獨立的 `Depends()` 物件。
++
++### 關閉 session 後才允許建立下一個 { #close-the-session-before-allowing-another-one }
++
++在這個範例中，`get_session` 使用 `yield`。在結束程式碼完成關閉 session 之前，該 session 都會計入限制。
++
++相依的 `scope` 決定結束程式碼何時執行：
++
++* 使用預設的 `scope="request"` 時，它會在回應送出之後執行。
++* 使用 `scope="function"` 時，它會在「路徑操作函式」執行完畢後、發送回應之前執行。
++
++你可以閱讀更多關於[提前結束與 scope](../tutorial/dependencies/dependencies-with-yield.md#early-exit-and-scope) 的說明。
++
++對於不含 `yield` 的相依，該次呼叫只會在函式執行完畢之前計入限制。
++
++如果你在 WebSocket 處理函式中使用含有 `yield` 的相依，它會持續計入限制，直到處理函式結束，且相依的結束程式碼執行完畢。
++
++/// note | 注意
++
++重複使用[快取的相依值](../tutorial/dependencies/sub-dependencies.md#using-the-same-dependency-multiple-times)不會再次計入限制。如果不同的宣告共用該值，只有實際呼叫相依的宣告才會計入它的限制。
++
++///
++
++### 為你的應用選擇限制 { #choose-a-limit-for-your-application }
++
++請根據這些 session 可用的資料庫連線數量，選擇合適的限制。
++
++如果應用的其他部分也會使用這些連線，請同樣為它們預留空間。FastAPI 不知道你的資料庫連線池大小。
++
++每個工作處理程序都有各自的限制。例如，兩個使用這個相依的工作處理程序，合計最多可以開啟十個 session。
++
++/// note | 技術細節
++
++每個事件迴圈的限制也各自獨立。在不同事件迴圈中執行的應用不會共用限制，即使它們重複使用同一個 `Depends()` 物件也是如此。
++
++///
++
++### 需要多個資源的相依 { #dependencies-that-need-more-than-one-resource }
++
++FastAPI 會先執行相依的子相依，再套用該相依的限制。
++
++因此，若要限制資料庫 session 的數量，請將 `max_concurrency` 設定在建立 session 的 `Depends(get_session, ...)` 上。
++
++如果請求仍持有一個直到請求結束才會關閉的 session，卻又需要另一個 session，就可能卡住。
++
++例如，假設同一個請求中使用了兩次共用的 `Depends(get_session, max_concurrency=1, use_cache=False)`。
++
++第一次呼叫會建立 session。第二次呼叫會等待它關閉。但第一個 session 必須等到請求結束才能關閉，而請求卻正在等待第二次呼叫。
++
++如果一個請求持有 session 並等待另一個資源，而另一個請求持有該資源並等待 session，這兩個請求也可能卡住。
++
++如果你的請求需要多個資源，請以相同的順序取得它們。FastAPI 會分別套用每個限制，不會事先保留請求所需的所有資源。
++
+ ## 同時含有 `yield`、`HTTPException`、`except` 與背景任務的相依 { #dependencies-with-yield-httpexception-except-and-background-tasks }
+ 
+ /// warning | 警告
+diff --git a/docs/zh-hant/docs/python-types.md b/docs/zh-hant/docs/python-types.md
+index 7c2545c7876d8..d3f0df9833997 100644
+--- a/docs/zh-hant/docs/python-types.md
++++ b/docs/zh-hant/docs/python-types.md
+@@ -137,7 +137,7 @@ John Doe
+ 
+ ### `typing` 模組 { #typing-module }
+ 
+-在一些其他情境中，你可能需要從標準程式庫的 `typing` 模組匯入一些東西，比如當你想宣告某個東西可以是「任何型別」時，可以用 `Any`：
++在一些其他情境中，你可能需要從標準程式庫的 `typing` 模組匯入一些東西，比如當你想宣告某個東西可以是「任何型別」時，可以用 `typing` 中的 `Any`：
+ 
+ ```python
+ from typing import Any
+@@ -237,7 +237,7 @@ def some_function(data: Any):
+ 
+ 你可以宣告某個值可以是某個型別（例如 `str`），但它也可能是 `None`。
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python hl_lines="1"
+ {!> ../../docs_src/python_types/tutorial009.py!}
+diff --git a/docs/zh-hant/docs/tutorial/dependencies/classes-as-dependencies.md b/docs/zh-hant/docs/tutorial/dependencies/classes-as-dependencies.md
+index 564e0da7925a2..6056c31b9b29a 100644
+--- a/docs/zh-hant/docs/tutorial/dependencies/classes-as-dependencies.md
++++ b/docs/zh-hant/docs/tutorial/dependencies/classes-as-dependencies.md
+@@ -101,7 +101,7 @@ FastAPI 其實檢查的是它是否為「callable」（函式、類別或其他
+ 
+ 注意上面程式碼裡我們寫了兩次 `CommonQueryParams`：
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+@@ -109,7 +109,7 @@ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ 非 Annotated
++//// tab | Python 非 Annotated
+ 
+ /// tip
+ 
+@@ -137,7 +137,7 @@ FastAPI 會從這個物件中提取宣告的參數，並且實際呼叫它。
+ 
+ 在這個例子中，前面的 `CommonQueryParams`，於：
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, ...
+@@ -145,7 +145,7 @@ commons: Annotated[CommonQueryParams, ...
+ 
+ ////
+ 
+-//// tab | Python 3.10+ 非 Annotated
++//// tab | Python 非 Annotated
+ 
+ /// tip
+ 
+@@ -163,7 +163,7 @@ commons: CommonQueryParams ...
+ 
+ 其實你可以只寫：
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[Any, Depends(CommonQueryParams)]
+@@ -171,7 +171,7 @@ commons: Annotated[Any, Depends(CommonQueryParams)]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ 非 Annotated
++//// tab | Python 非 Annotated
+ 
+ /// tip
+ 
+@@ -197,7 +197,7 @@ commons = Depends(CommonQueryParams)
+ 
+ 不過你會發現這裡有些重複程式碼，我們寫了兩次 `CommonQueryParams`：
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+@@ -205,7 +205,7 @@ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ 非 Annotated
++//// tab | Python 非 Annotated
+ 
+ /// tip
+ 
+@@ -225,7 +225,7 @@ commons: CommonQueryParams = Depends(CommonQueryParams)
+ 
+ 不要寫：
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+@@ -233,7 +233,7 @@ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ 非 Annotated
++//// tab | Python 非 Annotated
+ 
+ /// tip
+ 
+@@ -249,7 +249,7 @@ commons: CommonQueryParams = Depends(CommonQueryParams)
+ 
+ ...而是改為：
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, Depends()]
+@@ -257,7 +257,7 @@ commons: Annotated[CommonQueryParams, Depends()]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ 非 Annotated
++//// tab | Python 非 Annotated
+ 
+ /// tip
+ 
+diff --git a/docs/zh-hant/docs/tutorial/dependencies/sub-dependencies.md b/docs/zh-hant/docs/tutorial/dependencies/sub-dependencies.md
+index 1bcb31cc64ab6..158f3a5a5171f 100644
+--- a/docs/zh-hant/docs/tutorial/dependencies/sub-dependencies.md
++++ b/docs/zh-hant/docs/tutorial/dependencies/sub-dependencies.md
+@@ -62,7 +62,7 @@ query_extractor --> query_or_cookie_extractor --> read_query
+ 
+ 在進階情境下，如果你確定需要在同一次請求的每個步驟都呼叫該相依（可能呼叫多次），而不是使用「快取」的值，你可以在使用 `Depends` 時設定參數 `use_cache=False`：
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python hl_lines="2"
+ async def needy_dependency(
+@@ -73,7 +73,7 @@ async def needy_dependency(
+ 
+ ////
+ 
+-//// tab | Python 3.10+ 未使用 Annotated
++//// tab | Python 未使用 Annotated
+ 
+ /// tip
+ 
+diff --git a/docs/zh-hant/docs/tutorial/path-params.md b/docs/zh-hant/docs/tutorial/path-params.md
+index ee3a25875bb65..dcd6d20ea4a3a 100644
+--- a/docs/zh-hant/docs/tutorial/path-params.md
++++ b/docs/zh-hant/docs/tutorial/path-params.md
+@@ -134,9 +134,9 @@
+ 
+ ### 建立 `Enum` 類別 { #create-an-enum-class }
+ 
+-匯入 `Enum` 並建立一個同時繼承自 `str` 與 `Enum` 的子類別。
++匯入 `StrEnum` 並建立一個繼承自它的子類別。
+ 
+-繼承自 `str` 之後，API 文件就能知道這些值的型別必須是 `string`，並能正確地呈現。
++`StrEnum` 的成員也是字串，因此 API 文件就能知道這些值的型別必須是 `string`，並能正確地呈現。
+ 
+ 然後建立具有固定值的類別屬性，這些就是可用的有效值：
+ 

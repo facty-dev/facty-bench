@@ -1,0 +1,345 @@
+diff --git a/fastapi/dependencies/utils.py b/fastapi/dependencies/utils.py
+index 2c5754a757c91..7be8f774c7b79 100644
+--- a/fastapi/dependencies/utils.py
++++ b/fastapi/dependencies/utils.py
+@@ -1045,10 +1045,6 @@ def _extract_form_items(
+                 value: Any = False
+             else:
+                 value = _get_multidict_value(field, received_body, alias=alias)
+-            if field.config is None:
+-                # Individual parameters are later looked up by their declared alias.
+-                alias = get_validation_alias(field)
+-                field_aliases.add(alias)
+             if value is not Undefined:
+                 yield alias, value, field
+                 # Leave later aliases unchanged for other fields or extra validation.
+@@ -1065,8 +1061,7 @@ def _extract_form_items(
+ async def _extract_form_body(
+     body_fields: list[ModelField],
+     received_body: FormData,
+-) -> dict[str, Any]:
+-    values: dict[str, Any] = {}
++) -> AsyncIterator[tuple[str, Any, ModelField | None]]:
+     for alias, value, field in _extract_form_items(body_fields, received_body):
+         if field is not None and isinstance(field.field_info, params.File):
+             if is_bytes_or_nonable_bytes_annotation(
+@@ -1084,8 +1079,7 @@ async def _extract_form_body(
+                     else:
+                         results.append(sub_value)
+                 value = serialize_sequence_value(field=field, value=results)
+-        values[alias] = value
+-    return values
++        yield alias, value, field
+ 
+ 
+ async def request_body_to_args(
+@@ -1099,6 +1093,7 @@ async def request_body_to_args(
+     single_not_embedded_field = len(body_fields) == 1 and not embed_body_fields
+     first_field = body_fields[0]
+     body_to_process = received_body
++    form_values: dict[str, tuple[str, Any]] = {}
+ 
+     fields_to_extract: list[ModelField] = body_fields
+ 
+@@ -1116,7 +1111,15 @@ async def request_body_to_args(
+             # Preserve all form values for validators around the union.
+             # Each branch applies its own model field extraction afterward.
+             fields_to_extract = []
+-        body_to_process = await _extract_form_body(fields_to_extract, received_body)
++        body_to_process = {}
++        async for alias, value, field in _extract_form_body(
++            fields_to_extract, received_body
++        ):
++            if single_not_embedded_field:
++                body_to_process[alias] = value
++            elif field is not None:
++                # Keep each parameter's selected alias and scalar/list shape.
++                form_values[field.name] = (alias, value)
+ 
+     if single_not_embedded_field:
+         loc: tuple[str, ...] = ("body",)
+@@ -1125,14 +1128,15 @@ async def request_body_to_args(
+         )
+         return {first_field.name: v_}, errors_
+     for field in body_fields:
+-        if isinstance(received_body, FormData):
+-            # Form values have already been extracted using their canonical aliases.
+-            aliases = [get_validation_alias(field)]
+-        else:
+-            aliases = [alias for alias, _ in _get_param_aliases(field)]
++        aliases = [alias for alias, _ in _get_param_aliases(field)]
+         loc = ("body", aliases[0])
+-        value: Any = Undefined
+-        if body_to_process is not Undefined and not isinstance(body_to_process, bytes):
++        value = Undefined
++        if isinstance(received_body, FormData):
++            alias, value = form_values.get(field.name, (aliases[0], Undefined))
++            loc = ("body", alias)
++        elif body_to_process is not Undefined and not isinstance(
++            body_to_process, bytes
++        ):
+             try:
+                 for alias in aliases:
+                     value = body_to_process.get(alias, Undefined)
+diff --git a/tests/test_request_params/test_file/test_nullable_and_defaults.py b/tests/test_request_params/test_file/test_nullable_and_defaults.py
+index d4d988564eeb2..5d6cd2dda37f3 100644
+--- a/tests/test_request_params/test_file/test_nullable_and_defaults.py
++++ b/tests/test_request_params/test_file/test_nullable_and_defaults.py
+@@ -300,6 +300,112 @@ def read_file(
+     assert response.json() == "hello"
+ 
+ 
++def test_file_alias_choices_errors_use_selected_aliases():
++    app = FastAPI()
++
++    @app.post("/")
++    def read_files(
++        file: Annotated[
++            UploadFile,
++            File(alias="legacy", validation_alias=AliasChoices("primary", "secondary")),
++        ],
++        files: Annotated[
++            list[UploadFile],
++            File(validation_alias=AliasChoices("primary-files", "secondary-files")),
++        ],
++    ):
++        return {"file": file.filename, "files": [item.filename for item in files]}
++
++    client = TestClient(app)
++    response = client.post(
++        "/",
++        files=[
++            ("secondary", ("one.txt", b"one")),
++            ("secondary-files", ("two.txt", b"two")),
++            ("secondary-files", ("three.txt", b"three")),
++        ],
++    )
++    assert response.status_code == 200
++    assert response.json() == {"file": "one.txt", "files": ["two.txt", "three.txt"]}
++
++    response = client.post(
++        "/",
++        files=[
++            ("secondary", (None, "invalid")),
++            ("secondary-files", ("valid.txt", b"valid")),
++            ("secondary-files", (None, "invalid")),
++            ("legacy", ("ignored.txt", b"ignored")),
++        ],
++    )
++    assert response.status_code == 422
++    assert [(error["type"], error["loc"]) for error in response.json()["detail"]] == [
++        ("value_error", ["body", "secondary"]),
++        ("value_error", ["body", "secondary-files", 1]),
++    ]
++
++    response = client.post(
++        "/",
++        files=[
++            ("primary", (None, "invalid")),
++            ("secondary", ("valid.txt", b"valid")),
++            ("primary-files", (None, "invalid")),
++            ("secondary-files", ("valid.txt", b"valid")),
++        ],
++    )
++    assert response.status_code == 422
++    assert [(error["type"], error["loc"]) for error in response.json()["detail"]] == [
++        ("value_error", ["body", "primary"]),
++        ("value_error", ["body", "primary-files", 0]),
++    ]
++
++    response = client.post("/")
++    assert response.status_code == 422
++    assert [(error["type"], error["loc"]) for error in response.json()["detail"]] == [
++        ("missing", ["body", "primary"]),
++        ("missing", ["body", "primary-files"]),
++    ]
++
++
++def test_unselected_file_alias_choices_use_the_next_alias():
++    app = FastAPI()
++
++    @app.post("/")
++    def read_file(
++        file: Annotated[
++            bytes,
++            File(alias="legacy", validation_alias=AliasChoices("file", "selected")),
++        ],
++    ):
++        return file.decode()
++
++    client = TestClient(app)
++    response = client.post(
++        "/",
++        content=(
++            b"--boundary\r\n"
++            b'Content-Disposition: form-data; name="file"; filename=""\r\n'
++            b"Content-Type: application/octet-stream\r\n\r\n"
++            b"\r\n--boundary\r\n"
++            b'Content-Disposition: form-data; name="selected"; filename="hello.txt"\r\n'
++            b"Content-Type: application/octet-stream\r\n\r\n"
++            b"hello\r\n--boundary--\r\n"
++        ),
++        headers={"content-type": "multipart/form-data; boundary=boundary"},
++    )
++    assert response.status_code == 200
++    assert response.json() == "hello"
++
++    response = client.post(
++        "/",
++        content=EMPTY_FILE_FORM,
++        headers={"content-type": "multipart/form-data; boundary=boundary"},
++    )
++    assert response.status_code == 422
++    assert [(error["type"], error["loc"]) for error in response.json()["detail"]] == [
++        ("missing", ["body", "file"]),
++    ]
++
++
+ @pytest.mark.parametrize(
+     "file_alias,files_alias",
+     [("primary", "primary-files"), ("secondary", "secondary-files"), ("file", "files")],
+diff --git a/tests/test_request_params/test_form/test_nullable_and_defaults.py b/tests/test_request_params/test_form/test_nullable_and_defaults.py
+index 0c45682f2b72c..abd7d1200341e 100644
+--- a/tests/test_request_params/test_form/test_nullable_and_defaults.py
++++ b/tests/test_request_params/test_form/test_nullable_and_defaults.py
+@@ -295,10 +295,8 @@ def read_model(params: Annotated[Model, Form()]):
+     assert response.json() == {"value": expected}
+ 
+ 
+-@pytest.mark.parametrize(
+-    "path,error_alias", [("/parameter", "value"), ("/model", "first")]
+-)
+-def test_required_form_alias_choices_preserve_validation_precedence(path, error_alias):
++@pytest.mark.parametrize("path", ["/parameter", "/model"])
++def test_required_form_alias_choices_preserve_validation_precedence(path):
+     app = FastAPI()
+ 
+     class Model(BaseModel):
+@@ -322,13 +320,31 @@ def read_model(params: Annotated[Model, Form()]):
+     response = client.post(path, data={"first": "invalid", "second": "5"})
+     assert response.status_code == 422
+     assert [(error["type"], error["loc"]) for error in response.json()["detail"]] == [
+-        ("int_parsing", ["body", error_alias]),
++        ("int_parsing", ["body", "first"]),
+     ]
+ 
+     response = client.post(path, data={"first": "", "second": ""})
+     assert response.status_code == 422
+     assert [(error["type"], error["loc"]) for error in response.json()["detail"]] == [
+-        ("missing", ["body", error_alias]),
++        ("missing", ["body", "first"]),
++    ]
++
++    response = client.post(path, data={"first": "", "second": "invalid"})
++    assert response.status_code == 422
++    assert [(error["type"], error["loc"]) for error in response.json()["detail"]] == [
++        ("int_parsing", ["body", "second"]),
++    ]
++
++    response = client.post(path, data={"second": "invalid"})
++    assert response.status_code == 422
++    assert [(error["type"], error["loc"]) for error in response.json()["detail"]] == [
++        ("int_parsing", ["body", "second"]),
++    ]
++
++    response = client.post(path)
++    assert response.status_code == 422
++    assert [(error["type"], error["loc"]) for error in response.json()["detail"]] == [
++        ("missing", ["body", "first"]),
+     ]
+ 
+ 
+@@ -396,6 +412,71 @@ def read_model(params: Annotated[Model, Form()]):
+     assert response.json() == {"value": expected}
+ 
+ 
++@pytest.mark.parametrize("encoding", ["urlencoded", "multipart"])
++def test_form_list_alias_choices_error_uses_selected_alias(encoding):
++    app = FastAPI()
++
++    @app.post("/")
++    def read_form(
++        values: Annotated[
++            list[int],
++            Form(alias="legacy", validation_alias=AliasChoices("first", "second")),
++        ],
++    ):
++        return values
++
++    client = TestClient(app)
++    if encoding == "urlencoded":
++        response = client.post("/", data={"second": ["1", "2"]})
++    else:
++        response = client.post(
++            "/", files=[("second", (None, "1")), ("second", (None, "2"))]
++        )
++    assert response.status_code == 200
++    assert response.json() == [1, 2]
++
++    if encoding == "urlencoded":
++        response = client.post("/", data={"second": ["1", "invalid"], "legacy": "3"})
++    else:
++        response = client.post(
++            "/",
++            files=[
++                ("second", (None, "1")),
++                ("second", (None, "invalid")),
++                ("legacy", (None, "3")),
++            ],
++        )
++    assert response.status_code == 422
++    assert response.json() == {
++        "detail": [
++            {
++                "type": "int_parsing",
++                "loc": ["body", "second", 1],
++                "msg": "Input should be a valid integer, unable to parse string as an integer",
++                "input": "invalid",
++            }
++        ]
++    }
++
++
++def test_individual_form_parameters_can_share_an_alias_choice():
++    app = FastAPI()
++
++    @app.post("/")
++    def read_form(
++        values: Annotated[
++            list[int], Form(validation_alias=AliasChoices("values", "shared"))
++        ],
++        value: Annotated[int, Form(validation_alias=AliasChoices("value", "shared"))],
++    ):
++        return {"values": values, "value": value}
++
++    client = TestClient(app)
++    response = client.post("/", data={"shared": ["1", "2"]})
++    assert response.status_code == 200
++    assert response.json() == {"values": [1, 2], "value": 2}
++
++
+ @pytest.mark.parametrize("encoding", ["urlencoded", "multipart"])
+ def test_form_model_fields_can_share_an_unused_alias_choice(encoding):
+     app = FastAPI()
+@@ -935,10 +1016,8 @@ def read_model(params: Annotated[Model, Form()]):
+     assert response.json() == {"value": False, "nullable": False}
+ 
+ 
+-@pytest.mark.parametrize(
+-    "path,error_alias", [("/parameter", "legacy"), ("/model", "enabled")]
+-)
+-def test_checkbox_alias_choices_preserve_validation_precedence(path, error_alias):
++@pytest.mark.parametrize("path", ["/parameter", "/model"])
++def test_checkbox_alias_choices_preserve_validation_precedence(path):
+     app = FastAPI()
+ 
+     class Model(BaseModel):
+@@ -976,7 +1055,7 @@ def read_model(params: Annotated[Model, Form()]):
+         "detail": [
+             {
+                 "type": "bool_parsing",
+-                "loc": ["body", error_alias],
++                "loc": ["body", "enabled"],
+                 "msg": "Input should be a valid boolean, unable to interpret input",
+                 "input": "invalid",
+             }

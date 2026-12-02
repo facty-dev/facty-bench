@@ -1,0 +1,37 @@
+diff --git a/packages/platform-node/adapters/node-request.ts b/packages/platform-node/adapters/node-request.ts
+index 4705f2a4c5f..044ee1f6b81 100644
+--- a/packages/platform-node/adapters/node-request.ts
++++ b/packages/platform-node/adapters/node-request.ts
+@@ -817,7 +817,12 @@ function preferredRedirectType(
+             : range.type === '*' && range.subtype === '*'
+               ? 0
+               : -1;
+-      if (specificity > (best?.specificity ?? -1)) {
++      if (
++        specificity >= 0 &&
++        (specificity > (best?.specificity ?? -1) ||
++          (specificity === best?.specificity &&
++            range.q > (best?.q ?? -Infinity)))
++      ) {
+         best = { q: range.q, specificity, order: range.order };
+       }
+     }
+diff --git a/packages/platform-node/test/adapters/node-request.spec.ts b/packages/platform-node/test/adapters/node-request.spec.ts
+index 58a38e88a35..82205ed0d19 100644
+--- a/packages/platform-node/test/adapters/node-request.spec.ts
++++ b/packages/platform-node/test/adapters/node-request.spec.ts
+@@ -1018,6 +1018,7 @@ describe('NodeResponse', () => {
+       ['*/*', 'text/plain'],
+       ['text/plain;q=0.5, text/html', 'text/html'],
+       ['text/html;q=0.5, text/plain;q=0.5', 'text/html'],
++      ['text/plain;q=0.5, text/plain;q=0.9, text/html;q=0.7', 'text/plain'],
+       ['application/json, text/*;q=0.2', 'text/plain'],
+     ])('should negotiate "%s" to %s', async (accept, type) => {
+       const response = await respond((req, res) => res.redirect(target), {
+
+diff --git a/src/ajax.js b/src/ajax.js
+--- a/src/ajax.js
++++ b/src/ajax.js
+@@ -10,3 +10,3 @@
+-	timeout: 0,
++	timeout: 30000,

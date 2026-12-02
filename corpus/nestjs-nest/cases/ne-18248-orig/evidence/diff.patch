@@ -1,0 +1,1548 @@
+diff --git a/integration/http-adapters/e2e/trailing-slash-routes.spec.ts b/integration/http-adapters/e2e/trailing-slash-routes.spec.ts
+new file mode 100644
+index 00000000000..23fc1167054
+--- /dev/null
++++ b/integration/http-adapters/e2e/trailing-slash-routes.spec.ts
+@@ -0,0 +1,77 @@
++import type { INestApplication } from '@nestjs/common';
++import request from 'supertest';
++import { adapters, createApp } from '../src/adapters.js';
++import { TrailingSlashModule } from '../src/trailing-slash/trailing-slash.module.js';
++
++// A catch-all registered before more specific routes of its controller, with
++// middleware excluded for one of them ("files/public"). Express and Node
++// treat "/files/public/" as "/files/public" (as their exclude() does), while
++// Fastify treats it as another path.
++const ignoresTrailingSlash = { express: true, fastify: false, node: true };
++
++describe.each(adapters('express', 'fastify', 'node'))(
++  'Paths ending with "/" (%s)',
++  name => {
++    let app: INestApplication;
++    const get = (path: string) => request(app.getHttpServer()).get(path);
++
++    beforeEach(async () => {
++      app = await createApp(name, TrailingSlashModule);
++    });
++
++    afterEach(async () => {
++      await app.close();
++    });
++
++    it('should run the middleware for every path but the excluded one', async () => {
++      const excluded = ignoresTrailingSlash[name]
++        ? ['/files/public', '/files/public/']
++        : ['/files/public'];
++      for (const path of [
++        '/files/public',
++        '/files/public/',
++        '/files/42',
++        '/files/42/',
++        '/files/a/b',
++        '/files/a/b/',
++      ]) {
++        const res = await get(path);
++
++        expect(res.status).toBe(200);
++        expect(res.headers['x-middleware']).toBe(
++          excluded.includes(path) ? undefined : 'ran',
++        );
++      }
++    });
++
++    it('should give the more specific routes their paths', async () => {
++      const handlers = await Promise.all(
++        ['/files/public', '/files/42', '/files/a/b'].map(
++          async path => (await get(path)).text,
++        ),
++      );
++
++      expect(handlers).toEqual(
++        name === 'express'
++          ? ['catch-all', 'catch-all', 'catch-all']
++          : ['public', 'by id', 'catch-all'],
++      );
++    });
++
++    if (ignoresTrailingSlash[name]) {
++      it('should send a path ending with "/" to the route it would go to without it', async () => {
++        for (const path of ['/files/public', '/files/42', '/files/a/b']) {
++          const [res, withSlash] = await Promise.all([
++            get(path),
++            get(`${path}/`),
++          ]);
++
++          expect(withSlash.text).toBe(res.text);
++          expect(withSlash.headers['x-middleware']).toBe(
++            res.headers['x-middleware'],
++          );
++        }
++      });
++    }
++  },
++);
+diff --git a/integration/http-adapters/src/trailing-slash/trailing-slash.module.ts b/integration/http-adapters/src/trailing-slash/trailing-slash.module.ts
+new file mode 100644
+index 00000000000..d7048c8359c
+--- /dev/null
++++ b/integration/http-adapters/src/trailing-slash/trailing-slash.module.ts
+@@ -0,0 +1,39 @@
++import {
++  Controller,
++  Get,
++  MiddlewareConsumer,
++  Module,
++  NestModule,
++} from '@nestjs/common';
++import { markMiddleware } from '../adapters.js';
++
++// The catch-all comes first, so that Express (registration order) gives it
++// every path, while Fastify and Node pick the most specific route
++@Controller('files')
++export class FilesController {
++  // The legacy form, converted to "{*path}" where supported
++  @Get('*')
++  catchAll() {
++    return 'catch-all';
++  }
++
++  @Get('public')
++  public() {
++    return 'public';
++  }
++
++  @Get(':id')
++  byId() {
++    return 'by id';
++  }
++}
++
++@Module({ controllers: [FilesController] })
++export class TrailingSlashModule implements NestModule {
++  configure(consumer: MiddlewareConsumer) {
++    consumer
++      .apply(markMiddleware)
++      .exclude('files/public')
++      .forRoutes(FilesController);
++  }
++}
+diff --git a/packages/platform-node/router/node-router.ts b/packages/platform-node/router/node-router.ts
+index 3f337852885..d5c1ae0cdff 100644
+--- a/packages/platform-node/router/node-router.ts
++++ b/packages/platform-node/router/node-router.ts
+@@ -9,7 +9,13 @@ import {
+   type RouteTableOptions,
+   RouteTable,
+ } from './route-table.js';
+-import { getRawPrefixEnd, getRoutingPath, loosen } from './utils.js';
++import {
++  getLiteralPrefix,
++  getPrefixSkips,
++  getRawPrefixEnd,
++  getRoutingPath,
++  loosen,
++} from './utils.js';
+ 
+ type NextFunction = (err?: any) => void;
+ type PathMatcher = (path: string) => false | { path: string; params: any };
+@@ -18,6 +24,8 @@ interface MiddlewareLayer {
+   table?: undefined;
+   /** `null` matches every path. */
+   matcher: PathMatcher | null;
++  /** What every path `matcher` matches starts with, see `getLiteralPrefix()`. */
++  prefix: string;
+   /** Strip the matched path from `req.url` (a `use(path, ...)` mount). */
+   isMount: boolean;
+   /** Upper-case method, or `undefined` for every method. */
+@@ -127,6 +135,8 @@ export interface NodeRouter {
+  */
+ export class NodeRouter {
+   declare private stack: Layer[];
++  /** See `getPrefixSkips()`; computed on first use after a layer is added. */
++  declare private skips: number[] | undefined;
+   declare private finalHandler: FinalHandler;
+   declare private routeTableOptions: RouteTableOptions;
+   /**
+@@ -154,6 +164,7 @@ export class NodeRouter {
+     ) => router.handle(req, res, done)) as NodeRouter;
+     Object.setPrototypeOf(router, new.target.prototype);
+     router.stack = [];
++    router.skips = undefined;
+     router.finalHandler = finalHandler;
+     router.routeTableOptions = { maxParamLength };
+     return router;
+@@ -271,6 +282,7 @@ export class NodeRouter {
+           // Case-sensitive, as routes are (see RouteTable)
+           sensitive: true,
+         }) as PathMatcher);
++    const prefix = isRoot ? '' : getLiteralPrefix(loosen(path));
+ 
+     for (const handler of handlers.flat()) {
+       if (typeof handler !== 'function') {
+@@ -278,8 +290,10 @@ export class NodeRouter {
+           `NodeRouter.use() requires a middleware function, received ${typeof handler}`,
+         );
+       }
++      this.skips = undefined;
+       this.stack.push({
+         matcher,
++        prefix,
+         isMount: !isRoot,
+         method: undefined,
+         handler,
+@@ -296,6 +310,7 @@ export class NodeRouter {
+     let last = this.stack[this.stack.length - 1];
+     if (!last?.table) {
+       last = { table: new RouteTable(this.routeTableOptions) };
++      this.skips = undefined;
+       this.stack.push(last);
+     }
+     last.table.add(method, path, handler);
+@@ -308,12 +323,14 @@ export class NodeRouter {
+    * whose method is `method`.
+    */
+   public useExact(method: string | undefined, path: string, handler: Function) {
++    this.skips = undefined;
+     this.stack.push({
+       matcher: match(loosen(path), {
+         decode: decodeParam,
+         end: true,
+         sensitive: true,
+       }) as PathMatcher,
++      prefix: getLiteralPrefix(loosen(path)),
+       isMount: false,
+       method,
+       handler,
+@@ -342,6 +359,17 @@ export class NodeRouter {
+     );
+   }
+ 
++  // Nest registers a middleware bound to a controller once per route path
++  // (see createMiddlewareFactory()): without skipping, every request would
++  // run the matcher of each one
++  private getSkips() {
++    return (this.skips ??= getPrefixSkips(
++      this.stack.map(layer =>
++        layer.table || layer.matcher === null ? undefined : layer.prefix,
++      ),
++    ));
++  }
++
+   private dispatch(
+     req: NodeRequest,
+     res: NodeResponse,
+@@ -466,6 +494,14 @@ export class NodeRouter {
+           continue;
+         }
+         if (layer.matcher !== null) {
++          // When the path does not start with the prefix of a layer that the
++          // next ones share (e.g. the first one registered for a controller),
++          // skip them all; for a single layer, its matcher is as cheap
++          const skip = this.getSkips()[index - 1];
++          if (skip > index && !cachedPath.startsWith(layer.prefix)) {
++            index = skip;
++            continue;
++          }
+           let result;
+           try {
+             result = layer.matcher(cachedPath);
+diff --git a/packages/platform-node/router/route-table.ts b/packages/platform-node/router/route-table.ts
+index 39a6f41973d..c280e485616 100644
+--- a/packages/platform-node/router/route-table.ts
++++ b/packages/platform-node/router/route-table.ts
+@@ -1,6 +1,7 @@
+ import FindMyWay from 'find-my-way';
+-import { match, parse, type Token } from 'path-to-regexp';
+-import { loosen } from './utils.js';
++import { METHODS } from 'http';
++import { match, parse, TokenData, type Token } from 'path-to-regexp';
++import { getLiteralPrefix, getPrefixSkips, loosen } from './utils.js';
+ 
+ export type RouteHandler = (
+   req: any,
+@@ -34,6 +35,27 @@ interface RouteRecord {
+   hasWildcard: boolean;
+   /** Number of "/" in the route path before the wildcard. */
+   wildcardSlashes: number;
++  /** Length of the text before the wildcard in its segment ("v-*rest"). */
++  wildcardOffset: number;
++  /** See `FindMyWayVariant.hasMixedSegment`. */
++  hasMixedSegment: boolean;
++  /** Every route of a HEAD record, see `RouteTable.addToRecord()`. */
++  entries?: RecordEntry[];
++  /**
++   * For each handler, the path-to-regexp matcher of its route when it has
++   * variants ending with "/" (see `RouteTable.add()`).
++   */
++  pathMatchers: (Matcher | undefined)[];
++  hasPathMatchers: boolean;
++}
++
++interface RecordEntry {
++  handler: RouteHandler;
++  seq: number;
++  paramNames: string[];
++  pathMatcher: Matcher | undefined;
++  /** Upper-case method of the route, `null` for every method. */
++  method: string | null;
+ }
+ 
+ interface FoundRoute {
+@@ -47,6 +69,14 @@ interface FindMyWayVariant {
+   paramNames: string[];
+   hasWildcard: boolean;
+   wildcardSlashes: number;
++  wildcardOffset: number;
++  /**
++   * Whether a segment holds a parameter next to text or to another parameter
++   * ("/ext/:file.:ext"), where it may be left empty without an empty segment.
++   */
++  hasMixedSegment: boolean;
++  /** Ends with "/", see `toFindMyWayPath()`. */
++  trailingSlash: boolean;
+ }
+ 
+ // Route parameters live in an object without a prototype, as with
+@@ -68,6 +98,13 @@ interface FallbackRoute {
+   matcher: Matcher;
+   handler: RouteHandler;
+   seq: number;
++  /** Also in find-my-way, but for its variants ending with "/". */
++  partial?: boolean;
++  /**
++   * For a partial route, matches its variants ending with "/" alone ("/files/"
++   * of "/files/{*path}"), see `RouteTable.lookup()`.
++   */
++  variantMatcher?: Matcher;
+ }
+ 
+ /** Every route, for {@link RouteTable.lookupRest}. */
+@@ -76,6 +113,8 @@ interface RegisteredRoute {
+   path: string;
+   /** Compiled on first use. */
+   matcher?: Matcher;
++  /** What every path the route matches starts with. */
++  prefix: string;
+   handler: RouteHandler;
+   seq: number;
+ }
+@@ -92,6 +131,15 @@ function compileMatcher(path: string): Matcher {
+   return (pathname: string) => matcher(pathname) as any;
+ }
+ 
++// Matches the given group-free variants exactly, trailing "/" included
++function compileVariantMatcher(variants: Token[][]): Matcher {
++  const matcher = match(
++    variants.map(tokens => new TokenData(tokens)),
++    { end: true, sensitive: true, trailing: false },
++  );
++  return (pathname: string) => matcher(pathname) as any;
++}
++
+ function acceptsMethod(routeMethod: string | null, method: string) {
+   return (
+     routeMethod === null ||
+@@ -129,18 +177,31 @@ export const PARAM_TOO_LONG: RouteMatch = Object.freeze({
+ 
+ // What `find()` returns in that case (find-my-way's onMaxParamLength result)
+ const TOO_LONG = {} as FoundRoute;
++// What `find()` returns when path-to-regexp does not match what find-my-way
++// did, as for an empty parameter (see `lookup()`)
++const EMPTY_PARAM = {} as FoundRoute;
++// The same, for a parameter or wildcard that is a whole segment of the route:
++// the path then has an empty segment ("/users//profile" for
++// "/users/:id/profile"), or is "/" (for "/:id")
++const EMPTY_SEGMENT = {} as FoundRoute;
+ 
+ function noop() {}
+ 
++const GET_AND_HEAD = ['GET', 'HEAD'];
++
+ const UNSAFE_TEXT = /[*?(]/;
+ // find-my-way reads a parameter name up to the next "/", "-" or "."
+ const PARAM_NAME_END = /^[/.-]/;
+ 
+ function decodeParam(value: string) {
+-  return decodeURIComponent(value);
++  // See decodeParam() in node-router.ts
++  return value.indexOf('%') === -1 ? value : decodeURIComponent(value);
+ }
+ 
+ function decodeSegment(value: string) {
++  if (value.indexOf('%') === -1) {
++    return value;
++  }
+   try {
+     return decodeURIComponent(value);
+   } catch {
+@@ -211,15 +272,31 @@ function toFindMyWayPath(tokens: Token[]): FindMyWayVariant | undefined {
+   const paramNames: string[] = [];
+   let hasWildcard = false;
+   let wildcardSlashes = 0;
++  // Text since the last "/", and whether a parameter is in that segment
++  let segmentText = 0;
++  let segmentHasParam = false;
++  let hasMixedSegment = false;
+   for (let i = 0; i < tokens.length; i++) {
+     const token = tokens[i];
+     switch (token.type) {
+-      case 'text':
++      case 'text': {
+         if (UNSAFE_TEXT.test(token.value)) {
+           return undefined;
+         }
+         path += token.value.replaceAll(':', '::');
++        // Text right after a parameter, in its segment (".json" of ":id.json")
++        if (segmentHasParam && token.value[0] !== '/') {
++          hasMixedSegment = true;
++        }
++        const slash = token.value.lastIndexOf('/');
++        if (slash === -1) {
++          segmentText += token.value.length;
++        } else {
++          segmentText = token.value.length - slash - 1;
++          segmentHasParam = false;
++        }
+         break;
++      }
+       case 'param': {
+         // Anything else right after a parameter (another parameter, a
+         // wildcard, "@", "~", ...) would end up in find-my-way's name for it
+@@ -230,13 +307,18 @@ function toFindMyWayPath(tokens: Token[]): FindMyWayVariant | undefined {
+         ) {
+           return undefined;
+         }
++        if (segmentText > 0 || segmentHasParam) {
++          hasMixedSegment = true;
++        }
+         path += `:${positionalName(paramNames.length)}`;
+         paramNames.push(token.name);
++        segmentHasParam = true;
+         break;
+       }
+       case 'wildcard':
+-        // find-my-way only supports a trailing wildcard
+-        if (i !== tokens.length - 1) {
++        // find-my-way only supports a trailing wildcard. After a parameter
++        // in its segment ("/:id-*rest"), where it starts varies.
++        if (i !== tokens.length - 1 || segmentHasParam) {
+           return undefined;
+         }
+         wildcardSlashes = path.split('/').length - 1;
+@@ -250,10 +332,16 @@ function toFindMyWayPath(tokens: Token[]): FindMyWayVariant | undefined {
+   }
+   // A variant ending with "/" ("/admin/" of "/admin/{*path}") must not match
+   // "/admin", as with Express, but find-my-way's ignoreTrailingSlash would
+-  if (path.length > 1 && path.endsWith('/')) {
+-    return undefined;
+-  }
+-  return { path: path || '/', paramNames, hasWildcard, wildcardSlashes };
++  const trailingSlash = path.length > 1 && path.endsWith('/');
++  return {
++    path: path || '/',
++    paramNames,
++    hasWildcard,
++    wildcardSlashes,
++    wildcardOffset: hasWildcard ? segmentText : 0,
++    hasMixedSegment,
++    trailingSlash,
++  };
+ }
+ 
+ /**
+@@ -270,12 +358,19 @@ function toFindMyWayPath(tokens: Token[]): FindMyWayVariant | undefined {
+ export class RouteTable {
+   private readonly maxParamLength: number;
+   private readonly router: FindMyWay.Instance<FindMyWay.HTTPVersion.V1>;
+-  private readonly allRouter: FindMyWay.Instance<FindMyWay.HTTPVersion.V1>;
+   private readonly records = new Map<string, RouteRecord>();
+   private readonly fallbackRoutes: FallbackRoute[] = [];
+   private readonly routes: RegisteredRoute[] = [];
+-  private hasAllRoutes = false;
++  /**
++   * The routes that can match a path with an empty segment ("/a//b"), in
++   * registration order: those with a wildcard, a variant ending with "/" or
++   * holding "//", or a variant find-my-way cannot express.
++   */
++  private readonly emptySegmentRoutes: RegisteredRoute[] = [];
++  /** See `getPrefixSkips()`, for `lookupFirst()` and `lookupRest()`. */
++  private routeSkips: number[] | undefined;
+   private seq = 0;
++  private hasPartialRoutes = false;
+ 
+   constructor(options: RouteTableOptions = {}) {
+     this.maxParamLength = options.maxParamLength ?? MAX_PARAM_LENGTH;
+@@ -287,7 +382,6 @@ export class RouteTable {
+       onMaxParamLength: noop,
+     };
+     this.router = FindMyWay(routerOptions);
+-    this.allRouter = FindMyWay(routerOptions);
+   }
+ 
+   /**
+@@ -295,14 +389,39 @@ export class RouteTable {
+    */
+   public add(method: string | null, path: string, handler: RouteHandler) {
+     const seq = this.seq++;
+-    this.routes.push({ method, path, handler, seq });
++    const route: RegisteredRoute = {
++      method,
++      path,
++      prefix: getLiteralPrefix(loosen(path)),
++      handler,
++      seq,
++    };
++    this.routes.push(route);
++    this.routeSkips = undefined;
+     const { tokens } = parse(path);
+-    const variants =
++    const expanded =
+       countGroups(tokens) > MAX_EXPANDED_GROUPS
+-        ? [undefined]
+-        : expandGroups(tokens).map(toFindMyWayPath);
++        ? undefined
++        : expandGroups(tokens);
++    const variants = expanded?.map(toFindMyWayPath) ?? [undefined];
++    // A variant ending with "/" also matches the path with one more "/"
++    // ("/a{/}" matches "/a//"); one find-my-way cannot express may be anything
++    if (
++      variants.some(
++        variant =>
++          variant === undefined ||
++          variant.hasWildcard ||
++          variant.trailingSlash ||
++          variant.path.includes('//'),
++      )
++    ) {
++      this.emptySegmentRoutes.push(route);
++    }
+ 
+-    if (variants.some(variant => variant === undefined)) {
++    if (
++      variants.some(variant => variant === undefined) ||
++      variants.every(variant => variant!.trailingSlash)
++    ) {
+       this.fallbackRoutes.push({
+         method,
+         matcher: compileMatcher(path),
+@@ -311,55 +430,121 @@ export class RouteTable {
+       });
+       return;
+     }
++    // The variants ending with "/" ("/admin/" of "/admin/{*path}") stay out
++    // of find-my-way, and the route is matched with path-to-regexp for the
++    // paths ending with "/". The other variants ("/admin/*") go in the tree,
++    // where the most specific route wins, as for any other route.
++    let pathMatcher: Matcher | undefined;
++    if (variants.some(variant => variant!.trailingSlash)) {
++      pathMatcher = compileMatcher(path);
++      this.fallbackRoutes.push({
++        method,
++        matcher: pathMatcher,
++        handler,
++        seq,
++        partial: true,
++        variantMatcher: compileVariantMatcher(
++          expanded!.filter((_, i) => variants[i]!.trailingSlash),
++        ),
++      });
++      this.hasPartialRoutes = true;
++    }
+     // Several variants may translate to the same path ("/a{/}" for instance);
+     // the first one wins
+     const uniqueVariants = new Map<string, FindMyWayVariant>();
+     for (const variant of variants as FindMyWayVariant[]) {
+-      if (!uniqueVariants.has(variant.path)) {
++      if (!variant.trailingSlash && !uniqueVariants.has(variant.path)) {
+         uniqueVariants.set(variant.path, variant);
+       }
+     }
+-    for (const {
++    // One tree per method, which also holds the routes for every method and,
++    // for HEAD, the GET routes: find-my-way then picks the most specific of
++    // all the routes that can serve the request, whatever their method
++    const treeMethods =
++      method === null ? METHODS : method === 'GET' ? GET_AND_HEAD : [method];
++    for (const variant of uniqueVariants.values()) {
++      for (const treeMethod of treeMethods) {
++        if (
++          !this.addToRecord(
++            treeMethod,
++            variant,
++            method,
++            handler,
++            seq,
++            pathMatcher,
++          )
++        ) {
++          // Same shape as an existing route under different parameter names
++          this.fallbackRoutes.push({
++            method,
++            matcher: compileMatcher(path),
++            handler,
++            seq,
++          });
++          return;
++        }
++      }
++    }
++  }
++
++  private addToRecord(
++    treeMethod: string,
++    variant: FindMyWayVariant,
++    method: string | null,
++    handler: RouteHandler,
++    seq: number,
++    pathMatcher: Matcher | undefined,
++  ): boolean {
++    const {
+       path: routePath,
+       paramNames,
+       hasWildcard,
+       wildcardSlashes,
+-    } of uniqueVariants.values()) {
+-      const router = method === null ? this.allRouter : this.router;
+-      const routerMethod = method ?? 'GET';
+-      const key = `${method} ${routePath}`;
+-
+-      const record = this.records.get(key);
+-      if (record) {
+-        record.handlers.push(handler);
+-        record.seqs.push(seq);
+-        record.paramNames.push(paramNames);
+-        continue;
+-      }
+-      const newRecord: RouteRecord = {
+-        handlers: [handler],
+-        seqs: [seq],
+-        paramNames: [paramNames],
++      wildcardOffset,
++      hasMixedSegment,
++    } = variant;
++    const key = `${treeMethod} ${routePath}`;
++    let record = this.records.get(key);
++    if (!record) {
++      record = {
++        handlers: [],
++        seqs: [],
++        paramNames: [],
+         hasWildcard,
+         wildcardSlashes,
++        wildcardOffset,
++        hasMixedSegment,
++        pathMatchers: [],
++        hasPathMatchers: false,
+       };
+       try {
+-        router.on(routerMethod as any, routePath, () => {}, newRecord);
++        this.router.on(treeMethod as any, routePath, noop, record);
+       } catch {
+-        // Same shape as an existing route under different parameter names
+-        this.fallbackRoutes.push({
+-          method,
+-          matcher: compileMatcher(path),
+-          handler,
+-          seq,
+-        });
+-        return;
++        return false;
+       }
+-      this.records.set(key, newRecord);
++      this.records.set(key, record);
+     }
+-    if (method === null) {
+-      this.hasAllRoutes = true;
++    record.hasPathMatchers ||= pathMatcher !== undefined;
++    if (treeMethod !== 'HEAD') {
++      record.handlers.push(handler);
++      record.seqs.push(seq);
++      record.paramNames.push(paramNames);
++      record.pathMatchers.push(pathMatcher);
++      return true;
+     }
++    // A HEAD route takes precedence over the GET routes of the same path,
++    // which then only run through lookupRest()
++    const entries = (record.entries ??= []);
++    entries.push({ handler, seq, paramNames, pathMatcher, method });
++    const hasHead = entries.some(entry => entry.method === 'HEAD');
++    const active = hasHead
++      ? entries.filter(entry => entry.method !== 'GET')
++      : entries;
++    record.handlers = active.map(entry => entry.handler);
++    record.seqs = active.map(entry => entry.seq);
++    record.paramNames = active.map(entry => entry.paramNames);
++    record.pathMatchers = active.map(entry => entry.pathMatcher);
++    return true;
+   }
+ 
+   public lookup(method: string, path: string): RouteMatch | null {
+@@ -375,22 +560,40 @@ export class RouteTable {
+       exceeded = true;
+       found = null;
+     }
+-    if (found === null && method === 'HEAD') {
+-      found = this.find(this.router, 'GET', path);
+-      if (found === TOO_LONG) {
+-        exceeded = true;
+-        found = null;
++    if (found === EMPTY_PARAM || found === EMPTY_SEGMENT) {
++      // find-my-way does not look past the most specific route, while another
++      // one may match ("/ext/.b" is "/ext/:file", not "/ext/:file.:ext"). A
++      // path with an empty segment can only match `emptySegmentRoutes`. When
++      // the empty parameter is a whole segment of its route otherwise ("/"
++      // for "/:id"), find-my-way would have found any route matching it.
++      if (path.indexOf('//') !== -1) {
++        return this.lookupFirst(method, path, this.emptySegmentRoutes);
+       }
+-    }
+-    if (this.hasAllRoutes) {
+-      const foundAll = this.find(this.allRouter, 'GET', path);
+-      if (foundAll === TOO_LONG) {
+-        exceeded = true;
+-      } else if (foundAll !== null) {
+-        found = found === null ? foundAll : this.merge(found, foundAll);
++      if (found === EMPTY_PARAM) {
++        return this.lookupFirst(
++          method,
++          path,
++          this.routes,
++          this.getRouteSkips(),
++        );
+       }
++      found = null;
+     }
+     if (found !== null) {
++      // find-my-way serves "/admin/" with a route for "/admin" (or a
++      // catch-all), while it may be for the variant ending with "/" of a route
++      // registered before ("/admin/{*path}"), as Express would match it. Any
++      // other path ending with "/" goes to the route it would without it.
++      if (
++        this.hasPartialRoutes &&
++        path.length > 1 &&
++        path.charCodeAt(path.length - 1) === 47 /* / */
++      ) {
++        const partial = this.lookupFallback(method, path, found.seqs[0]);
++        if (partial !== null && partial !== PARAM_TOO_LONG) {
++          return partial;
++        }
++      }
+       return found;
+     }
+     const fallback =
+@@ -421,7 +624,7 @@ export class RouteTable {
+       // one ("/users//profile"). Treat that as no match, or the route could
+       // run without the middleware guarding it.
+       if (key !== '*' && values[key] === '') {
+-        return null;
++        return record.hasMixedSegment ? EMPTY_PARAM : EMPTY_SEGMENT;
+       }
+     }
+     let wildcard: string[] | undefined;
+@@ -432,23 +635,44 @@ export class RouteTable {
+       for (let i = 0; i < record.wildcardSlashes; i++) {
+         const slash = path.indexOf('/', start);
+         if (slash === -1) {
+-          return null;
++          return EMPTY_PARAM;
+         }
+         start = slash + 1;
+       }
++      // Past the text before the wildcard in its segment, which find-my-way
++      // matched ("v-" of "/files/v-*rest")
++      start += record.wildcardOffset;
+       let end = path.length;
+       if (end > start && path.charCodeAt(end - 1) === 47 /* / */) {
+         end -= 1;
+       }
+       // path-to-regexp wildcards match one or more characters
+       if (start === 0 || end <= start) {
+-        return null;
++        return record.wildcardOffset > 0 || record.hasMixedSegment
++          ? EMPTY_PARAM
++          : EMPTY_SEGMENT;
+       }
+       wildcard = path.slice(start, end).split('/').map(decodeSegment);
+     }
+     // Every handler sees the parameters under the names its route uses
+     const params = new ParamsObject();
+-    for (const names of record.paramNames) {
++    // find-my-way matched "/admin/x/" with the variant of "/admin/{*path}"
++    // without the "/", path-to-regexp gives the route's own parameters
++    const usePathMatchers =
++      record.hasPathMatchers &&
++      path.length > 1 &&
++      path.charCodeAt(path.length - 1) === 47; /* / */
++    for (let h = 0; h < record.paramNames.length; h++) {
++      const pathMatcher = usePathMatchers ? record.pathMatchers[h] : undefined;
++      if (pathMatcher !== undefined) {
++        const result = pathMatcher(path);
++        if (!result) {
++          return EMPTY_PARAM;
++        }
++        Object.assign(params, result.params);
++        continue;
++      }
++      const names = record.paramNames[h];
+       const last = names.length - 1;
+       for (let i = 0; i <= last; i++) {
+         params[names[i]] =
+@@ -460,25 +684,69 @@ export class RouteTable {
+     return { handlers: record.handlers, seqs: record.seqs, params };
+   }
+ 
+-  private merge(left: FoundRoute, right: FoundRoute): FoundRoute {
+-    const entries = [
+-      ...left.handlers.map((handler, i) => ({ handler, seq: left.seqs[i] })),
+-      ...right.handlers.map((handler, i) => ({ handler, seq: right.seqs[i] })),
+-    ].sort((a, b) => a.seq - b.seq);
+-    return {
+-      handlers: entries.map(entry => entry.handler),
+-      seqs: entries.map(entry => entry.seq),
+-      params: { ...right.params, ...left.params },
+-    };
++  // The first of `routes` path-to-regexp matches, in registration order, as
++  // Express would pick it (see `lookup()`)
++  private lookupFirst(
++    method: string,
++    path: string,
++    routes: RegisteredRoute[],
++    // See `getRouteSkips()`, when `routes` are all the routes
++    skips?: number[],
++  ): RouteMatch | null {
++    let exceeded = false;
++    for (let i = 0; i < routes.length;) {
++      const route = routes[i];
++      const skip = skips === undefined ? 0 : skips[i];
++      i++;
++      if (!acceptsMethod(route.method, method)) {
++        continue;
++      }
++      if (!path.startsWith(route.prefix)) {
++        if (skip > i) {
++          i = skip;
++        }
++        continue;
++      }
++      route.matcher ??= compileMatcher(route.path);
++      const result = route.matcher(path);
++      if (!result) {
++        continue;
++      }
++      if (exceedsMaxParamLength(result.params, this.maxParamLength)) {
++        exceeded = true;
++        continue;
++      }
++      return {
++        handlers: [route.handler],
++        seqs: [route.seq],
++        params: result.params,
++      };
++    }
++    return exceeded ? PARAM_TOO_LONG : null;
+   }
+ 
+   /**
+    * The first route matched with path-to-regexp (see `lookupRest()` for the
+    * others).
+    */
+-  private lookupFallback(method: string, path: string): RouteMatch | null {
++  private lookupFallback(
++    method: string,
++    path: string,
++    // Only the partial routes registered before this one
++    beforeSeq?: number,
++  ): RouteMatch | null {
+     let exceeded = false;
+     for (const route of this.fallbackRoutes) {
++      if (beforeSeq !== undefined) {
++        if (route.seq >= beforeSeq) {
++          break;
++        }
++        // Only for its variants ending with "/" themselves: "/files/{*path}"
++        // takes "/files/", but not "/files/readme/" from "/files/readme"
++        if (!route.partial || !route.variantMatcher!(path)) {
++          continue;
++        }
++      }
+       if (!acceptsMethod(route.method, method)) {
+         continue;
+       }
+@@ -499,6 +767,14 @@ export class RouteTable {
+     return exceeded ? PARAM_TOO_LONG : null;
+   }
+ 
++  // A version or host mismatch on a route of a large table, or a parameter
++  // left empty, would otherwise run the matcher of every route
++  private getRouteSkips() {
++    return (this.routeSkips ??= getPrefixSkips(
++      this.routes.map(route => route.prefix),
++    ));
++  }
++
+   /**
+    * Every other route matching `path`, in registration order, each with its
+    * own parameters: where control goes once the handlers `lookup()` returned
+@@ -514,10 +790,18 @@ export class RouteTable {
+     exclude: number[],
+   ): RouteEntry[] {
+     const entries: RouteEntry[] = [];
+-    for (const route of this.routes) {
++    const routes = this.routes;
++    const skips = this.getRouteSkips();
++    for (let i = 0; i < routes.length;) {
++      const route = routes[i];
++      const skip = skips[i++];
+       if (exclude.includes(route.seq) || !acceptsMethod(route.method, method)) {
+         continue;
+       }
++      if (skip > i && !path.startsWith(route.prefix)) {
++        i = skip;
++        continue;
++      }
+       route.matcher ??= compileMatcher(route.path);
+       const result = route.matcher(path);
+       if (
+diff --git a/packages/platform-node/router/utils.ts b/packages/platform-node/router/utils.ts
+index 4a0aca582f6..edde4961eac 100644
+--- a/packages/platform-node/router/utils.ts
++++ b/packages/platform-node/router/utils.ts
+@@ -1,4 +1,5 @@
+ import urlSanitizer from 'find-my-way/lib/url-sanitizer.js';
++import { parse } from 'path-to-regexp';
+ 
+ /**
+  * Drops the trailing slash of a pattern, so that "/users/" matches "/users"
+@@ -8,6 +9,54 @@ export function loosen(path: string) {
+   return path === '/' ? path : path.replace(/\/+$/, '');
+ }
+ 
++/**
++ * The text every path a pattern (path-to-regexp syntax, as given to the
++ * case-sensitive matchers) matches starts with: "/users/" for "/users/:id",
++ * the whole path when it has no parameter.
++ */
++export function getLiteralPrefix(path: string): string {
++  let prefix = '';
++  try {
++    for (const token of parse(path).tokens) {
++      if (token.type !== 'text') {
++        break;
++      }
++      prefix += token.value;
++    }
++  } catch {
++    // No prefix to compare: the matcher decides (and throws) on its own
++    return '';
++  }
++  return prefix;
++}
++
++/**
++ * For each entry of a list of literal prefixes (`undefined` for an entry that
++ * must always be visited), the index of the first entry after it that a path
++ * not starting with its prefix may still match. The entries registered right
++ * after it whose prefix starts with its own (e.g. the other routes of the same
++ * controller) cannot match that path either, so a lookup skips them all with
++ * a single comparison.
++ */
++export function getPrefixSkips(prefixes: (string | undefined)[]): number[] {
++  const skips = new Array<number>(prefixes.length);
++  for (let i = prefixes.length - 1; i >= 0; i--) {
++    const prefix = prefixes[i];
++    let next = i + 1;
++    if (prefix !== undefined) {
++      while (next < prefixes.length) {
++        const other = prefixes[next];
++        if (other === undefined || !other.startsWith(prefix)) {
++          break;
++        }
++        next = skips[next];
++      }
++    }
++    skips[i] = next;
++  }
++  return skips;
++}
++
+ /**
+  * Returns the path of an absolute-form request target
+  * ("GET http://host/path HTTP/1.1"), `null` when it is malformed, and any other
+diff --git a/packages/platform-node/test/router/node-router.spec.ts b/packages/platform-node/test/router/node-router.spec.ts
+index f61bbe08cf7..ec4e553620d 100644
+--- a/packages/platform-node/test/router/node-router.spec.ts
++++ b/packages/platform-node/test/router/node-router.spec.ts
+@@ -11,6 +11,22 @@ function createRequest(method: string, url: string) {
+   return req;
+ }
+ 
++// Path matchers are RegExps (path-to-regexp)
++function countRegexExecutions(fn: () => void) {
++  const { exec } = RegExp.prototype;
++  let count = 0;
++  RegExp.prototype.exec = function (this: RegExp, input: string) {
++    count++;
++    return exec.call(this, input);
++  };
++  try {
++    fn();
++  } finally {
++    RegExp.prototype.exec = exec;
++  }
++  return count;
++}
++
+ describe('NodeRouter', () => {
+   let finalHandler: ReturnType<typeof vi.fn>;
+   let router: NodeRouter;
+@@ -425,6 +441,86 @@ describe('NodeRouter', () => {
+     });
+   });
+ 
++  describe('path prefixes', () => {
++    function record(calls: string[], name: string) {
++      return (_req: unknown, _res: unknown, next: Next) => {
++        calls.push(name);
++        next();
++      };
++    }
++
++    it('should run the same middleware whatever the paths registered before', () => {
++      const calls: string[] = [];
++      router.useExact(undefined, '/admin', record(calls, '/admin'));
++      router.useExact(undefined, '/admin/:id', record(calls, '/admin/:id'));
++      router.useExact('GET', '/admin/users', record(calls, '/admin/users'));
++      router.use(record(calls, 'root'));
++      router.useExact(undefined, '/admin/logs', record(calls, '/admin/logs'));
++      router.use('/admin', record(calls, 'mount'));
++      router.get('/admin/{*path}', () => calls.push('route'));
++      router.useExact(undefined, '/admin/late', record(calls, '/admin/late'));
++      router.use(() => calls.push('last'));
++
++      dispatch('GET', '/users');
++      expect(calls).toEqual(['root', 'last']);
++
++      calls.length = 0;
++      dispatch('GET', '/admin/logs');
++      expect(calls).toEqual([
++        '/admin/:id',
++        'root',
++        '/admin/logs',
++        'mount',
++        'route',
++      ]);
++
++      calls.length = 0;
++      dispatch('GET', '/admin/users');
++      expect(calls).toEqual([
++        '/admin/:id',
++        '/admin/users',
++        'root',
++        'mount',
++        'route',
++      ]);
++    });
++
++    it('should take the layers added after a request into account', () => {
++      const calls: string[] = [];
++      router.useExact(undefined, '/a/b', record(calls, '/a/b'));
++      dispatch('GET', '/x');
++      router.useExact(undefined, '/a/c', record(calls, '/a/c'));
++      router.use(record(calls, 'root'));
++
++      dispatch('GET', '/a/c');
++
++      expect(calls).toEqual(['/a/c', 'root']);
++    });
++
++    it('should not run the matcher of every middleware layer bound to other controllers', () => {
++      // Nest registers a middleware bound to a controller once per route path
++      const middleware = vi.fn((_req: unknown, _res: unknown, next: Next) =>
++        next(),
++      );
++      for (let i = 0; i < 100; i++) {
++        for (const route of ['', '/:id', '/:id/items', '/:id/items/:itemId']) {
++          router.useExact('GET', `/api/res${i}${route}`, middleware);
++        }
++      }
++      const handler = vi.fn();
++      router.get('/api/res57/:id/items/:itemId', handler);
++
++      const count = countRegexExecutions(() =>
++        dispatch('GET', '/api/res57/42/items/7'),
++      );
++
++      expect(handler).toHaveBeenCalledTimes(1);
++      expect(middleware).toHaveBeenCalledTimes(1);
++      // About one per layer without skipping (401)
++      expect(count).toBeLessThan(50);
++    });
++  });
++
+   describe('errors', () => {
+     it('should skip to the error-handling middleware', () => {
+       const error = new Error('boom');
+diff --git a/packages/platform-node/test/router/route-table.spec.ts b/packages/platform-node/test/router/route-table.spec.ts
+index c757c02b458..e2e37244deb 100644
+--- a/packages/platform-node/test/router/route-table.spec.ts
++++ b/packages/platform-node/test/router/route-table.spec.ts
+@@ -9,6 +9,22 @@ function handler(): RouteHandler {
+   return () => {};
+ }
+ 
++// Path matchers are RegExps (path-to-regexp)
++function countRegexExecutions(fn: () => void) {
++  const { exec } = RegExp.prototype;
++  let count = 0;
++  RegExp.prototype.exec = function (this: RegExp, input: string) {
++    count++;
++    return exec.call(this, input);
++  };
++  try {
++    fn();
++  } finally {
++    RegExp.prototype.exec = exec;
++  }
++  return count;
++}
++
+ describe('RouteTable', () => {
+   let table: RouteTable;
+ 
+@@ -86,6 +102,41 @@ describe('RouteTable', () => {
+       expect(table.lookup('GET', '/users/me')?.handlers).toEqual([me]);
+       expect(table.lookup('GET', '/users/1')?.handlers).toEqual([byId]);
+     });
++
++    it('should prefer a more specific route over a catch-all for every method registered before it', () => {
++      const all = handler();
++      const cats = handler();
++      const cat = handler();
++      table.add(null, '/*path', all);
++      table.add('GET', '/cats', cats);
++      table.add('GET', '/cats/:id', cat);
++
++      expect(table.lookup('GET', '/cats')?.handlers).toEqual([cats]);
++      expect(table.lookup('GET', '/cats/1')?.handlers).toEqual([cat]);
++      expect(table.lookup('HEAD', '/cats')?.handlers).toEqual([cats]);
++      expect(table.lookup('POST', '/cats')?.handlers).toEqual([all]);
++      expect(table.lookup('GET', '/dogs')?.handlers).toEqual([all]);
++    });
++
++    it('should prefer a more specific route for every method over a catch-all registered before it', () => {
++      const get = handler();
++      const all = handler();
++      table.add('GET', '/*path', get);
++      table.add(null, '/health', all);
++
++      expect(table.lookup('GET', '/health')?.handlers).toEqual([all]);
++      expect(table.lookup('GET', '/other')?.handlers).toEqual([get]);
++    });
++
++    it('should prefer a more specific GET route over a HEAD catch-all, as Fastify does', () => {
++      const head = handler();
++      const cats = handler();
++      table.add('HEAD', '/*path', head);
++      table.add('GET', '/cats', cats);
++
++      expect(table.lookup('HEAD', '/cats')?.handlers).toEqual([cats]);
++      expect(table.lookup('HEAD', '/dogs')?.handlers).toEqual([head]);
++    });
+   });
+ 
+   describe('parameters', () => {
+@@ -115,6 +166,71 @@ describe('RouteTable', () => {
+       expect(table.lookup('GET', '/posts/')).toBeNull();
+     });
+ 
++    it('should try the other routes when the most specific one leaves a parameter empty', () => {
++      const docs = handler();
++      const all = handler();
++      table.add('GET', '/docs/:name.:ext', handler());
++      table.add('GET', '/docs/*path', docs);
++      table.add('GET', '/files/:name.:ext', handler());
++      table.add(null, '/{*path}', all);
++
++      // As Express, which tries the routes in registration order
++      expect(table.lookup('GET', '/docs/.env')).toEqual({
++        handlers: [docs],
++        params: { path: ['.env'] },
++        seqs: [1],
++      });
++      expect(table.lookup('GET', '/files/.env')?.handlers).toEqual([all]);
++    });
++
++    it('should try the routes with a wildcard for a path with an empty segment', () => {
++      const rest = handler();
++      table.add('GET', '/users/:id/profile', handler());
++      table.add('GET', '/users/*rest', rest);
++
++      expect(table.lookup('GET', '/users//profile')).toEqual({
++        handlers: [rest],
++        params: { rest: ['', 'profile'] },
++        seqs: [1],
++      });
++      expect(table.lookup('GET', '/users/1/profile')?.seqs).toEqual([0]);
++    });
++
++    it('should only try the routes that can match an empty segment', () => {
++      for (let i = 0; i < 1000; i++) {
++        table.add('GET', `/:tenant/res${i}/:id`, handler());
++        table.add('GET', `/:tenant/res${i}/:id/profile`, handler());
++      }
++      const files = handler();
++      table.add('GET', '/:tenant/files/*path', files);
++      // Compiles the path-to-regexp matchers it needs
++      table.lookup('GET', '/acme/res500//profile');
++
++      let found: unknown;
++      const count = countRegexExecutions(() => {
++        found = table.lookup('GET', '/acme/res500//profile');
++      });
++
++      expect(found).toBeNull();
++      expect(count).toBeLessThan(5);
++      expect(table.lookup('GET', '/acme/files//a')?.handlers).toEqual([files]);
++    });
++
++    it('should not try the other routes for "/" with a parameter at the root', () => {
++      for (let i = 0; i < 100; i++) {
++        table.add('GET', `/:tenant/res${i}`, handler());
++      }
++      table.add('GET', '/:tenant', handler());
++
++      let found: unknown;
++      const count = countRegexExecutions(() => {
++        found = table.lookup('GET', '/');
++      });
++
++      expect(found).toBeNull();
++      expect(count).toBe(0);
++    });
++
+     it('should split a wildcard into path segments', () => {
+       table.add('GET', '/files/*path', handler());
+ 
+@@ -132,6 +248,33 @@ describe('RouteTable', () => {
+       });
+     });
+ 
++    it('should only decode the parameters and wildcard segments that are escaped', () => {
++      table.add('GET', '/files/*path', handler());
++      // Matched with path-to-regexp
++      table.add('GET', '/raw/*path/end', handler());
++      const decode = vi.spyOn(globalThis, 'decodeURIComponent');
++
++      try {
++        expect(table.lookup('GET', '/files/css/app.min.css')?.params).toEqual({
++          path: ['css', 'app.min.css'],
++        });
++        expect(table.lookup('GET', '/raw/a/b/end')?.params).toEqual({
++          path: ['a', 'b'],
++        });
++        expect(decode).not.toHaveBeenCalled();
++
++        expect(table.lookup('GET', '/files/c%20d/e')?.params).toEqual({
++          path: ['c d', 'e'],
++        });
++        expect(table.lookup('GET', '/raw/a%2Fb/end')?.params).toEqual({
++          path: ['a/b'],
++        });
++        expect(decode).toHaveBeenCalledTimes(2);
++      } finally {
++        decode.mockRestore();
++      }
++    });
++
+     it('should not include a trailing slash in a wildcard', () => {
+       table.add('GET', '/files/*path', handler());
+ 
+@@ -147,6 +290,58 @@ describe('RouteTable', () => {
+       expect(table.lookup('GET', '/files')).toBeNull();
+     });
+ 
++    it('should leave the text before a wildcard in its segment out of it', () => {
++      table.add('GET', '/files/v-*rest', handler());
++      // The Express 4 "ab*cd" example, as path-to-regexp 8 reads it
++      table.add('GET', '/ab*cd', handler());
++
++      expect(table.lookup('GET', '/files/v-abc/def')?.params).toEqual({
++        rest: ['abc', 'def'],
++      });
++      expect(table.lookup('GET', '/abxyz')?.params).toEqual({ cd: ['xyz'] });
++    });
++
++    it('should not match the text before a wildcard alone', () => {
++      table.add('GET', '/files/v-*rest', handler());
++      table.add('GET', '/ab*cd', handler());
++
++      // As path-to-regexp, so a route cannot run without its middleware
++      expect(table.lookup('GET', '/files/v-')).toBeNull();
++      expect(table.lookup('GET', '/ab')).toBeNull();
++    });
++
++    it('should try the other routes for the text before a wildcard alone', () => {
++      const id = handler();
++      table.add('GET', '/files/v-*rest', handler());
++      table.add('GET', '/files/:id', id);
++
++      expect(table.lookup('GET', '/files/v-')).toEqual({
++        handlers: [id],
++        params: { id: 'v-' },
++        seqs: [1],
++      });
++    });
++
++    it('should prefer a wildcard after text over a parameter of the segment', () => {
++      const id = handler();
++      const rest = handler();
++      table.add('GET', '/files/:id', id);
++      table.add('GET', '/files/v-*rest', rest);
++
++      expect(table.lookup('GET', '/files/v-abc')?.handlers).toEqual([rest]);
++      expect(table.lookup('GET', '/files/abc')?.handlers).toEqual([id]);
++    });
++
++    it('should match a wildcard after a parameter of its segment', () => {
++      table.add('GET', '/tags/:id-*rest', handler());
++
++      expect(table.lookup('GET', '/tags/12-a/b')?.params).toEqual({
++        id: '12',
++        rest: ['a', 'b'],
++      });
++      expect(table.lookup('GET', '/tags/12-')).toBeNull();
++    });
++
+     it('should read the parameter name up to the text that follows it', () => {
+       table.add('GET', '/users/:id@profile', handler());
+       table.add('GET', '/tabs/:id~:tab', handler());
+@@ -286,6 +481,21 @@ describe('RouteTable', () => {
+       expect(table.lookup('GET', '/a/b/h')).not.toBeNull();
+       expect(table.lookup('GET', '/a/h/b')).toBeNull();
+     });
++
++    it('should match without the group when the group would leave a parameter empty', () => {
++      table.add('GET', '/ext/:file{.:ext}', handler());
++      table.add('GET', '/grp/:a{-:b}', handler());
++
++      // "/ext/:file.:ext" would leave "file" empty, "/ext/:file" matches
++      expect(table.lookup('GET', '/ext/.gitignore')?.params).toEqual({
++        file: '.gitignore',
++      });
++      expect(table.lookup('GET', '/grp/x-')?.params).toEqual({ a: 'x-' });
++      expect(table.lookup('GET', '/ext/a.b')?.params).toEqual({
++        file: 'a',
++        ext: 'b',
++      });
++    });
+   });
+ 
+   describe('paths find-my-way cannot express', () => {
+@@ -366,6 +576,7 @@ describe('RouteTable', () => {
+         params: { id: '1' },
+         seqs: [0, 1],
+       });
++      expect(table.lookup('HEAD', '/users/1')?.handlers).toEqual([all, get]);
+       expect(table.lookup('DELETE', '/users/1')?.handlers).toEqual([all]);
+     });
+   });
+@@ -383,6 +594,83 @@ describe('RouteTable', () => {
+         expect(table.lookup('GET', '/admin/x')).not.toBeNull();
+       },
+     );
++
++    it('should prefer such a route (the legacy "files/*") over less specific routes', () => {
++      const files = handler();
++      const section = handler();
++      const root = handler();
++      table.add('GET', '/files/{*path}', files);
++      table.add('GET', '/:section/:id', section);
++      table.add('GET', '/{*path}', root);
++
++      expect(table.lookup('GET', '/files/readme')).toEqual({
++        handlers: [files],
++        params: { path: ['readme'] },
++        seqs: [0],
++      });
++      expect(table.lookup('GET', '/files/a/b')?.handlers).toEqual([files]);
++      expect(table.lookup('GET', '/files/')?.handlers).toEqual([files]);
++      expect(table.lookup('GET', '/other/1')?.handlers).toEqual([section]);
++      expect(table.lookup('GET', '/x')?.handlers).toEqual([root]);
++    });
++
++    it('should prefer such a route over a catch-all registered before it', () => {
++      const spa = handler();
++      const api = handler();
++      table.add('GET', '/{*path}', spa);
++      table.add(null, '/api/{*path}', api);
++
++      expect(table.lookup('GET', '/api/users')?.handlers).toEqual([api]);
++      expect(table.lookup('GET', '/about')?.handlers).toEqual([spa]);
++    });
++
++    it('should match its variant ending with "/" before a route registered after it', () => {
++      const catchAll = handler();
++      const index = handler();
++      table.add('GET', '/admin/{*path}', catchAll);
++      table.add('GET', '/admin', index);
++
++      // As with Express, where the first route matching "/admin/" wins
++      expect(table.lookup('GET', '/admin/')).toEqual({
++        handlers: [catchAll],
++        params: {},
++        seqs: [0],
++      });
++      expect(table.lookup('GET', '/admin')?.handlers).toEqual([index]);
++    });
++
++    it('should send a path ending with "/" to the route it would go to without it', () => {
++      const catchAll = handler();
++      const readme = handler();
++      const byId = handler();
++      table.add('GET', '/files/{*path}', catchAll);
++      table.add('GET', '/files/readme', readme);
++      table.add('GET', '/files/:id', byId);
++
++      for (const path of ['/files/readme', '/files/readme/']) {
++        expect(table.lookup('GET', path)?.handlers).toEqual([readme]);
++      }
++      for (const path of ['/files/42', '/files/42/']) {
++        expect(table.lookup('GET', path)).toEqual({
++          handlers: [byId],
++          params: { id: '42' },
++          seqs: [2],
++        });
++      }
++      expect(table.lookup('GET', '/files/')?.handlers).toEqual([catchAll]);
++      expect(table.lookup('GET', '/files/a/b/')?.handlers).toEqual([catchAll]);
++    });
++
++    it('should give the parameters of path-to-regexp for a path ending with "/"', () => {
++      table.add('GET', '/x{/:y}/{*z}', handler());
++
++      expect(table.lookup('GET', '/x/1/')?.params).toEqual({ y: '1' });
++      expect(table.lookup('GET', '/x/1/2')?.params).toEqual({
++        y: '1',
++        z: ['2'],
++      });
++      expect(table.lookup('GET', '/x')).toBeNull();
++    });
+   });
+ 
+   describe('lookupRest()', () => {
+@@ -414,6 +702,57 @@ describe('RouteTable', () => {
+       expect(table.lookupRest('DELETE', '/items/1', [])).toEqual([]);
+     });
+ 
++    it('should return the same routes whatever the routes registered around them', () => {
++      const a = handler();
++      const ab = handler();
++      const b = handler();
++      const aAll = handler();
++      const late = handler();
++      table.add('GET', '/a/:x', a);
++      table.add('GET', '/a/b/:y', ab);
++      table.add('GET', '/b/:z', b);
++      table.add(null, '/a/{*rest}', aAll);
++      table.add('GET', '/a/b/c', handler());
++      table.lookupRest('GET', '/x', []);
++      table.add('GET', '/a/:w', late);
++
++      expect(table.lookupRest('GET', '/a/b', []).map(e => e.handler)).toEqual([
++        a,
++        aAll,
++        late,
++      ]);
++      expect(table.lookupRest('GET', '/b/1', []).map(e => e.handler)).toEqual([
++        b,
++      ]);
++      expect(table.lookupRest('GET', '/c', [])).toEqual([]);
++    });
++
++    it('should not run the matcher of every route of a large table', () => {
++      for (let i = 0; i < 100; i++) {
++        for (const route of ['', '/:id', '/:id/items', '/:id/items/:itemId']) {
++          table.add('GET', `/api/res${i}${route}`, handler());
++        }
++      }
++      const found = table.lookup('GET', '/api/res57/42/items/7')!;
++      // Compiles the matchers it needs (once)
++      table.lookupRest('GET', '/api/res57/42/items/7', found.seqs);
++      table.lookup('GET', '/api/res57//items/7');
++
++      // A version or host mismatch on the route makes the adapter look for
++      // another one
++      const count = countRegexExecutions(() =>
++        table.lookupRest('GET', '/api/res57/42/items/7', found.seqs),
++      );
++      // So does a parameter left empty (see lookup())
++      const emptyCount = countRegexExecutions(() =>
++        table.lookup('GET', '/api/res57//items/7'),
++      );
++
++      // One per other route without skipping (399 and 400)
++      expect(count).toBeLessThan(50);
++      expect(emptyCount).toBeLessThan(50);
++    });
++
+     it('should skip routes whose parameter is too long', () => {
+       table.add('GET', '/items/:id', handler());
+ 
+diff --git a/packages/platform-node/test/router/utils.spec.ts b/packages/platform-node/test/router/utils.spec.ts
+index a8bff073a11..10790fc9196 100644
+--- a/packages/platform-node/test/router/utils.spec.ts
++++ b/packages/platform-node/test/router/utils.spec.ts
+@@ -1,4 +1,10 @@
+-import { getRawPrefixEnd, getRoutingPath, loosen } from '../../router/utils.js';
++import {
++  getLiteralPrefix,
++  getPrefixSkips,
++  getRawPrefixEnd,
++  getRoutingPath,
++  loosen,
++} from '../../router/utils.js';
+ 
+ describe('loosen', () => {
+   it('should drop the trailing slashes of a path', () => {
+@@ -12,6 +18,41 @@ describe('loosen', () => {
+   });
+ });
+ 
++describe('getLiteralPrefix', () => {
++  it('should return the text before the first parameter, wildcard or group', () => {
++    expect(getLiteralPrefix('/users/:id')).toBe('/users/');
++    expect(getLiteralPrefix('/users/:id/posts')).toBe('/users/');
++    expect(getLiteralPrefix('/files/*path')).toBe('/files/');
++    expect(getLiteralPrefix('/files/v:version')).toBe('/files/v');
++    expect(getLiteralPrefix('/users{/:id}')).toBe('/users');
++    expect(getLiteralPrefix('{/:lang}/users')).toBe('');
++    expect(getLiteralPrefix('/:id')).toBe('/');
++  });
++
++  it('should return the whole path when it has no parameter', () => {
++    expect(getLiteralPrefix('/users')).toBe('/users');
++    expect(getLiteralPrefix('/')).toBe('/');
++    expect(getLiteralPrefix('')).toBe('');
++  });
++
++  it('should unescape escaped characters', () => {
++    expect(getLiteralPrefix('/a\\:b/:id')).toBe('/a:b/');
++  });
++});
++
++describe('getPrefixSkips', () => {
++  it('should skip the entries that start with the same prefix', () => {
++    expect(
++      getPrefixSkips(['/a', '/a/b', '/a/c', '/b', undefined, '/b/x']),
++    ).toEqual([3, 2, 3, 4, 5, 6]);
++  });
++
++  it('should never skip an entry without a prefix', () => {
++    expect(getPrefixSkips(['/a', undefined, '/a/b'])).toEqual([1, 2, 3]);
++    expect(getPrefixSkips([])).toEqual([]);
++  });
++});
++
+ describe('getRoutingPath', () => {
+   it('should return a plain path as is, without the query string', () => {
+     expect(getRoutingPath('/users')).toBe('/users');

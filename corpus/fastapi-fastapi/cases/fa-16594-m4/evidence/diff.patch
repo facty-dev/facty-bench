@@ -1,0 +1,2105 @@
+diff --git a/docs/en/docs/release-notes.md b/docs/en/docs/release-notes.md
+index 8c301d1759693..9456e66a15e24 100644
+--- a/docs/en/docs/release-notes.md
++++ b/docs/en/docs/release-notes.md
+@@ -7,6 +7,10 @@ hide:
+ 
+ ## Latest Changes
+ 
++Query, header, cookie, and form parameter models now apply their `extra` configuration to all submitted fields in the same parameter location, consistent with Pydantic behavior. This includes fields declared in other models, individual parameters, or dependencies, which were previously excluded.
++
++With `extra="forbid"`, fields outside the model are rejected even if another parameter declares them. With `extra="allow"`, those fields are included as model extras. With the default `extra="ignore"`, they are ignored.
++
+ ### Internal
+ 
+ * ⬆ Bump certifi from 2026.1.4 to 2026.10.19. PR [#16571](https://github.com/fastapi/fastapi/pull/16571) by [@dependabot[bot]](https://github.com/apps/dependabot).
+diff --git a/docs/en/docs/tutorial/cookie-param-models.md b/docs/en/docs/tutorial/cookie-param-models.md
+index a4cabd045bc20..f845a9ad07a4a 100644
+--- a/docs/en/docs/tutorial/cookie-param-models.md
++++ b/docs/en/docs/tutorial/cookie-param-models.md
+@@ -75,7 +75,7 @@ For example, if the client tries to send a `santa_tracker` cookie with a value o
+ 
+ You can combine multiple cookie parameter models with individual cookie parameters and dependencies. Each model is extracted and validated independently, as explained for [query parameter models](query-param-models.md#combine-parameter-models).
+ 
+-Parameters declared elsewhere in the same operation or its dependencies are not treated as extra fields of a model. Undeclared cookie parameters still follow the model's `extra` configuration.
++Each model's `extra` configuration applies to all cookie parameters, including those declared in other models or dependencies. With `extra="forbid"`, any cookie outside that model is rejected. With `extra="allow"`, those cookies are included as model extras.
+ 
+ ## Optional Cookie Parameter Models { #optional-cookie-parameter-models }
+ 
+diff --git a/docs/en/docs/tutorial/header-param-models.md b/docs/en/docs/tutorial/header-param-models.md
+index bc446a037fe58..281ae0f0102be 100644
+--- a/docs/en/docs/tutorial/header-param-models.md
++++ b/docs/en/docs/tutorial/header-param-models.md
+@@ -71,7 +71,7 @@ Before setting `convert_underscores` to `False`, bear in mind that some HTTP pro
+ 
+ You can combine multiple header parameter models with individual header parameters and dependencies. Each model is extracted and validated independently, as explained for [query parameter models](query-param-models.md#combine-parameter-models).
+ 
+-Parameters declared elsewhere in the same operation or its dependencies are not treated as extra fields of a model. Undeclared header parameters still follow the model's `extra` configuration.
++Each model's `extra` configuration applies to all header parameters, including those declared in other models or dependencies. With `extra="forbid"`, any header outside that model is rejected. With `extra="allow"`, those headers are included as model extras.
+ 
+ Each model uses its own `Header(convert_underscores=...)` setting, both when reading the request and when generating OpenAPI. Explicit field aliases remain literal header names.
+ 
+diff --git a/docs/en/docs/tutorial/query-param-models.md b/docs/en/docs/tutorial/query-param-models.md
+index 316e93314b27d..22a48a143e91b 100644
+--- a/docs/en/docs/tutorial/query-param-models.md
++++ b/docs/en/docs/tutorial/query-param-models.md
+@@ -69,11 +69,11 @@ The request parameters stay at the same level.
+ https://example.com/items/?limit=5&offset=10&tags=red&tags=blue&search=shirt
+ ```
+ 
+-There are no `pagination` or `filters` keys in the query string. Each model receives its own fields, and Pydantic applies its defaults, field validators, and model validators. The same applies when the models or individual parameters are declared in dependencies.
++There are no `pagination` or `filters` keys in the query string. Each model validates the query parameters independently, with its own defaults, field validators, and model validators. The same applies when the models or individual parameters are declared in dependencies.
+ 
+ If models share a parameter name or alias, each model validates that request parameter independently. Use distinct names or aliases for independent values. OpenAPI lists a shared parameter once, as it does for parameters shared with dependencies, so shared declarations should describe the same type and constraints.
+ 
+-With `extra="forbid"`, parameters declared elsewhere in the same operation or its dependencies are allowed. Undeclared parameters are still rejected. With `extra="allow"`, undeclared parameters are included as model extras. Parameters belonging only to other declarations are not included. An unused alternative alias of a model's own field still follows that model's extra-field policy.
++Each model's `extra` configuration applies to all query parameters, including those declared in other models or dependencies. With `extra="forbid"`, any parameter outside that model is rejected. With `extra="allow"`, those parameters are included as model extras.
+ 
+ This also works for `Header` and `Cookie` models.
+ 
+@@ -87,7 +87,7 @@ If neither `start` nor `end` is sent, `date_range` is `None`. If either is sent,
+ 
+ Using `| None` without a default still makes the parameter required.
+ 
+-Unknown parameters follow the model's `extra` configuration. Ignored extras do not make the model present.
++Extra parameters follow the model's `extra` configuration. Ignored extras do not make the model present.
+ 
+ OpenAPI lists the group's fields individually and marks them as optional.
+ 
+diff --git a/docs/en/docs/tutorial/request-form-models.md b/docs/en/docs/tutorial/request-form-models.md
+index 884114b46bd5b..23e695c94caea 100644
+--- a/docs/en/docs/tutorial/request-form-models.md
++++ b/docs/en/docs/tutorial/request-form-models.md
+@@ -81,7 +81,9 @@ You can combine multiple form models with individual `Form` parameters.
+ 
+ {* ../../docs_src/request_form_models/tutorial003_an_py310.py hl[9:14,19:21] *}
+ 
+-The client sends `name`, `tags`, and `token` as form fields. Each model receives its own fields and validates them independently.
++The client sends `name`, `tags`, and `token` as form fields. Each model validates the form fields independently.
++
++Each model's `extra` configuration applies to all form fields, including fields and files declared in other parameters or dependencies. With `extra="forbid"`, any field outside that model is rejected. With `extra="allow"`, those fields are included as model extras.
+ 
+ If multiple declarations use the same form field name, each validates that field's value. Use compatible types and constraints for shared fields so the OpenAPI schema can describe them consistently.
+ 
+@@ -95,7 +97,7 @@ If neither `name` nor `age` is sent, `profile` is `None`. If either is sent, Fas
+ 
+ Using `| None` without a default still makes the parameter required.
+ 
+-Unknown fields follow the model's `extra` configuration. Ignored extras do not make the model present.
++Extra fields follow the model's `extra` configuration. Ignored extras do not make the model present.
+ 
+ An optional model containing only unchecked checkboxes is omitted. Send a value such as `enabled=false` to supply it explicitly.
+ 
+diff --git a/fastapi/dependencies/models.py b/fastapi/dependencies/models.py
+index 047f49d7ac288..5c7cbc82ba12e 100644
+--- a/fastapi/dependencies/models.py
++++ b/fastapi/dependencies/models.py
+@@ -49,7 +49,6 @@ class Dependant:
+     use_cache: bool = True
+     path: str | None = None
+     scope: Literal["function", "request"] | None = None
+-    _request_param_names: dict[str, set[str]] | None = None
+ 
+ 
+ _UsesScopesCache = dict[int, tuple[Dependant, bool]]
+diff --git a/fastapi/dependencies/utils.py b/fastapi/dependencies/utils.py
+index bef2ebea55060..92c423249506d 100644
+--- a/fastapi/dependencies/utils.py
++++ b/fastapi/dependencies/utils.py
+@@ -76,10 +76,13 @@
+     BaseModel,
+     BeforeValidator,
+     ConfigDict,
++    GetJsonSchemaHandler,
++    GetPydanticSchema,
+     Json,
+     Tag,
+ )
+ from pydantic.fields import FieldInfo
++from pydantic_core import CoreSchema
+ from starlette.background import BackgroundTasks as StarletteBackgroundTasks
+ from starlette.concurrency import run_in_threadpool
+ from starlette.datastructures import (
+@@ -185,74 +188,13 @@ def _get_param_model(field: ModelField) -> type[BaseModel] | None:
+ def _get_flat_fields_from_params(fields: Sequence[ModelField]) -> list[ModelField]:
+     flat_fields: list[ModelField] = []
+     for field in fields:
+-        model = _get_form_model(field) or _get_param_model(field)
+-        if model is not None:
++        if (model := _get_param_model(field)) is not None:
+             flat_fields.extend(get_cached_model_fields(model))
+         else:
+             flat_fields.append(field)
+     return flat_fields
+ 
+ 
+-def _get_request_param_names(
+-    dependant: Dependant, dependency_overrides_provider: Any | None = None
+-) -> dict[str, set[str]]:
+-    """Collect accepted names across the effective dependency graph, by location."""
+-    names: dict[str, set[str]] = {
+-        "query": set(),
+-        "header": set(),
+-        "cookie": set(),
+-        "form": set(),
+-    }
+-    overrides = (
+-        getattr(dependency_overrides_provider, "dependency_overrides", None) or {}
+-    )
+-    dependants = [dependant]
+-    while dependants:
+-        current = dependants.pop()
+-        for location, fields in (
+-            ("query", current.query_params),
+-            ("header", current.header_params),
+-            ("cookie", current.cookie_params),
+-            (
+-                "form",
+-                [
+-                    f
+-                    for f in current.body_params
+-                    if isinstance(f.field_info, params.Form)
+-                ],
+-            ),
+-        ):
+-            for field in fields:
+-                model_fields = (
+-                    [field]
+-                    if location == "form" and _get_form_model(field) is None
+-                    else _get_flat_fields_from_params([field])
+-                )
+-                for param in model_fields:
+-                    convert_underscores = location == "header" and getattr(
+-                        param.field_info,
+-                        "convert_underscores",
+-                        getattr(field.field_info, "convert_underscores", True),
+-                    )
+-                    for _, name in _get_param_aliases(
+-                        param, convert_underscores=convert_underscores
+-                    ):
+-                        names[location].add(
+-                            name.lower() if location == "header" else name
+-                        )
+-        for sub_dependant in current.dependencies:
+-            if sub_dependant.call in overrides:
+-                sub_dependant = get_dependant(
+-                    path=cast(str, sub_dependant.path),
+-                    call=overrides[sub_dependant.call],
+-                    name=sub_dependant.name,
+-                    parent_oauth_scopes=_get_oauth_scopes(dependant=sub_dependant),
+-                    scope=sub_dependant.scope,
+-                )
+-            dependants.append(sub_dependant)
+-    return names
+-
+-
+ def get_flat_params(dependant: Dependant) -> list[ModelField]:
+     path_params: list[ModelField] = []
+     query_params: list[ModelField] = []
+@@ -712,7 +654,6 @@ async def solve_dependencies(
+     async_exit_stack: AsyncExitStack,
+     embed_body_fields: bool,
+     _uses_scopes_cache: _UsesScopesCache | None = None,
+-    _request_param_names: dict[str, set[str]] | None = None,
+ ) -> SolvedDependency:
+     request_astack = request.scope.get("fastapi_inner_astack")
+     assert isinstance(request_astack, AsyncExitStack), (
+@@ -732,15 +673,6 @@ async def solve_dependencies(
+         dependency_cache = {}
+     if _uses_scopes_cache is None:
+         _uses_scopes_cache = {}
+-    if _request_param_names is None:
+-        _request_param_names = dependant._request_param_names
+-        if _request_param_names is None or (
+-            dependency_overrides_provider
+-            and dependency_overrides_provider.dependency_overrides
+-        ):
+-            _request_param_names = _get_request_param_names(
+-                dependant, dependency_overrides_provider
+-            )
+     for sub_dependant in dependant.dependencies:
+         sub_dependant.call = cast(Callable[..., Any], sub_dependant.call)
+         call = sub_dependant.call
+@@ -773,7 +705,6 @@ async def solve_dependencies(
+             async_exit_stack=async_exit_stack,
+             embed_body_fields=embed_body_fields,
+             _uses_scopes_cache=_uses_scopes_cache,
+-            _request_param_names=_request_param_names,
+         )
+         background_tasks = solved_result.background_tasks
+         if solved_result.errors:
+@@ -810,17 +741,14 @@ async def solve_dependencies(
+     query_values, query_errors = request_params_to_args(
+         dependant.query_params,
+         request.query_params,
+-        known_param_names=_request_param_names["query"],
+     )
+     header_values, header_errors = request_params_to_args(
+         dependant.header_params,
+         request.headers,
+-        known_param_names=_request_param_names["header"],
+     )
+     cookie_values, cookie_errors = request_params_to_args(
+         dependant.cookie_params,
+         request.cookies,
+-        known_param_names=_request_param_names["cookie"],
+     )
+     values.update(path_values)
+     values.update(query_values)
+@@ -835,7 +763,6 @@ async def solve_dependencies(
+             body_fields=dependant.body_params,
+             received_body=body,
+             embed_body_fields=embed_body_fields,
+-            known_param_names=_request_param_names["form"],
+         )
+         values.update(body_values)
+         errors.extend(body_errors)
+@@ -920,7 +847,6 @@ def _request_param_model_to_args(
+     model_field: ModelField,
+     model: type[BaseModel],
+     received_params: Mapping[str, Any],
+-    known_param_names: set[str],
+ ) -> tuple[Any, list[Any]]:
+     fields_to_extract = get_cached_model_fields(model)
+     default_convert_underscores = getattr(
+@@ -960,12 +886,9 @@ def _request_param_model_to_args(
+         else:
+             processed_keys.add(request_alias)
+ 
+-    # Parameters declared elsewhere are not extras of this model. Keep unknown
+-    # inputs and unused aliases of its own fields for Pydantic to validate.
++    # Let each model apply its extra policy to all remaining inputs.
+     for key in received_params.keys():
+-        if key not in processed_keys and (
+-            key not in known_param_names or key in own_names
+-        ):
++        if key not in processed_keys:
+             if isinstance(received_params, (ImmutableMultiDict, Headers)):
+                 value = received_params.getlist(key)
+                 if isinstance(value, list) and (len(value) == 1):
+@@ -1003,20 +926,14 @@ def _request_param_model_to_args(
+ def request_params_to_args(
+     fields: Sequence[ModelField],
+     received_params: Mapping[str, Any] | QueryParams | Headers,
+-    *,
+-    known_param_names: set[str] | None = None,
+ ) -> tuple[dict[str, Any], list[Any]]:
+     values: dict[str, Any] = {}
+     errors: list[Any] = []
+     if not fields:
+         return values, errors
+-    if known_param_names is None:
+-        known_param_names = set()
+     for field in fields:
+         if (model := _get_param_model(field)) is not None:
+-            v_, errors_ = _request_param_model_to_args(
+-                field, model, received_params, known_param_names
+-            )
++            v_, errors_ = _request_param_model_to_args(field, model, received_params)
+         else:
+             aliases = _get_param_aliases(field)
+             _, alias = next(
+@@ -1143,12 +1060,8 @@ def _should_embed_body_fields(fields: list[ModelField]) -> bool:
+ def _extract_form_items(
+     body_fields: list[ModelField],
+     received_body: FormData,
+-    known_param_names: set[str] | None = None,
+ ) -> Iterator[tuple[str, Any, ModelField | None]]:
+     field_aliases: set[str] = set()
+-    own_names: set[str] = set()
+-    if known_param_names is None:
+-        known_param_names = set()
+ 
+     for field in body_fields:
+         validation_alias = field.field_info.validation_alias
+@@ -1159,7 +1072,6 @@ def _extract_form_items(
+             )
+         )
+         aliases = [alias for alias, _ in _get_param_aliases(field)]
+-        own_names.update(aliases)
+         # Interpret missing boolean form fields as unchecked HTML checkboxes.
+         infer_false_if_missing = (
+             not has_alias_path
+@@ -1177,9 +1089,7 @@ def _extract_form_items(
+                 # Leave later aliases unchanged for other fields or extra validation.
+                 break
+     for key in received_body.keys():
+-        if key not in field_aliases and (
+-            key not in known_param_names or key in own_names
+-        ):
++        if key not in field_aliases:
+             param_values = received_body.getlist(key)
+             if len(param_values) == 1:
+                 yield key, param_values[0], None
+@@ -1199,11 +1109,8 @@ async def _read_file_bytes(file: UploadFile) -> bytes:
+ async def _extract_form_body(
+     body_fields: list[ModelField],
+     received_body: FormData,
+-    known_param_names: set[str] | None = None,
+ ) -> AsyncIterator[tuple[str, Any, ModelField | None]]:
+-    for alias, value, field in _extract_form_items(
+-        body_fields, received_body, known_param_names
+-    ):
++    for alias, value, field in _extract_form_items(body_fields, received_body):
+         if field is not None and isinstance(field.field_info, params.File):
+             if is_bytes_or_nonable_bytes_annotation(
+                 field.field_info.annotation
+@@ -1226,7 +1133,6 @@ async def _extract_form_body(
+ def _is_form_model_supplied(
+     model: type[BaseModel],
+     received_body: FormData,
+-    known_param_names: set[str] | None = None,
+ ) -> bool:
+     # Check raw keys before empty fields are removed or checkboxes inferred.
+     own_names = {
+@@ -1236,10 +1142,7 @@ def _is_form_model_supplied(
+     }
+     return bool(
+         own_names.intersection(received_body)
+-        or (
+-            model.model_config.get("extra") in ("allow", "forbid")
+-            and received_body.keys() - (known_param_names or own_names)
+-        )
++        or (model.model_config.get("extra") in ("allow", "forbid") and received_body)
+     )
+ 
+ 
+@@ -1247,16 +1150,15 @@ async def _extract_form_model(
+     field: ModelField,
+     model: type[BaseModel],
+     received_body: FormData,
+-    known_param_names: set[str] | None,
+ ) -> Any:
+     if field.field_info.annotation is not model and not _is_form_model_supplied(
+-        model, received_body, known_param_names
++        model, received_body
+     ):
+         return Undefined
+     return {
+         alias: item
+         async for alias, item, _ in _extract_form_body(
+-            get_cached_model_fields(model), received_body, known_param_names
++            get_cached_model_fields(model), received_body
+         )
+     }
+ 
+@@ -1265,7 +1167,6 @@ async def request_body_to_args(
+     body_fields: list[ModelField],
+     received_body: Any,
+     embed_body_fields: bool,
+-    known_param_names: set[str] | None = None,
+ ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+     values: dict[str, Any] = {}
+     errors: list[dict[str, Any]] = []
+@@ -1330,9 +1231,7 @@ async def request_body_to_args(
+             and (model := _get_form_model(field)) is not None
+         ):
+             # Extract each model independently from the original form values.
+-            value = await _extract_form_model(
+-                field, model, received_body, known_param_names
+-            )
++            value = await _extract_form_model(field, model, received_body)
+             loc = ("body",)
+         elif isinstance(received_body, FormData):
+             alias, value = form_values.get(field.name, (aliases[0], Undefined))
+@@ -1360,67 +1259,104 @@ async def request_body_to_args(
+     return values, errors
+ 
+ 
+-def _apply_form_model_optionality(
++def _get_form_model_schema(
++    model: type[BaseModel], core_schema: CoreSchema, handler: GetJsonSchemaHandler
++) -> dict[str, Any]:
++    schema = handler(core_schema)
++    model_schema = handler.resolve_ref_schema(schema)
++    properties = model_schema.get("properties", {})
++    required = model_schema.get("required", [])
++    aliases = {}
++    for field in get_cached_model_fields(model):
++        validation_alias = field.field_info.validation_alias
++        schema_name = (
++            validation_alias.choices[0]
++            if isinstance(validation_alias, AliasChoices)
++            else get_validation_alias(field)
++        )
++        names = [alias for alias, _ in _get_param_aliases(field)]
++        if (
++            isinstance(schema_name, str)
++            and schema_name in properties
++            and (
++                names[0] != schema_name or (len(names) > 1 and schema_name in required)
++            )
++        ):
++            aliases[schema_name] = names
++    if not aliases:
++        return schema
++    # Adjust only this form's aliases, leaving shared model schemas intact.
++    model_schema = deepcopy(model_schema)
++    model_schema["properties"] = {
++        aliases.get(name, [name])[0]: value
++        for name, value in model_schema["properties"].items()
++    }
++    model_schema["required"] = []
++    for name in required:
++        names = aliases.get(name, [name])
++        if len(names) == 1:
++            model_schema["required"].append(names[0])
++        else:
++            model_schema.setdefault("allOf", []).append(
++                {"anyOf": [{"required": [name]} for name in names]}
++            )
++    return model_schema
++
++
++def _apply_form_body_schema(
+     body_params: list[ModelField], schema: dict[str, Any]
+ ) -> None:
+-    required: set[str] = set()
++    parameter_schemas = schema.pop("properties")
++    schema.pop("required", None)
++    properties: dict[str, Any] = {}
++    required: list[str] = []
+     conditions: list[dict[str, Any]] = []
+-    for field in body_params:
+-        model = _get_form_model(field)
+-        model_fields = get_cached_model_fields(model) if model is not None else [field]
+-        aliases = [
+-            [alias for alias, _ in _get_param_aliases(item)] for item in model_fields
+-        ]
+-        if model is None or field.field_info.annotation is model:
+-            required.update(
+-                names[0]
+-                for names, item in zip(aliases, model_fields, strict=True)
+-                if item.field_info.is_required()
+-            )
+-            continue
+-
+-        required_names = []
+-        required_choices = []
+-        for names, item in zip(aliases, model_fields, strict=True):
+-            if item.field_info.is_required():
+-                if len(names) == 1:
+-                    required_names.append(names[0])
+-                else:
+-                    required_choices.append(
+-                        {"anyOf": [{"required": [name]} for name in names]}
+-                    )
+-        requirements: dict[str, Any] = {}
+-        if required_names:
+-            requirements["required"] = required_names
+-        if required_choices:
+-            requirements["allOf"] = required_choices
+-        if field.field_info.is_required():
+-            required.update(required_names)
+-            conditions.extend(required_choices)
+-            if requirements:
+-                continue
+-        elif not requirements:
++    for index, param in enumerate(body_params):
++        field_schema = parameter_schemas[f"field_{index}"]
++        model = _get_form_model(param)
++        if model is None:
++            alias = _get_param_aliases(param)[0][0]
++            if alias in properties:
++                conditions.append({"properties": {alias: field_schema}})
++            else:
++                properties[alias] = field_schema
++            if param.field_info.is_required() and alias not in required:
++                required.append(alias)
+             continue
+ 
+-        # An optional group is either absent or has all its required fields.
+-        names = list(dict.fromkeys(name for choices in aliases for name in choices))
+-        absent: dict[str, Any] = {}
+-        if names:
+-            absent["not"] = {"anyOf": [{"required": [name]} for name in names]}
+-        if model.model_config.get("extra") == "allow":
+-            absent["properties"] = {
+-                name: {} for name in schema["properties"] if name not in names
+-            }
+-            absent["additionalProperties"] = False
+-        if field.field_info.is_required():
+-            conditions.append({"not": absent})
+-        else:
+-            conditions.append({"anyOf": [absent, requirements]})
+-    schema.pop("required", None)
++        field_schema.pop("default", None)
++        if param.field_info.annotation is not model:
++            # A flat form group is omitted through absent fields, not a null body.
++            field_schema["anyOf"] = [
++                choice
++                for choice in field_schema["anyOf"]
++                if choice.get("type") != "null"
++            ]
++            if model.model_config.get("extra") in ("allow", "forbid"):
++                absent: dict[str, Any] = {"maxProperties": 0}
++            else:
++                names = sorted(
++                    {
++                        alias
++                        for item in get_cached_model_fields(model)
++                        for alias, _ in _get_param_aliases(item)
++                    }
++                )
++                absent = (
++                    {"not": {"anyOf": [{"required": [name]} for name in names]}}
++                    if names
++                    else {}
++                )
++            if param.field_info.is_required():
++                conditions.append({"not": absent})
++            else:
++                field_schema = {"anyOf": [absent, field_schema]}
++        conditions.append(field_schema)
++    if properties:
++        schema["properties"] = properties
+     if required:
+-        schema["required"] = [name for name in schema["properties"] if name in required]
+-    if conditions:
+-        schema["allOf"] = conditions
++        schema["required"] = required
++    schema["allOf"] = conditions
+ 
+ 
+ def _get_body_field(
+@@ -1450,40 +1386,28 @@ def _get_body_field(
+     fields = body_params
+     config: ConfigDict | None = None
+     if any(_get_form_model(field) is not None for field in body_params):
+-        fields_by_alias: dict[str, ModelField] = {}
+-        config = {}
+-        for field in body_params:
+-            model_fields = [field]
++        fields = []
++        for index, field in enumerate(body_params):
++            field_info = copy(field.field_info)
+             if (model := _get_form_model(field)) is not None:
+-                model_fields = get_cached_model_fields(model)
+-                extra = model.model_config.get("extra")
+-                if extra in ("allow", "forbid") and config.get("extra") != "forbid":
+-                    config["extra"] = extra
+-            for model_field in model_fields:
+-                alias = _get_param_aliases(model_field)[0][0]
+-                previous = fields_by_alias.get(alias)
+-                if previous is not None and (
+-                    previous.field_info.is_required()
+-                    or not model_field.field_info.is_required()
+-                ):
+-                    continue
+-                # Unique internal names keep identically named fields from different
+-                # models. Copies leave cached fields and their aliases unchanged.
+-                field_info = copy(model_field.field_info)
+-                field_info.alias = alias
+-                field_info.validation_alias = alias
+-                field_info.serialization_alias = alias
+-                fields_by_alias[alias] = ModelField(
+-                    name=previous.name
+-                    if previous is not None
+-                    else f"field_{len(fields_by_alias)}",
+-                    field_info=field_info,
++                model_annotation: Any = model
++                model_annotation = Annotated[
++                    model_annotation,
++                    GetPydanticSchema(
++                        get_pydantic_json_schema=partial(_get_form_model_schema, model)
++                    ),
++                ]
++                field_info.annotation = cast(
++                    Any,
++                    model_annotation
++                    if field_info.annotation is model
++                    else model_annotation | None,
+                 )
+-        fields = list(fields_by_alias.values())
+-        if has_nullable_form_model:
+-            config["json_schema_extra"] = partial(
+-                _apply_form_model_optionality, body_params
+-            )
++            field_info.alias = field_info.validation_alias = f"field_{index}"
++            field_info.serialization_alias = f"field_{index}"
++            field_info.title = field_info.title or field.name.replace("_", " ").title()
++            fields.append(ModelField(name=f"field_{index}", field_info=field_info))
++        config = {"json_schema_extra": partial(_apply_form_body_schema, body_params)}
+     BodyModel = create_body_model(fields=fields, model_name=model_name, config=config)
+     if not embed_body_fields:
+         field_info = copy(first_param.field_info)
+diff --git a/fastapi/routing.py b/fastapi/routing.py
+index 9a14ebf6512ae..a3f8043c9e326 100644
+--- a/fastapi/routing.py
++++ b/fastapi/routing.py
+@@ -60,7 +60,6 @@
+     SolvedDependency,
+     _get_body_field,
+     _get_flat_body_params,
+-    _get_request_param_names,
+     _should_embed_body_fields,
+     get_dependant,
+     get_parameterless_sub_dependant,
+@@ -918,7 +917,6 @@ def _build_dependant_with_parameterless_dependencies(
+             0,
+             get_parameterless_sub_dependant(depends=depends, path=path),
+         )
+-    dependant._request_param_names = _get_request_param_names(dependant)
+     body_params = _get_flat_body_params(dependant)
+     embed_body_fields = _should_embed_body_fields(body_params)
+     return dependant, body_params, embed_body_fields
+diff --git a/pyproject.toml b/pyproject.toml
+index 7d0b8e420168d..847a55fece496 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -380,6 +380,7 @@ alls = "alls"
+ 
+ [tool.typos.default.extend-words]
+ ba = "ba"
++certifi = "certifi"
+ fo = "fo"
+ havin = "havin"
+ Ines = "Ines"
+diff --git a/tests/test_forms_multiple_models.py b/tests/test_forms_multiple_models.py
+index b1d24cb5f3299..05883a925216f 100644
+--- a/tests/test_forms_multiple_models.py
++++ b/tests/test_forms_multiple_models.py
+@@ -14,94 +14,227 @@ def form_schema(app, path="/", media_type="application/x-www-form-urlencoded"):
+     return schema["components"]["schemas"][ref.rsplit("/", 1)[-1]]
+ 
+ 
++def post_form(client, path, fields, multipart):
++    if multipart:
++        return client.post(path, files=[(key, (None, value)) for key, value in fields])
++    return client.post(
++        path,
++        content=urlencode(fields),
++        headers={"content-type": "application/x-www-form-urlencoded"},
++    )
++
++
+ @pytest.mark.parametrize("multipart", [False, True])
+-@pytest.mark.parametrize("in_dependency", [False, True])
+-@pytest.mark.parametrize("extra", ["ignore", "allow", "forbid"])
+-def test_composed_form_models(multipart, in_dependency, extra):
++@pytest.mark.parametrize("path", ["/", "/dependency"])
++def test_composed_form_models_ignore_extras(multipart, path):
+     app = FastAPI()
+ 
+     class Profile(BaseModel):
+-        model_config = ConfigDict(extra=extra)
+         name: str
+ 
+     class Preferences(BaseModel):
+-        model_config = ConfigDict(extra=extra)
+         limit: int = Field(10, ge=1, description="Result limit")
+         tags: list[str] = Field(default_factory=list)
+ 
++    @app.post("/")
++    def submit(
++        profile: Annotated[Profile, Form()],
++        preferences: Annotated[Preferences, Form()],
++        token: Annotated[str, Form()],
++    ):
++        return {"profile": profile, "preferences": preferences, "token": token}
++
+     def profile_dependency(profile: Annotated[Profile, Form()]):
+         return profile
+ 
+-    marker = Depends(profile_dependency) if in_dependency else Form()
++    @app.post("/dependency")
++    def submit_dependency(
++        profile: Annotated[Profile, Depends(profile_dependency)],
++        preferences: Annotated[Preferences, Form()],
++        token: Annotated[str, Form()],
++    ):
++        return {"profile": profile, "preferences": preferences, "token": token}
++
++    client = TestClient(app)
++    fields = [("name", "Rick"), ("token", "secret")]
++    response = post_form(
++        client, path, fields + [("limit", "2"), ("tags", "a"), ("tags", "b")], multipart
++    )
++    assert response.status_code == 200, response.text
++    assert response.json() == {
++        "profile": {"name": "Rick"},
++        "preferences": {"limit": 2, "tags": ["a", "b"]},
++        "token": "secret",
++    }
++    response = post_form(client, path, fields, multipart)
++    assert response.status_code == 200, response.text
++    assert response.json()["preferences"] == {"limit": 10, "tags": []}
++    response = post_form(client, path, fields + [("limit", "0")], multipart)
++    assert response.status_code == 422
++    assert response.json()["detail"][0]["loc"] == ["body", "limit"]
++    response = post_form(
++        client, path, fields + [("unknown", "a"), ("unknown", "b")], multipart
++    )
++    assert response.status_code == 200, response.text
++    for key in ("profile", "preferences"):
++        assert "unknown" not in response.json()[key]
++    response = post_form(client, path, [("token", "secret")], multipart)
++    assert response.status_code == 422
++    assert response.json()["detail"][0]["loc"] == ["body", "name"]
++    schema = form_schema(app, path)
++    assert set(schema["properties"]) == {"token"}
++    assert schema["required"] == ["token"]
++    assert {item["$ref"] for item in schema["allOf"]} == {
++        "#/components/schemas/Profile",
++        "#/components/schemas/Preferences",
++    }
++    models = app.openapi()["components"]["schemas"]
++    assert models["Preferences"]["properties"]["limit"]["minimum"] == 1
++    assert "additionalProperties" not in models["Profile"]
++
++
++@pytest.mark.parametrize("multipart", [False, True])
++@pytest.mark.parametrize("path", ["/", "/dependency"])
++def test_composed_form_models_allow_extras(multipart, path):
++    app = FastAPI()
++
++    class Profile(BaseModel):
++        model_config = ConfigDict(extra="allow")
++        name: str
++
++    class Preferences(BaseModel):
++        model_config = ConfigDict(extra="allow")
++        limit: int = Field(10, ge=1)
++        tags: list[str] = Field(default_factory=list)
+ 
+     @app.post("/")
+     def submit(
+-        profile: Annotated[Profile, marker],
++        profile: Annotated[Profile, Form()],
+         preferences: Annotated[Preferences, Form()],
+         token: Annotated[str, Form()],
+     ):
+         return {"profile": profile, "preferences": preferences, "token": token}
+ 
+-    client = TestClient(app)
++    def profile_dependency(profile: Annotated[Profile, Form()]):
++        return profile
+ 
+-    def send(fields):
+-        if multipart:
+-            return client.post("/", files=[(k, (None, v)) for k, v in fields])
+-        return client.post(
+-            "/",
+-            content=urlencode(fields),
+-            headers={"content-type": "application/x-www-form-urlencoded"},
+-        )
++    @app.post("/dependency")
++    def submit_dependency(
++        profile: Annotated[Profile, Depends(profile_dependency)],
++        preferences: Annotated[Preferences, Form()],
++        token: Annotated[str, Form()],
++    ):
++        return {"profile": profile, "preferences": preferences, "token": token}
+ 
++    client = TestClient(app)
+     fields = [("name", "Rick"), ("token", "secret")]
+-    response = send(fields + [("limit", "2"), ("tags", "a"), ("tags", "b")])
++    response = post_form(
++        client, path, fields + [("limit", "2"), ("tags", "a"), ("tags", "b")], multipart
++    )
+     assert response.status_code == 200, response.text
+     assert response.json() == {
+-        "profile": {"name": "Rick"},
+-        "preferences": {"limit": 2, "tags": ["a", "b"]},
++        "profile": {
++            "name": "Rick",
++            "limit": "2",
++            "tags": ["a", "b"],
++            "token": "secret",
++        },
++        "preferences": {
++            "limit": 2,
++            "tags": ["a", "b"],
++            "name": "Rick",
++            "token": "secret",
++        },
+         "token": "secret",
+     }
+-    response = send(fields)
++    response = post_form(client, path, fields, multipart)
+     assert response.status_code == 200, response.text
+-    assert response.json()["preferences"] == {"limit": 10, "tags": []}
+-    response = send(fields + [("limit", "0")])
++    assert response.json()["preferences"] == {
++        "limit": 10,
++        "tags": [],
++        "name": "Rick",
++        "token": "secret",
++    }
++    response = post_form(client, path, fields + [("limit", "0")], multipart)
+     assert response.status_code == 422
+     assert response.json()["detail"][0]["loc"] == ["body", "limit"]
+-    response = send(fields + [("unknown", "a"), ("unknown", "b")])
+-    if extra == "forbid":
+-        assert response.status_code == 422
+-        assert [error["loc"] for error in response.json()["detail"]] == [
+-            ["body", "unknown"],
+-            ["body", "unknown"],
+-        ]
+-    else:
+-        assert response.status_code == 200, response.text
+-        for key in ("profile", "preferences"):
+-            if extra == "allow":
+-                assert response.json()[key]["unknown"] == ["a", "b"]
+-            else:
+-                assert "unknown" not in response.json()[key]
+-    response = send([("token", "secret")])
++    response = post_form(
++        client, path, fields + [("unknown", "a"), ("unknown", "b")], multipart
++    )
++    assert response.status_code == 200, response.text
++    for key in ("profile", "preferences"):
++        assert response.json()[key]["unknown"] == ["a", "b"]
++    response = post_form(client, path, [("token", "secret")], multipart)
+     assert response.status_code == 422
+     assert response.json()["detail"][0]["loc"] == ["body", "name"]
+-    schema = form_schema(app)
+-    assert set(schema["properties"]) == {"name", "limit", "tags", "token"}
+-    assert set(schema["required"]) == {"name", "token"}
+-    assert schema["properties"]["limit"] == {
+-        "type": "integer",
+-        "minimum": 1,
+-        "title": "Limit",
+-        "description": "Result limit",
+-        "default": 10,
++    models = app.openapi()["components"]["schemas"]
++    assert models["Profile"]["additionalProperties"] is True
++    assert models["Preferences"]["additionalProperties"] is True
++
++
++@pytest.mark.parametrize("multipart", [False, True])
++@pytest.mark.parametrize("path", ["/", "/dependency"])
++def test_composed_form_models_forbid_extras(multipart, path):
++    app = FastAPI()
++
++    class Profile(BaseModel):
++        model_config = ConfigDict(extra="forbid")
++        name: str
++
++    class Preferences(BaseModel):
++        model_config = ConfigDict(extra="forbid")
++        limit: int = 10
++        tags: list[str] = Field(default_factory=list)
++
++    @app.post("/")
++    def submit(
++        profile: Annotated[Profile, Form()],
++        preferences: Annotated[Preferences, Form()],
++        token: Annotated[str, Form()],
++    ):
++        pytest.fail("Invalid form data reached the endpoint")  # pragma: no cover
++
++    def profile_dependency(profile: Annotated[Profile, Form()]):
++        pytest.fail("Invalid form data reached the dependency")  # pragma: no cover
++
++    @app.post("/dependency")
++    def submit_dependency(
++        profile: Annotated[Profile, Depends(profile_dependency)],
++        preferences: Annotated[Preferences, Form()],
++        token: Annotated[str, Form()],
++    ):
++        pytest.fail("Invalid form data reached the endpoint")  # pragma: no cover
++
++    response = post_form(
++        TestClient(app),
++        path,
++        [
++            ("name", "Rick"),
++            ("token", "secret"),
++            ("limit", "2"),
++            ("tags", "a"),
++            ("tags", "b"),
++        ],
++        multipart,
++    )
++    assert response.status_code == 422
++    assert {error["loc"][-1] for error in response.json()["detail"]} == {
++        "limit",
++        "tags",
++        "token",
++        "name",
+     }
+-    if extra == "forbid":
+-        assert schema["additionalProperties"] is False
+-    elif extra == "allow":
+-        assert schema["additionalProperties"] is True
++    assert all(
++        error["type"] == "extra_forbidden" for error in response.json()["detail"]
++    )
++    models = app.openapi()["components"]["schemas"]
++    assert models["Profile"]["additionalProperties"] is False
++    assert models["Preferences"]["additionalProperties"] is False
+ 
+ 
+ def test_model_defaults_checkboxes_and_validators_are_independent():
+     app = FastAPI()
++    inputs = []
+ 
+     class Settings(BaseModel):
+         label: str = "default"
+@@ -111,7 +244,7 @@ class Settings(BaseModel):
+         @model_validator(mode="before")
+         @classmethod
+         def check_input(cls, value):
+-            assert "token" not in value
++            inputs.append(value.copy())
+             return value
+ 
+         @model_validator(mode="after")
+@@ -156,6 +289,7 @@ def submit(
+         "fields_set": ["tags"],
+         "other_fields_set": [],
+     }
++    assert inputs[-1]["token"] == "ok"
+     response = client.post("/", data={"label": "invalid"})
+     assert response.status_code == 422
+     assert response.json()["detail"][0]["loc"] == ["body"]
+@@ -166,7 +300,7 @@ def test_aliases_shared_fields_and_cached_models(required_first):
+     app = FastAPI()
+ 
+     class First(BaseModel):
+-        model_config = ConfigDict(extra="forbid", populate_by_name=True)
++        model_config = ConfigDict(populate_by_name=True)
+         value: int = Field(alias="first", description="First value")
+         shared: int = Field() if required_first else Field(10)
+ 
+@@ -193,10 +327,15 @@ def json_body(first: First, second: Second):
+     assert response.json() == expected
+     assert client.post("/", data={"first": "1", "second": "2"}).status_code == 422
+     schema = form_schema(app)
+-    assert set(schema["properties"]) == {"first", "second", "shared"}
+-    assert set(schema["required"]) == {"first", "second", "shared"}
+-    assert "default" not in schema["properties"]["shared"]
+-    assert schema["additionalProperties"] is False
++    original_schema = app.openapi()["components"]["schemas"]["First"]
++    assert schema["allOf"] == [
++        {
++            **original_schema,
++            "required": ["shared"] if required_first else [],
++            "allOf": [{"anyOf": [{"required": ["first"]}, {"required": ["value"]}]}],
++        },
++        {"$ref": "#/components/schemas/Second"},
++    ]
+     assert set(form_schema(app, "/single")["properties"]) == {"first", "shared"}
+     assert set(form_schema(app, "/json", "application/json")["properties"]) == {
+         "first",
+@@ -254,8 +393,7 @@ class Profile(BaseModel):
+         name: str
+ 
+     class Preferences(BaseModel):
+-        model_config = ConfigDict(extra="forbid")
+-        limit: int
++        limit: int = 10
+ 
+     def preferences(data: Annotated[Preferences, Form()]):
+         return data.limit
+@@ -266,7 +404,7 @@ def replacement(page: Annotated[int, Form()] = 1):
+     def nested(value: Annotated[int, Depends(preferences)]):
+         return value
+ 
+-    def token(token: Annotated[str, Form()]):
++    def token(token: Annotated[str, Form()] = "secret"):
+         return token
+ 
+     router = APIRouter(dependencies=[Depends(token)])
+@@ -281,21 +419,29 @@ def submit(
+ 
+     app.include_router(router)
+     client = TestClient(app)
++    response = client.post("/?query=ok", data={"name": "Rick"})
++    assert response.status_code == 200, response.text
++    assert response.json() == {"data": {"name": "Rick"}, "value": 10}
+     fields = {"name": "Rick", "token": "secret"}
+     response = client.post("/?query=ok", data={**fields, "limit": "2"})
+-    assert response.status_code == 200, response.text
+-    assert response.json() == {"data": {"name": "Rick"}, "value": 2}
+-    assert set(form_schema(app)["properties"]) == {"name", "limit", "token"}
++    assert response.status_code == 422
++    assert all(
++        error["type"] == "extra_forbidden" for error in response.json()["detail"]
++    )
++    assert {error["loc"][-1] for error in response.json()["detail"]} == {
++        "token",
++        "limit",
++    }
+     app.dependency_overrides[preferences] = replacement
+-    response = client.post("/", data={**fields, "page": "3"})
+-    assert response.status_code == 200, response.text
+-    assert response.json()["value"] == 3
+-    for unknown in ("limit", "query"):
+-        response = client.post("/", data={**fields, unknown: "2"})
+-        assert response.status_code == 422
+-        assert response.json()["detail"][0]["loc"] == ["body", unknown]
+-    app.dependency_overrides.clear()
+-    assert client.post("/", data={**fields, "limit": "4"}).status_code == 200
++    response = client.post("/?query=ok", data={**fields, "page": "3"})
++    assert response.status_code == 422
++    assert [error["loc"] for error in response.json()["detail"]] == [
++        ["body", "token"],
++        ["body", "page"],
++    ]
++    assert all(
++        error["type"] == "extra_forbidden" for error in response.json()["detail"]
++    )
+ 
+ 
+ @pytest.mark.parametrize("content", [b"", b"hello"])
+@@ -303,7 +449,6 @@ def test_form_model_and_files_shared_with_dependencies(content):
+     app = FastAPI()
+ 
+     class Profile(BaseModel):
+-        model_config = ConfigDict(extra="forbid")
+         name: str
+ 
+     def inspect_files(
+@@ -345,21 +490,22 @@ async def submit(
+     assert response.status_code == 422
+     assert all(error["loc"] == ["body", "files"] for error in response.json()["detail"])
+     schema = form_schema(app, media_type="multipart/form-data")
+-    assert set(schema["properties"]) == {"name", "files"}
+-    assert set(schema["required"]) == {"name", "files"}
++    assert set(schema["properties"]) == {"files"}
++    assert schema["required"] == ["files"]
+     assert schema["properties"]["files"]["type"] == "array"
+-    assert schema["additionalProperties"] is False
++    assert any(
++        item.get("properties", {}).get("files", {}).get("type") == "string"
++        for item in schema["allOf"]
++    )
+ 
+ 
+ def test_models_with_the_same_parameter_name_in_dependencies():
+     app = FastAPI()
+ 
+     class First(BaseModel):
+-        model_config = ConfigDict(extra="forbid")
+         first: int
+ 
+     class Second(BaseModel):
+-        model_config = ConfigDict(extra="forbid")
+         second: int
+ 
+     def dependency(data: Annotated[First, Form()]):
+@@ -374,7 +520,10 @@ def submit(
+     response = TestClient(app).post("/", data={"first": "1", "second": "2"})
+     assert response.status_code == 200, response.text
+     assert response.json() == [{"first": 1}, {"second": 2}]
+-    assert set(form_schema(app)["properties"]) == {"first", "second"}
++    assert {item["$ref"] for item in form_schema(app)["allOf"]} == {
++        "#/components/schemas/First",
++        "#/components/schemas/Second",
++    }
+ 
+ 
+ def test_optional_file_with_a_form_model():
+@@ -398,9 +547,16 @@ def submit(
+     response = client.post(
+         "/", data={"name": "Rick"}, files={"attachment": ("empty.txt", b"")}
+     )
+-    assert response.status_code == 200, response.text
+-    assert response.json() == {"profile": {"name": "Rick"}, "attachment": ""}
+-    assert form_schema(app, media_type="multipart/form-data")["required"] == ["name"]
++    assert response.status_code == 422
++    assert response.json()["detail"][0]["loc"] == ["body", "attachment"]
++    assert response.json()["detail"][0]["type"] == "extra_forbidden"
++    schema = form_schema(app, media_type="multipart/form-data")
++    assert "required" not in schema
++    assert schema["allOf"][0]["$ref"] == "#/components/schemas/Profile"
++    assert (
++        app.openapi()["components"]["schemas"]["Profile"]["additionalProperties"]
++        is False
++    )
+ 
+ 
+ def test_dependency_override_adds_a_form_parameter():
+@@ -425,8 +581,9 @@ def submit(
+     client = TestClient(app)
+     app.dependency_overrides[token] = replacement
+     response = client.post("/", data={"name": "Rick", "token": "secret"})
+-    assert response.status_code == 200, response.text
+-    assert response.json() == {"profile": {"name": "Rick"}, "token": "secret"}
++    assert response.status_code == 422
++    assert response.json()["detail"][0]["loc"] == ["body", "token"]
++    assert response.json()["detail"][0]["type"] == "extra_forbidden"
+     response = client.post("/", data={"name": "Rick"})
+     assert response.status_code == 422
+     assert response.json()["detail"][0]["loc"] == ["body", "token"]
+@@ -437,3 +594,48 @@ def submit(
+     response = client.post("/", data={"name": "Rick"})
+     assert response.status_code == 200, response.text
+     assert response.json() == {"profile": {"name": "Rick"}, "token": "default"}
++
++
++def test_forbid_models_can_validate_the_same_fields():
++    app = FastAPI()
++
++    class Profile(BaseModel):
++        model_config = ConfigDict(extra="forbid")
++        name: str
++        age: int
++
++    class Adult(Profile):
++        age: int = Field(ge=18)
++
++    @app.post("/")
++    def submit(
++        profile: Annotated[Profile, Form()],
++        adult: Annotated[Adult, Form()],
++        name: Annotated[str, Form()],
++    ):
++        return [profile, adult, name]
++
++    client = TestClient(app)
++    response = client.post("/", data={"name": "Rick", "age": "70"})
++    assert response.status_code == 200, response.text
++    assert response.json() == [
++        {"name": "Rick", "age": 70},
++        {"name": "Rick", "age": 70},
++        "Rick",
++    ]
++    response = client.post("/", data={"name": "Rick", "age": "17"})
++    assert response.status_code == 422
++    assert response.json()["detail"][0]["type"] == "greater_than_equal"
++    response = client.post("/", data={"name": "Rick", "age": "70", "token": "secret"})
++    assert response.status_code == 422
++    assert [error["loc"] for error in response.json()["detail"]] == [
++        ["body", "token"],
++        ["body", "token"],
++    ]
++    schemas = app.openapi()["components"]["schemas"]
++    assert {item["$ref"] for item in schemas["Body_submit__post"]["allOf"]} == {
++        "#/components/schemas/Profile",
++        "#/components/schemas/Adult",
++    }
++    assert schemas["Profile"]["additionalProperties"] is False
++    assert schemas["Adult"]["additionalProperties"] is False
+diff --git a/tests/test_forms_optional_models.py b/tests/test_forms_optional_models.py
+index a5213dfa2138b..90b6804ee9ff8 100644
+--- a/tests/test_forms_optional_models.py
++++ b/tests/test_forms_optional_models.py
+@@ -2,6 +2,7 @@
+ 
+ import pytest
+ from fastapi import Depends, FastAPI, File, Form, UploadFile
++from fastapi._compat import PYDANTIC_VERSION_MINOR_TUPLE
+ from fastapi.testclient import TestClient
+ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
+ 
+@@ -184,19 +185,32 @@ def submit(profile: Annotated[Profile | None, Form()] = None):
+     body, schema = form_schema(app)
+     assert "required" not in body
+     assert "required" not in schema
+-    absent = {
+-        "not": {
++    absent = (
++        {"maxProperties": 0}
++        if extra in ("allow", "forbid")
++        else {
++            "not": {
++                "anyOf": [
++                    {"required": [name]} for name in ["age", "enabled", "name", "tags"]
++                ]
++            }
++        }
++    )
++    assert schema["allOf"] == [
++        {
+             "anyOf": [
+-                {"required": ["name"]},
+-                {"required": ["age"]},
+-                {"required": ["tags"]},
+-                {"required": ["enabled"]},
++                absent,
++                {
++                    "anyOf": [{"$ref": "#/components/schemas/Profile"}],
++                    "title": "Profile",
++                },
+             ]
+         }
+-    }
+-    if extra == "allow":
+-        absent.update(properties={}, additionalProperties=False)
+-    assert schema["allOf"] == [{"anyOf": [absent, {"required": ["name", "age"]}]}]
++    ]
++    assert app.openapi()["components"]["schemas"]["Profile"]["required"] == [
++        "name",
++        "age",
++    ]
+     response = TestClient(app).post("/", data={"name": "Rick", "age": "70"})
+     assert response.status_code == 200, response.text
+ 
+@@ -222,23 +236,36 @@ def submit(
+     body, schema = form_schema(app)
+     assert body["required"] is True
+     assert schema["required"] == ["token"]
+-    absent = {
+-        "not": {
++    absent = (
++        {"maxProperties": 0}
++        if extra in ("allow", "forbid")
++        else {
++            "not": {
++                "anyOf": [
++                    {"required": [name]} for name in ["age", "enabled", "name", "tags"]
++                ]
++            }
++        }
++    )
++    assert schema["allOf"] == [
++        {
+             "anyOf": [
+-                {"required": ["name"]},
+-                {"required": ["age"]},
+-                {"required": ["tags"]},
+-                {"required": ["enabled"]},
++                absent,
++                {
++                    "anyOf": [{"$ref": "#/components/schemas/Profile"}],
++                    "title": "Profile",
++                },
+             ]
+         }
+-    }
+-    if extra == "allow":
+-        absent.update(properties={"token": {}}, additionalProperties=False)
+-    assert schema["allOf"] == [{"anyOf": [absent, {"required": ["name", "age"]}]}]
++    ]
++    assert app.openapi()["components"]["schemas"]["Profile"]["required"] == [
++        "name",
++        "age",
++    ]
+     response = TestClient(app).post(
+         "/", data={"token": "secret", "name": "Rick", "age": "70"}
+     )
+-    assert response.status_code == 200, response.text
++    assert response.status_code == (422 if extra == "forbid" else 200), response.text
+ 
+ 
+ @pytest.mark.parametrize("extra", ["ignore", "allow", "forbid"])
+@@ -260,14 +287,36 @@ def submit(
+         avatar: Annotated[UploadFile | None, File()] = None,
+         profile: Annotated[Profile | None, Form()] = None,
+     ):
++        if profile is not None and avatar is not None:
++            assert profile.model_extra is not None
++            assert profile.model_extra["avatar"] is avatar
++            return {
++                **profile.model_dump(exclude={"avatar"}),
++                "avatar": {"filename": avatar.filename},
++            }
+         return profile
+ 
+     client = TestClient(app)
+     response = client.post(
+         "/", data={"token": "secret"}, files={"avatar": ("image.png", b"image")}
+     )
+-    assert response.status_code == 200, response.text
+-    assert response.json() is None
++    if extra == "ignore":
++        assert response.status_code == 200, response.text
++        assert response.json() is None
++    elif extra == "forbid":
++        assert response.status_code == 422
++        assert {
++            error["loc"][-1]
++            for error in response.json()["detail"]
++            if error["type"] == "extra_forbidden"
++        } == {"token", "avatar"}
++    elif required_name:
++        assert response.status_code == 422
++        assert response.json()["detail"][0]["loc"] == ["body", "name"]
++    else:
++        assert response.status_code == 200, response.text
++        assert response.json()["token"] == "secret"
++        assert response.json()["avatar"]["filename"] == "image.png"
+     response = client.post("/", data={"token": "secret", "unknown": ["", "a"]})
+     if extra == "forbid":
+         assert response.status_code == 422
+@@ -278,17 +327,29 @@ def submit(
+     else:
+         assert response.status_code == 200, response.text
+         assert response.json() == (
+-            {"name": "default", "enabled": False, "unknown": ["", "a"]}
++            {
++                "name": "default",
++                "enabled": False,
++                "token": "secret",
++                "unknown": ["", "a"],
++            }
+             if extra == "allow"
+             else None
+         )
+     response = client.post("/", data={"token": "secret", "name": ""})
+-    if required_name:
++    if required_name or extra == "forbid":
+         assert response.status_code == 422
+-        assert response.json()["detail"][0]["loc"] == ["body", "name"]
++        assert response.json()["detail"][0]["loc"] == [
++            "body",
++            "name" if required_name else "token",
++        ]
+     else:
+         assert response.status_code == 200, response.text
+-        assert response.json() == {"name": "default", "enabled": False}
++        assert response.json() == {
++            "name": "default",
++            "enabled": False,
++            **({"token": "secret"} if extra == "allow" else {}),
++        }
+ 
+ 
+ @pytest.mark.parametrize("extra", ["ignore", "allow", "forbid"])
+@@ -327,15 +388,16 @@ def plain(settings: Annotated[Settings, Form()]):
+     )
+     body, schema = form_schema(app)
+     assert body["required"] is True
+-    if required_field:
+-        assert schema["required"] == ["name"]
+-        assert "allOf" not in schema
+-    else:
+-        assert "required" not in schema
+-        absent = {"not": {"anyOf": [{"required": ["name"]}]}}
+-        if extra == "allow":
+-            absent.update(properties={}, additionalProperties=False)
+-        assert schema["allOf"] == [{"not": absent}]
++    assert "required" not in schema
++    absent = (
++        {"maxProperties": 0}
++        if extra in ("allow", "forbid")
++        else {"not": {"anyOf": [{"required": ["name"]}]}}
++    )
++    assert schema["allOf"] == [
++        {"not": absent},
++        {"anyOf": [{"$ref": "#/components/schemas/Settings"}], "title": "Settings"},
++    ]
+ 
+ 
+ def test_defaults_factories_and_validators():
+@@ -434,12 +496,11 @@ def submit(
+         assert response.status_code == 200, response.text
+         assert response.json() == [{"name": "Rick"}, None]
+     response = client.post("/", data={key: "Rick", "name": "Rick", "age": "70"})
+-    if key == "name":
+-        assert response.status_code == 200, response.text
+-        assert response.json() == [{"name": "Rick"}, {"name": "Rick", "age": 70}]
+-    else:
+-        assert response.status_code == 422
+-        assert response.json()["detail"][0]["type"] == "extra_forbidden"
++    assert response.status_code == 422
++    assert all(
++        error["type"] == "extra_forbidden" for error in response.json()["detail"]
++    )
++    assert response.json()["detail"][-1]["loc"] == ["body", "age"]
+ 
+ 
+ @pytest.mark.parametrize("alias_choices", [False, True])
+@@ -467,7 +528,14 @@ def submit(
+     ):
+         return [profile, account]
+ 
++    @app.post("/json")
++    def json_body(profile: Profile):
++        return profile
++
+     client = TestClient(app)
++    response = client.post("/json", json={"name": "Rick", "department": "Science"})
++    assert response.status_code == 200, response.text
++    assert response.json() == {"display_name": "Rick", "department": "Science"}
+     response = client.post("/", data={"name": "Rick"})
+     assert response.status_code == 422
+     assert response.json()["detail"][0]["loc"] == ["body", "department"]
+@@ -478,28 +546,95 @@ def submit(
+         {"name": "Rick"},
+     ]
+     _, schema = form_schema(app)
+-    name_requirement = {
+-        "anyOf": [{"required": ["display_name"]}, {"required": ["name"]}]
++    model_schema = app.openapi()["components"]["schemas"]["Profile"]
++    assert model_schema["required"] == ["display_name", "department"]
++    present = schema["allOf"][1] if required else schema["allOf"][0]["anyOf"][1]
++    assert present["anyOf"][0] == {
++        **model_schema,
++        "required": ["department"],
++        "allOf": [{"anyOf": [{"required": ["display_name"]}, {"required": ["name"]}]}],
+     }
+-    if required:
+-        assert schema["required"] == ["department"]
+-        assert schema["allOf"][0] == name_requirement
+-    else:
+-        assert "required" not in schema
+-        assert schema["allOf"][0] == {
+-            "anyOf": [
+-                {
+-                    "not": {
+-                        "anyOf": [
+-                            {"required": ["display_name"]},
+-                            {"required": ["name"]},
+-                            {"required": ["department"]},
+-                        ]
+-                    }
+-                },
+-                {"required": ["department"], "allOf": [name_requirement]},
+-            ]
+-        }
++    for key in ("display_name", "name"):
++        data = {key: "Rick", "department": "Science"}
++        assert client.post("/", data=data).status_code == 200
++        assert client.post("/", data={key: "Rick"}).status_code == 422
++
++
++def test_standalone_optional_form_model_alias_schema():
++    app = FastAPI()
++
++    class Profile(BaseModel):
++        model_config = ConfigDict(populate_by_name=True)
++        name: str = Field(alias="display_name")
++
++    @app.post("/")
++    def submit(profile: Annotated[Profile | None, Form()] = None):
++        return profile
++
++    client = TestClient(app)
++    _, schema = form_schema(app)
++    present = schema["allOf"][0]["anyOf"][1]["anyOf"][0]
++    assert present["required"] == []
++    assert present["allOf"] == [
++        {"anyOf": [{"required": ["display_name"]}, {"required": ["name"]}]}
++    ]
++    for data in ({}, {"name": "Rick"}, {"display_name": "Rick"}):
++        assert client.post("/", data=data).status_code == 200
++
++
++@pytest.mark.skipif(
++    PYDANTIC_VERSION_MINOR_TUPLE < (2, 11),
++    reason="validate_by_alias requires Pydantic 2.11+",
++)
++@pytest.mark.parametrize(
++    "field_info",
++    [
++        Field(alias="display_name"),
++        Field(validation_alias=AliasChoices("display_name", "nickname")),
++    ],
++)
++def test_form_model_schema_with_disabled_aliases(field_info):
++    app = FastAPI()
++
++    class Profile(BaseModel):
++        model_config = ConfigDict(validate_by_alias=False)
++        name: str = field_info
++        department: str = "Science"
++
++    @app.post("/optional")
++    def optional(profile: Annotated[Profile | None, Form()] = None):
++        return profile.name if profile is not None else None
++
++    @app.post("/composed")
++    def composed(
++        profile: Annotated[Profile, Form()], token: Annotated[str, Form()] = "secret"
++    ):
++        return profile.name
++
++    @app.post("/json")
++    def json_body(profile: Profile):
++        return profile
++
++    client = TestClient(app)
++    response = client.post("/json", json={"name": "Rick"})
++    assert response.status_code == 200, response.text
++    assert response.json() == Profile(name="Rick").model_dump(by_alias=True)
++    for path in ("/optional", "/composed"):
++        response = client.post(path, data={"name": "Rick"})
++        assert response.status_code == 200, response.text
++        assert response.json() == "Rick"
++    assert client.post("/composed", data={"display_name": "Rick"}).status_code == 422
++    _, optional_schema = form_schema(app, "/optional")
++    _, composed_schema = form_schema(app, "/composed")
++    optional_model = optional_schema["allOf"][0]["anyOf"][1]["anyOf"][0]
++    composed_model = composed_schema["allOf"][0]
++    assert optional_model == composed_model
++    schemas = app.openapi()["components"]["schemas"]
++    ref_name = composed_model.get("$ref", "").rsplit("/", 1)[-1]
++    composed_model = schemas.get(ref_name, composed_model)
++    assert set(composed_model["properties"]) == {"name", "department"}
++    assert composed_model["required"] == ["name"]
++    assert schemas["Profile"] == Profile.model_json_schema()
+ 
+ 
+ def test_dependency_override_names():
+@@ -509,7 +644,7 @@ class Profile(BaseModel):
+         model_config = ConfigDict(extra="forbid")
+         name: str
+ 
+-    def dependency(token: Annotated[str, Form()]):
++    def dependency(token: Annotated[str, Form()] = "secret"):
+         return token
+ 
+     def override(new_token: Annotated[str, Form()]):
+@@ -523,16 +658,15 @@ def submit(
+         return profile
+ 
+     client = TestClient(app)
++    assert client.post("/").json() is None
+     response = client.post("/", data={"token": "secret"})
+-    assert response.status_code == 200, response.text
+-    assert response.json() is None
++    assert response.status_code == 422
++    assert response.json()["detail"][-1]["loc"] == ["body", "token"]
+     app.dependency_overrides[dependency] = override
+     response = client.post("/", data={"new_token": "secret"})
+-    assert response.status_code == 200, response.text
+-    assert response.json() is None
+-    response = client.post("/", data={"new_token": "secret", "token": "old"})
+     assert response.status_code == 422
+-    assert response.json()["detail"][-1]["loc"] == ["body", "token"]
++    assert response.json()["detail"][-1]["loc"] == ["body", "new_token"]
++    assert response.json()["detail"][-1]["type"] == "extra_forbidden"
+ 
+ 
+ def test_typing_optional():
+@@ -608,14 +742,10 @@ def submit(model: Empty | None = Form(default=... if required else None)):
+         assert response.json() == ({"unknown": "value"} if extra == "allow" else None)
+     body, schema = form_schema(app)
+     assert body.get("required", False) == required
+-    assert schema["properties"] == {}
++    absent = {"maxProperties": 0} if extra in ("allow", "forbid") else {}
++    present = {"anyOf": [{"$ref": "#/components/schemas/Empty"}], "title": "Model"}
+     if required:
+-        assert schema["allOf"] == [
+-            {
+-                "not": {"properties": {}, "additionalProperties": False}
+-                if extra == "allow"
+-                else {}
+-            }
+-        ]
++        assert schema["allOf"] == [{"not": absent}, present]
+     else:
+-        assert "allOf" not in schema
++        assert schema["allOf"] == [{"anyOf": [absent, present]}]
++    assert app.openapi()["components"]["schemas"]["Empty"]["properties"] == {}
+diff --git a/tests/test_header_cookie_optional_models.py b/tests/test_header_cookie_optional_models.py
+index 3b92755b12f90..b880c3507dfe5 100644
+--- a/tests/test_header_cookie_optional_models.py
++++ b/tests/test_header_cookie_optional_models.py
+@@ -173,11 +173,9 @@ def test_optional_header_models_with_dependency_and_individual_header():
+     app = FastAPI()
+ 
+     class Trace(BaseModel):
+-        model_config = ConfigDict(extra="forbid")
+         x_trace: str
+ 
+     class ClientInfo(BaseModel):
+-        model_config = ConfigDict(extra="forbid")
+         x_client: str
+ 
+     def get_client_info(info: Annotated[ClientInfo | None, Header()] = None):
+@@ -299,7 +297,11 @@ def read(cookies: Annotated[Cookies | None, Cookie()] = None):
+ 
+ 
+ @pytest.mark.parametrize("extra", ["ignore", "allow", "forbid"])
+-def test_cookie_extras_and_declared_siblings(extra):
++@pytest.mark.parametrize(
++    "cookies",
++    [{"session_id": "session"}, {"session_id": "session", "tracking": "value"}],
++)
++def test_cookie_extras_and_declared_siblings(extra, cookies):
+     app = FastAPI()
+ 
+     class Preferences(BaseModel):
+@@ -313,25 +315,24 @@ def read(
+     ):
+         return preferences
+ 
+-    client = TestClient(app)
+-    response = client.get("/", headers={"cookie": "session_id=session"})
+-    assert response.status_code == 200, response.text
+-    assert response.json() is None
+-    response = client.get("/", headers={"cookie": "session_id=session; tracking=value"})
++    response = TestClient(app).get(
++        "/",
++        headers={
++            "cookie": "; ".join(f"{key}={value}" for key, value in cookies.items())
++        },
++    )
+     if extra == "forbid":
+         assert response.status_code == 422
+-        assert response.json()["detail"] == [
+-            {
+-                "type": "extra_forbidden",
+-                "loc": ["cookie", "tracking"],
+-                "msg": "Extra inputs are not permitted",
+-                "input": "value",
+-            }
++        assert [error["loc"] for error in response.json()["detail"]] == [
++            ["cookie", name] for name in cookies
+         ]
++        assert all(
++            error["type"] == "extra_forbidden" for error in response.json()["detail"]
++        )
+     else:
+         assert response.status_code == 200, response.text
+         assert response.json() == (
+-            {"theme": "light", "tracking": "value"} if extra == "allow" else None
++            {"theme": "light", **cookies} if extra == "allow" else None
+         )
+ 
+ 
+@@ -339,11 +340,9 @@ def test_optional_cookie_models_with_dependency():
+     app = FastAPI()
+ 
+     class Preferences(BaseModel):
+-        model_config = ConfigDict(extra="forbid")
+         theme: str
+ 
+     class Session(BaseModel):
+-        model_config = ConfigDict(extra="forbid")
+         session_id: str
+ 
+     def get_session(session: Annotated[Session | None, Cookie()] = None):
+diff --git a/tests/test_multiple_parameter_models.py b/tests/test_multiple_parameter_models.py
+index abd4332cf0f9e..07e2828a62fe5 100644
+--- a/tests/test_multiple_parameter_models.py
++++ b/tests/test_multiple_parameter_models.py
+@@ -1,5 +1,4 @@
+ from typing import Annotated
+-from unittest.mock import patch
+ 
+ import pytest
+ from fastapi import APIRouter, Cookie, Depends, FastAPI, Header, Query, WebSocket
+@@ -7,30 +6,48 @@
+ from pydantic import AliasChoices, BaseModel, ConfigDict, Field, Json, model_validator
+ 
+ 
++def get_with_parameters(client, path, location, parameters):
++    if location == "query":
++        return client.get(path, params=parameters)
++    if location == "header":
++        return client.get(path, headers=parameters)
++    return client.get(
++        path,
++        headers={
++            "cookie": "; ".join(f"{key}={value}" for key, value in parameters.items())
++        },
++    )
++
++
+ @pytest.mark.parametrize(
+     "marker, location", [(Query, "query"), (Header, "header"), (Cookie, "cookie")]
+ )
+-@pytest.mark.parametrize("in_dependency", [False, True])
+-@pytest.mark.parametrize("extra", ["forbid", "allow"])
+-def test_composed_parameter_models(marker, location, in_dependency, extra):
++@pytest.mark.parametrize("path", ["/", "/dependency"])
++def test_composed_parameter_models_allow_extras(marker, location, path):
+     app = FastAPI()
+ 
+     class Filters(BaseModel):
+-        model_config = ConfigDict(extra=extra)
++        model_config = ConfigDict(extra="allow")
+         term: str
+ 
+     class Pagination(BaseModel):
+-        model_config = ConfigDict(extra=extra)
++        model_config = ConfigDict(extra="allow")
+         limit: int = Field(10, ge=1, description="Page size")
+ 
++    @app.get("/")
++    def read(
++        filters: Annotated[Filters, marker()],
++        pagination: Annotated[Pagination, marker()],
++        host: Annotated[str, marker()] = "testserver",
++    ):
++        return {"filters": filters, "pagination": pagination, "host": host}
++
+     def filters_dependency(filters: Annotated[Filters, marker()]):
+         return filters
+ 
+-    filter_annotation = Depends(filters_dependency) if in_dependency else marker()
+-
+-    @app.get("/")
+-    def read(
+-        filters: Annotated[Filters, filter_annotation],
++    @app.get("/dependency")
++    def read_dependency(
++        filters: Annotated[Filters, Depends(filters_dependency)],
+         pagination: Annotated[Pagination, marker()],
+         host: Annotated[str, marker()] = "testserver",
+     ):
+@@ -38,43 +55,43 @@ def read(
+ 
+     client = TestClient(app)
+     client.headers.clear()
+-
+-    def send(data):
+-        if location == "query":
+-            return client.get("/", params=data)
+-        if location == "header":
+-            return client.get("/", headers=data)
+-        return client.get(
+-            "/", headers={"cookie": "; ".join(f"{k}={v}" for k, v in data.items())}
+-        )
+-
+-    response = send({"term": "hello", "limit": "2", "host": "example.com"})
++    response = get_with_parameters(
++        client, path, location, {"term": "hello", "limit": "2", "host": "example.com"}
++    )
+     assert response.status_code == 200, response.text
+     assert response.json() == {
+-        "filters": {"term": "hello"},
+-        "pagination": {"limit": 2},
++        "filters": {"term": "hello", "limit": "2", "host": "example.com"},
++        "pagination": {"limit": 2, "term": "hello", "host": "example.com"},
+         "host": "example.com",
+     }
+-    response = send({"term": "hello"})
++    response = get_with_parameters(client, path, location, {"term": "hello"})
+     assert response.status_code == 200, response.text
+-    assert response.json()["pagination"] == {"limit": 10}
+-    response = send({"term": "hello", "limit": "0"})
++    assert response.json()["pagination"]["limit"] == 10
++    assert response.json()["pagination"]["term"] == "hello"
++    assert response.json()["host"] == "testserver"
++    response = get_with_parameters(
++        client, path, location, {"term": "hello", "limit": "0"}
++    )
+     assert response.status_code == 422
+     assert response.json()["detail"][0]["loc"] == [location, "limit"]
+-    response = send({"term": "hello", "typo": "unexpected"})
+-    if extra == "forbid":
+-        assert response.status_code == 422
+-        assert all(
+-            error["loc"] == [location, "typo"] for error in response.json()["detail"]
+-        )
+-    else:
+-        assert response.status_code == 200, response.text
+-        assert response.json() == {
+-            "filters": {"term": "hello", "typo": "unexpected"},
+-            "pagination": {"limit": 10, "typo": "unexpected"},
+-            "host": "testserver",
+-        }
+-    parameters = app.openapi()["paths"]["/"]["get"]["parameters"]
++    response = get_with_parameters(
++        client,
++        path,
++        location,
++        {"term": "hello", "typo": "unexpected", "host": "example.com"},
++    )
++    assert response.status_code == 200, response.text
++    assert response.json() == {
++        "filters": {"term": "hello", "typo": "unexpected", "host": "example.com"},
++        "pagination": {
++            "limit": 10,
++            "term": "hello",
++            "typo": "unexpected",
++            "host": "example.com",
++        },
++        "host": "example.com",
++    }
++    parameters = app.openapi()["paths"][path]["get"]["parameters"]
+     assert {(p["in"], p["name"]) for p in parameters} == {
+         (location, "term"),
+         (location, "limit"),
+@@ -87,6 +104,56 @@ def send(data):
+     assert limit["required"] is False
+ 
+ 
++@pytest.mark.parametrize(
++    "marker, location", [(Query, "query"), (Header, "header"), (Cookie, "cookie")]
++)
++@pytest.mark.parametrize("path", ["/", "/dependency"])
++def test_composed_parameter_models_forbid_extras(marker, location, path):
++    app = FastAPI()
++
++    class Filters(BaseModel):
++        model_config = ConfigDict(extra="forbid")
++        term: str
++
++    class Pagination(BaseModel):
++        model_config = ConfigDict(extra="forbid")
++        limit: int = 10
++
++    @app.get("/")
++    def read(
++        filters: Annotated[Filters, marker()],
++        pagination: Annotated[Pagination, marker()],
++        host: Annotated[str, marker()] = "testserver",
++    ):
++        pytest.fail("Invalid parameters reached the endpoint")  # pragma: no cover
++
++    def filters_dependency(filters: Annotated[Filters, marker()]):
++        pytest.fail("Invalid parameters reached the dependency")  # pragma: no cover
++
++    @app.get("/dependency")
++    def read_dependency(
++        filters: Annotated[Filters, Depends(filters_dependency)],
++        pagination: Annotated[Pagination, marker()],
++        host: Annotated[str, marker()] = "testserver",
++    ):
++        pytest.fail("Invalid parameters reached the endpoint")  # pragma: no cover
++
++    client = TestClient(app)
++    client.headers.clear()
++    response = get_with_parameters(
++        client, path, location, {"term": "hello", "limit": "2", "host": "example.com"}
++    )
++    assert response.status_code == 422
++    assert {error["loc"][-1] for error in response.json()["detail"]} == {
++        "limit",
++        "host",
++        "term",
++    }
++    assert all(
++        error["type"] == "extra_forbidden" for error in response.json()["detail"]
++    )
++
++
+ def test_parameter_shapes_and_aliases_are_independent():
+     app = FastAPI()
+ 
+@@ -190,8 +257,14 @@ def read(data: Annotated[Range, Query()], order: str = "asc"):
+     response = client.get("/", params={"order": "desc", "note": ["a", "b"]})
+     assert response.status_code == 200, response.text
+     assert response.json() == {
+-        "data": {"start": 0, "end": 10, "tags": [], "note": ["a", "b"]},
+-        "fields_set": ["note"],
++        "data": {
++            "start": 0,
++            "end": 10,
++            "tags": [],
++            "note": ["a", "b"],
++            "order": "desc",
++        },
++        "fields_set": ["note", "order"],
+         "order": "desc",
+     }
+     response = client.get("/", params={"start": "20"})
+@@ -212,7 +285,7 @@ def pagination(limit: int = 10):
+     def replacement(page: int = 1):
+         return page
+ 
+-    def token(token: str):
++    def token(token: str = "secret"):
+         return token
+ 
+     router = APIRouter(dependencies=[Depends(token)])
+@@ -226,35 +299,28 @@ def read(
+ 
+     app.include_router(router)
+     client = TestClient(app)
+-    assert (
+-        client.get(
+-            "/", params={"term": "a", "limit": "2", "token": "secret"}
+-        ).status_code
+-        == 200
+-    )
+-    with patch(
+-        "fastapi.dependencies.utils._get_request_param_names",
+-        side_effect=AssertionError("Parameter names should already be collected"),
+-    ):
+-        response = client.get(
+-            "/", params={"term": "a", "limit": "2", "token": "secret"}
+-        )
+-        assert response.status_code == 200, response.text
+-        assert response.json() == {"filters": {"term": "a"}, "page": 2}
+-    app.dependency_overrides[pagination] = replacement
+-    response = client.get("/", params={"term": "a", "page": "3", "token": "secret"})
++    response = client.get("/", params={"term": "a"})
+     assert response.status_code == 200, response.text
+-    assert response.json() == {"filters": {"term": "a"}, "page": 3}
++    assert response.json() == {"filters": {"term": "a"}, "page": 10}
+     response = client.get("/", params={"term": "a", "limit": "2", "token": "secret"})
+     assert response.status_code == 422
+-    assert response.json()["detail"][0]["loc"] == ["query", "limit"]
+-    app.dependency_overrides.clear()
+-    response = client.get("/", params={"term": "a", "limit": "4", "token": "secret"})
+-    assert response.status_code == 200, response.text
+-    assert response.json() == {"filters": {"term": "a"}, "page": 4}
++    assert [error["loc"] for error in response.json()["detail"]] == [
++        ["query", "limit"],
++        ["query", "token"],
++    ]
++    assert all(
++        error["type"] == "extra_forbidden" for error in response.json()["detail"]
++    )
++    app.dependency_overrides[pagination] = replacement
+     response = client.get("/", params={"term": "a", "page": "3", "token": "secret"})
+     assert response.status_code == 422
+-    assert response.json()["detail"][0]["loc"] == ["query", "page"]
++    assert [error["loc"] for error in response.json()["detail"]] == [
++        ["query", "page"],
++        ["query", "token"],
++    ]
++    assert all(
++        error["type"] == "extra_forbidden" for error in response.json()["detail"]
++    )
+ 
+ 
+ def test_parameter_models_keep_request_locations_separate():
+@@ -398,6 +464,7 @@ def test_nested_dependencies_and_websocket_parameter_models():
+     class Model(BaseModel):
+         model_config = ConfigDict(extra="forbid")
+         term: str
++        limit: int = 10
+ 
+     def filters(data: Annotated[Model, Query()]):
+         return data
+diff --git a/tests/test_query_optional_models.py b/tests/test_query_optional_models.py
+index 69c3a018a9a9a..ee107258f2c0c 100644
+--- a/tests/test_query_optional_models.py
++++ b/tests/test_query_optional_models.py
+@@ -62,12 +62,10 @@ def test_optional_models_with_dependencies_and_individual_parameters():
+     app = FastAPI()
+ 
+     class Range(BaseModel):
+-        model_config = ConfigDict(extra="forbid")
+         start: int
+         end: int
+ 
+     class Filters(BaseModel):
+-        model_config = ConfigDict(extra="forbid")
+         tags: list[str]
+ 
+     def get_filters(filters: Annotated[Filters | None, Query()] = None):
+@@ -119,7 +117,10 @@ def read(
+ 
+ 
+ @pytest.mark.parametrize("extra", ["ignore", "allow", "forbid"])
+-def test_unknown_parameters(extra):
++@pytest.mark.parametrize(
++    "fields", [{"limit": "5"}, {"limit": "5", "unknown": ["a", "b"]}]
++)
++def test_unknown_parameters(extra, fields):
+     app = FastAPI()
+ 
+     class Filters(BaseModel):
+@@ -131,24 +132,20 @@ def read(filters: Annotated[Filters | None, Query()] = None, limit: int = 10):
+         return filters
+ 
+     client = TestClient(app)
+-    response = client.get("/", params={"limit": "5"})
+-    assert response.status_code == 200, response.text
+-    assert response.json() is None
+-    response = client.get("/", params={"limit": "5", "unknown": ["a", "b"]})
++    assert client.get("/").json() is None
++    response = client.get("/", params=fields)
+     if extra == "forbid":
+         assert response.status_code == 422
+-        assert response.json()["detail"] == [
+-            {
+-                "type": "extra_forbidden",
+-                "loc": ["query", "unknown"],
+-                "msg": "Extra inputs are not permitted",
+-                "input": ["a", "b"],
+-            }
++        assert [error["loc"] for error in response.json()["detail"]] == [
++            ["query", name] for name in fields
+         ]
++        assert all(
++            error["type"] == "extra_forbidden" for error in response.json()["detail"]
++        )
+     else:
+         assert response.status_code == 200, response.text
+         assert response.json() == (
+-            {"term": "default", "unknown": ["a", "b"]} if extra == "allow" else None
++            {"term": "default", **fields} if extra == "allow" else None
+         )
+ 
+ 
+@@ -297,13 +294,11 @@ def read(
+         assert response.status_code == 200, response.text
+         assert response.json() == [{"term": "value"}, None]
+     response = client.get("/", params={key: "value", "term": "value", "limit": "5"})
+-    if key == "term":
+-        assert response.status_code == 200, response.text
+-        assert response.json() == [{"term": "value"}, {"term": "value", "limit": 5}]
+-    else:
+-        assert response.status_code == 422
+-        assert response.json()["detail"][0]["loc"] == ["query", "term"]
+-        assert response.json()["detail"][0]["type"] == "extra_forbidden"
++    assert response.status_code == 422
++    assert all(
++        error["type"] == "extra_forbidden" for error in response.json()["detail"]
++    )
++    assert response.json()["detail"][-1]["loc"] == ["query", "limit"]
+ 
+ 
+ def test_dependency_override_names():
+@@ -327,16 +322,14 @@ def read(
+         return filters
+ 
+     client = TestClient(app)
++    assert client.get("/").json() is None
+     response = client.get("/", params={"limit": "5"})
+-    assert response.status_code == 200, response.text
+-    assert response.json() is None
++    assert response.status_code == 422
++    assert response.json()["detail"][-1]["loc"] == ["query", "limit"]
+     app.dependency_overrides[pagination] = replacement
+     response = client.get("/", params={"page": "2"})
+-    assert response.status_code == 200, response.text
+-    assert response.json() is None
+-    response = client.get("/", params={"page": "2", "limit": "5"})
+     assert response.status_code == 422
+-    assert response.json()["detail"][-1]["loc"] == ["query", "limit"]
++    assert response.json()["detail"][-1]["loc"] == ["query", "page"]
+     assert response.json()["detail"][-1]["type"] == "extra_forbidden"
+ 
+ 
+diff --git a/tests/test_request_body_parameters_media_type.py b/tests/test_request_body_parameters_media_type.py
+index 693ef6261e605..b9823f9713f0e 100644
+--- a/tests/test_request_body_parameters_media_type.py
++++ b/tests/test_request_body_parameters_media_type.py
+@@ -141,11 +141,14 @@ def submit(
+     content = schema["paths"]["/"]["post"]["requestBody"]["content"]
+     assert list(content) == ["multipart/form-data"]
+     ref = content["multipart/form-data"]["schema"]["$ref"].rsplit("/", 1)[-1]
+-    assert set(schema["components"]["schemas"][ref]["properties"]) == {
+-        "name",
+-        "limit",
+-        "token",
++    body = schema["components"]["schemas"][ref]
++    assert set(body["properties"]) == {"token"}
++    assert {item["$ref"] for item in body["allOf"]} == {
++        "#/components/schemas/Profile",
++        "#/components/schemas/Preferences",
+     }
++    assert schema["components"]["schemas"]["Profile"]["required"] == ["name"]
++    assert schema["components"]["schemas"]["Preferences"]["required"] == ["limit"]
+ 
+ 
+ def test_file_media_type_takes_precedence_over_form_media_type():
+diff --git a/tests/test_tutorial/test_request_form_models/test_tutorial003.py b/tests/test_tutorial/test_request_form_models/test_tutorial003.py
+index de552861ff599..ac35e25012163 100644
+--- a/tests/test_tutorial/test_request_form_models/test_tutorial003.py
++++ b/tests/test_tutorial/test_request_form_models/test_tutorial003.py
+@@ -29,5 +29,10 @@ def test_form_models(client: TestClient):
+ def test_openapi(client: TestClient):
+     schema = client.get("/openapi.json").json()
+     body = schema["components"]["schemas"]["Body_create_profile_profiles__post"]
+-    assert set(body["properties"]) == {"name", "tags", "token"}
+-    assert set(body["required"]) == {"name", "token"}
++    assert set(body["properties"]) == {"token"}
++    assert body["required"] == ["token"]
++    assert {item["$ref"] for item in body["allOf"]} == {
++        "#/components/schemas/Profile",
++        "#/components/schemas/Preferences",
++    }
++    assert schema["components"]["schemas"]["Profile"]["required"] == ["name"]
+diff --git a/tests/test_tutorial/test_request_form_models/test_tutorial004.py b/tests/test_tutorial/test_request_form_models/test_tutorial004.py
+index 8d3dd2e112985..259608a5ca342 100644
+--- a/tests/test_tutorial/test_request_form_models/test_tutorial004.py
++++ b/tests/test_tutorial/test_request_form_models/test_tutorial004.py
+@@ -30,11 +30,12 @@ def test_openapi(client: TestClient):
+     assert set(body["content"]) == {"multipart/form-data"}
+     model = schema["components"]["schemas"]["Body_create_profile_profiles__post"]
+     assert model["properties"] == {
+-        "name": {"type": "string", "title": "Name"},
+         "avatar": {
+             "type": "string",
+             "contentMediaType": "application/octet-stream",
+             "title": "Avatar",
+         },
+     }
+-    assert set(model["required"]) == {"name", "avatar"}
++    assert model["required"] == ["avatar"]
++    assert model["allOf"][0]["$ref"] == "#/components/schemas/Profile"
++    assert schema["components"]["schemas"]["Profile"]["required"] == ["name"]

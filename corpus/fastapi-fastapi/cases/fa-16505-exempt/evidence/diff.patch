@@ -1,0 +1,396 @@
+diff --git a/.pre-commit-config.yaml b/.pre-commit-config.yaml
+index c5fb8b6de5359..290ea1c929a96 100644
+--- a/.pre-commit-config.yaml
++++ b/.pre-commit-config.yaml
+@@ -27,14 +27,20 @@ repos:
+         entry: uv run ruff check --force-exclude --fix --exit-non-zero-on-fix
+         require_serial: true
+         language: unsupported
+-        types: [python]
++        types:
++          - python
++        # TODO: when translations catch up, re-enable this
++        # types_or: [python, pyi, jupyter, markdown]
+ 
+       - id: local-ruff-format
+         name: ruff format
+         entry: uv run ruff format --force-exclude --exit-non-zero-on-format
+         require_serial: true
+         language: unsupported
+-        types: [python]
++        types:
++          - python
++        # TODO: when translations catch up, re-enable this
++        # types_or: [python, pyi, jupyter, markdown]
+ 
+       - id: local-mypy
+         name: mypy check
+diff --git a/docs/en/docs/advanced/advanced-python-types.md b/docs/en/docs/advanced/advanced-python-types.md
+index 6495cbe443238..3dfe5e25f2505 100644
+--- a/docs/en/docs/advanced/advanced-python-types.md
++++ b/docs/en/docs/advanced/advanced-python-types.md
+@@ -13,7 +13,7 @@ from typing import Union
+ 
+ 
+ def say_hi(name: Union[str, None]):
+-        print(f"Hi {name}!")
++    print(f"Hi {name}!")
+ ```
+ 
+ `typing` also has a shortcut to declare that something could be `None`, with `Optional`.
+diff --git a/docs/en/docs/advanced/async-tests.md b/docs/en/docs/advanced/async-tests.md
+index fcc9a149e1b00..dfdf59ab8e154 100644
+--- a/docs/en/docs/advanced/async-tests.md
++++ b/docs/en/docs/advanced/async-tests.md
+@@ -71,7 +71,7 @@ Then we can create an `AsyncClient` with the app, and send async requests to it,
+ This is the equivalent to:
+ 
+ ```Python
+-response = client.get('/')
++response = client.get("/")
+ ```
+ 
+ ...that we used to make our requests with the `TestClient`.
+diff --git a/docs/en/docs/advanced/security/http-basic-auth.md b/docs/en/docs/advanced/security/http-basic-auth.md
+index 01693e0a016a1..0589faf187083 100644
+--- a/docs/en/docs/advanced/security/http-basic-auth.md
++++ b/docs/en/docs/advanced/security/http-basic-auth.md
+@@ -45,7 +45,9 @@ Then we can use `secrets.compare_digest()` to ensure that `credentials.username`
+ This would be similar to:
+ 
+ ```Python
+-if not (credentials.username == "stanleyjobson") or not (credentials.password == "swordfish"):
++if not (credentials.username == "stanleyjobson") or not (
++    credentials.password == "swordfish"
++):
+     # Return some error
+     ...
+ ```
+diff --git a/docs/en/docs/async.md b/docs/en/docs/async.md
+index d975ddb53997c..ffbc66a248045 100644
+--- a/docs/en/docs/async.md
++++ b/docs/en/docs/async.md
+@@ -15,7 +15,7 @@ results = await some_library()
+ Then, declare your *path operation functions* with `async def` like:
+ 
+ ```Python hl_lines="2"
+-@app.get('/')
++@app.get("/")
+ async def read_results():
+     results = await some_library()
+     return results
+@@ -32,7 +32,7 @@ You can only use `await` inside of functions created with `async def`.
+ If you are using a third party library that communicates with something (a database, an API, the file system, etc.) and doesn't have support for using `await`, (this is currently the case for most database libraries), then declare your *path operation functions* as normally, with just `def`, like:
+ 
+ ```Python hl_lines="2"
+-@app.get('/')
++@app.get("/")
+ def results():
+     results = some_library()
+     return results
+@@ -343,7 +343,7 @@ burgers = get_burgers(2)
+ So, if you are using a library that tells you that you can call it with `await`, you need to create the *path operation functions* that use it with `async def`, like in:
+ 
+ ```Python hl_lines="2-3"
+-@app.get('/burgers')
++@app.get("/burgers")
+ async def read_burgers():
+     burgers = await get_burgers(2)
+     return burgers
+diff --git a/docs/en/docs/features.md b/docs/en/docs/features.md
+index 42ddf60069d54..e1f4cf8ce35d3 100644
+--- a/docs/en/docs/features.md
++++ b/docs/en/docs/features.md
+@@ -36,6 +36,7 @@ from datetime import date
+ 
+ from pydantic import BaseModel
+ 
++
+ # Declare a variable as a str
+ # and get editor support inside the function
+ def main(user_id: str):
+diff --git a/docs/en/docs/release-notes.md b/docs/en/docs/release-notes.md
+index 2c69d6f12262b..e3a256dd8a175 100644
+--- a/docs/en/docs/release-notes.md
++++ b/docs/en/docs/release-notes.md
+@@ -4671,23 +4671,19 @@ def get_current_user(token: str):
+ 
+ 
+ @app.get("/items/")
+-def read_items(user: User = Depends(get_current_user)):
+-    ...
++def read_items(user: User = Depends(get_current_user)): ...
+ 
+ 
+ @app.post("/items/")
+-def create_item(*, user: User = Depends(get_current_user), item: Item):
+-    ...
++def create_item(*, user: User = Depends(get_current_user), item: Item): ...
+ 
+ 
+ @app.get("/items/{item_id}")
+-def read_item(*, user: User = Depends(get_current_user), item_id: int):
+-    ...
++def read_item(*, user: User = Depends(get_current_user), item_id: int): ...
+ 
+ 
+ @app.delete("/items/{item_id}")
+-def delete_item(*, user: User = Depends(get_current_user), item_id: int):
+-    ...
++def delete_item(*, user: User = Depends(get_current_user), item_id: int): ...
+ ```
+ 
+ There's a bit of code duplication for the dependency:
+@@ -4711,23 +4707,19 @@ CurrentUser = Annotated[User, Depends(get_current_user)]
+ 
+ 
+ @app.get("/items/")
+-def read_items(user: CurrentUser):
+-    ...
++def read_items(user: CurrentUser): ...
+ 
+ 
+ @app.post("/items/")
+-def create_item(user: CurrentUser, item: Item):
+-    ...
++def create_item(user: CurrentUser, item: Item): ...
+ 
+ 
+ @app.get("/items/{item_id}")
+-def read_item(user: CurrentUser, item_id: int):
+-    ...
++def read_item(user: CurrentUser, item_id: int): ...
+ 
+ 
+ @app.delete("/items/{item_id}")
+-def delete_item(user: CurrentUser, item_id: int):
+-    ...
++def delete_item(user: CurrentUser, item_id: int): ...
+ ```
+ 
+ ...and `CurrentUser` has all the typing information as `User`, so your editor will work as expected (autocompletion and everything), and **FastAPI** will be able to understand the dependency defined in `Annotated`. 😎
+@@ -5319,13 +5311,16 @@ For example, if you have an app like this:
+ from fastapi import FastAPI
+ from pydantic import BaseModel
+ 
++
+ class Item(BaseModel):
+     name: str
+     price: Optional[float] = None
+     owner_ids: Optional[List[int]] = None
+ 
++
+ app = FastAPI()
+ 
++
+ @app.get("/items/invalidnone", response_model=Item)
+ def get_invalid_none():
+     return None
+@@ -5339,13 +5334,16 @@ You could also be implicitly returning `None` without realizing, for example:
+ from fastapi import FastAPI
+ from pydantic import BaseModel
+ 
++
+ class Item(BaseModel):
+     name: str
+     price: Optional[float] = None
+     owner_ids: Optional[List[int]] = None
+ 
++
+ app = FastAPI()
+ 
++
+ @app.get("/items/invalidnone", response_model=Item)
+ def get_invalid_none():
+     if flag:
+@@ -5361,13 +5359,16 @@ from typing import Union
+ from fastapi import FastAPI
+ from pydantic import BaseModel
+ 
++
+ class Item(BaseModel):
+     name: str
+     price: Optional[float] = None
+     owner_ids: Optional[List[int]] = None
+ 
++
+ app = FastAPI()
+ 
++
+ @app.get("/items/invalidnone", response_model=Union[Item, None])
+ def get_invalid_none():
+     return None
+@@ -5739,6 +5740,7 @@ legacy_request_state_context_var: ContextVar[Optional[Dict[str, Any]]] = Context
+     "legacy_request_state_context_var", default=None
+ )
+ 
++
+ async def set_up_request_state_dependency():
+     request_state = {"user": "deadpond"}
+     contextvar_token = legacy_request_state_context_var.set(request_state)
+diff --git a/docs/en/docs/tutorial/bigger-applications.md b/docs/en/docs/tutorial/bigger-applications.md
+index ac7147de296c0..a4174a76f340c 100644
+--- a/docs/en/docs/tutorial/bigger-applications.md
++++ b/docs/en/docs/tutorial/bigger-applications.md
+@@ -155,8 +155,7 @@ As the path of each *path operation* has to start with `/`, like in:
+ 
+ ```Python hl_lines="1"
+ @router.get("/{item_id}")
+-async def read_item(item_id: str):
+-    ...
++async def read_item(item_id: str): ...
+ ```
+ 
+ ...the prefix must not include a final `/`.
+diff --git a/docs/en/docs/tutorial/dependencies/sub-dependencies.md b/docs/en/docs/tutorial/dependencies/sub-dependencies.md
+index 34b0248e9db57..8f4b31129e646 100644
+--- a/docs/en/docs/tutorial/dependencies/sub-dependencies.md
++++ b/docs/en/docs/tutorial/dependencies/sub-dependencies.md
+@@ -64,8 +64,10 @@ In an advanced scenario where you know you need the dependency to be called at e
+ 
+ //// tab | Python 3.10+
+ 
+-```Python hl_lines="1"
+-async def needy_dependency(fresh_value: Annotated[str, Depends(get_value, use_cache=False)]):
++```Python hl_lines="2"
++async def needy_dependency(
++    fresh_value: Annotated[str, Depends(get_value, use_cache=False)],
++):
+     return {"fresh_value": fresh_value}
+ ```
+ 
+diff --git a/docs/en/docs/tutorial/extra-models.md b/docs/en/docs/tutorial/extra-models.md
+index b8332ff56a15a..cd57a9b658e3e 100644
+--- a/docs/en/docs/tutorial/extra-models.md
++++ b/docs/en/docs/tutorial/extra-models.md
+@@ -54,10 +54,10 @@ we would get a Python `dict` with:
+ 
+ ```Python
+ {
+-    'username': 'john',
+-    'password': 'secret',
+-    'email': 'john.doe@example.com',
+-    'full_name': None,
++    "username": "john",
++    "password": "secret",
++    "email": "john.doe@example.com",
++    "full_name": None,
+ }
+ ```
+ 
+@@ -86,10 +86,10 @@ Or more exactly, using `user_dict` directly, with whatever contents it might hav
+ 
+ ```Python
+ UserInDB(
+-    username = user_dict["username"],
+-    password = user_dict["password"],
+-    email = user_dict["email"],
+-    full_name = user_dict["full_name"],
++    username=user_dict["username"],
++    password=user_dict["password"],
++    email=user_dict["email"],
++    full_name=user_dict["full_name"],
+ )
+ ```
+ 
+@@ -124,11 +124,11 @@ UserInDB(**user_in.model_dump(), hashed_password=hashed_password)
+ 
+ ```Python
+ UserInDB(
+-    username = user_dict["username"],
+-    password = user_dict["password"],
+-    email = user_dict["email"],
+-    full_name = user_dict["full_name"],
+-    hashed_password = hashed_password,
++    username=user_dict["username"],
++    password=user_dict["password"],
++    email=user_dict["email"],
++    full_name=user_dict["full_name"],
++    hashed_password=hashed_password,
+ )
+ ```
+ 
+diff --git a/docs/en/docs/tutorial/response-model.md b/docs/en/docs/tutorial/response-model.md
+index e0ab1cac63687..0b3b11a644483 100644
+--- a/docs/en/docs/tutorial/response-model.md
++++ b/docs/en/docs/tutorial/response-model.md
+@@ -266,6 +266,7 @@ as described in [the Pydantic docs](https://pydantic.dev/docs/validation/latest/
+ 
+ But if your data has values for the model's fields with default values, like the item with ID `bar`:
+ 
++<!-- fmt:off -->
+ ```Python hl_lines="3  5"
+ {
+     "name": "Bar",
+@@ -274,6 +275,7 @@ But if your data has values for the model's fields with default values, like the
+     "tax": 20.2
+ }
+ ```
++<!-- fmt:on -->
+ 
+ they will be included in the response.
+ 
+@@ -281,6 +283,7 @@ they will be included in the response.
+ 
+ If the data has the same values as the default ones, like the item with ID `baz`:
+ 
++<!-- fmt:off -->
+ ```Python hl_lines="3  5-6"
+ {
+     "name": "Baz",
+@@ -290,6 +293,7 @@ If the data has the same values as the default ones, like the item with ID `baz`
+     "tags": []
+ }
+ ```
++<!-- fmt:on -->
+ 
+ FastAPI is smart enough (actually, Pydantic is smart enough) to realize that, even though `description`, `tax`, and `tags` have the same values as the defaults, they were set explicitly (instead of taken from the defaults).
+ 
+diff --git a/docs/en/docs/tutorial/security/simple-oauth2.md b/docs/en/docs/tutorial/security/simple-oauth2.md
+index 72e08b19a8bc7..23cd3d66e7105 100644
+--- a/docs/en/docs/tutorial/security/simple-oauth2.md
++++ b/docs/en/docs/tutorial/security/simple-oauth2.md
+@@ -136,11 +136,11 @@ So, the thief won't be able to try to use those same passwords in another system
+ 
+ ```Python
+ UserInDB(
+-    username = user_dict["username"],
+-    email = user_dict["email"],
+-    full_name = user_dict["full_name"],
+-    disabled = user_dict["disabled"],
+-    hashed_password = user_dict["hashed_password"],
++    username=user_dict["username"],
++    email=user_dict["email"],
++    full_name=user_dict["full_name"],
++    disabled=user_dict["disabled"],
++    hashed_password=user_dict["hashed_password"],
+ )
+ ```
+ 
+diff --git a/fastapi/.agents/skills/fastapi/references/dependencies.md b/fastapi/.agents/skills/fastapi/references/dependencies.md
+index ac2f48e7a991f..2458b39b3daf0 100644
+--- a/fastapi/.agents/skills/fastapi/references/dependencies.md
++++ b/fastapi/.agents/skills/fastapi/references/dependencies.md
+@@ -58,6 +58,7 @@ def get_username():
+ 
+ UserNameDep = Annotated[str, Depends(get_username, scope="function")]
+ 
++
+ @app.get("/users/me")
+ def get_user_me(username: UserNameDep):
+     return username
+diff --git a/pyproject.toml b/pyproject.toml
+index 1b018d2471911..31b5ba84a5d73 100644
+--- a/pyproject.toml
++++ b/pyproject.toml
+@@ -280,6 +280,10 @@ sort = "-Cover"
+ [tool.coverage.html]
+ show_contexts = true
+ 
++[tool.ruff]
++# Translation fixtures intentionally contain malformed code and comments.
++extend-exclude = ["scripts/tests/test_translation_fixer/**/*.md"]
++
+ [tool.ruff.lint]
+ select = [
+     "E",  # pycodestyle errors

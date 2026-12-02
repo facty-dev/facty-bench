@@ -1,0 +1,123 @@
+diff --git a/packages/websockets/socket-server-provider.ts b/packages/websockets/socket-server-provider.ts
+index 6910bb7f578..b6e35a26d59 100644
+--- a/packages/websockets/socket-server-provider.ts
++++ b/packages/websockets/socket-server-provider.ts
+@@ -9,6 +9,7 @@ import {
+   isFunction,
+   isNil,
+   isString,
++  normalizePath,
+ } from '@nestjs/common/internal';
+ import type { ApplicationConfig } from '@nestjs/core';
+ import { isDeepStrictEqual } from 'util';
+@@ -40,7 +41,7 @@ export class SocketServerProvider {
+   ): ServerAndEventStreamsHost {
+     const serverAndStreamsHost = this.socketsContainer.getOneByConfig({
+       port,
+-      path: options.path,
++      path: this.normalizeServerPath(options.path),
+     });
+     if (serverAndStreamsHost) {
+       this.ensureOptionsApply(options, port, serverAndStreamsHost, gatewayName);
+@@ -67,6 +68,11 @@ export class SocketServerProvider {
+       string,
+       unknown
+     >;
++    // The server gets the path as it is looked up: Socket.IO serves no client
++    // on a path without its leading slash ("events")
++    if (isString(partialOptions.path)) {
++      partialOptions.path = this.normalizeServerPath(partialOptions.path);
++    }
+     let ioServer: unknown;
+     if (this.isServedWithoutListener(port, adapter)) {
+       // An adapter would otherwise listen on a port of the kernel's choosing,
+@@ -82,7 +88,7 @@ export class SocketServerProvider {
+       ServerAndEventStreamsFactory.create(ioServer);
+ 
+     this.socketsContainer.addOne(
+-      { port, path: options.path },
++      { port, path: this.normalizeServerPath(options.path) },
+       serverAndEventStreamsHost,
+     );
+     this.serverOptions.set(
+@@ -163,7 +169,7 @@ export class SocketServerProvider {
+     // created for it, so a second one would never get a connection.
+     const namespaceConfig = {
+       port,
+-      path: options.path,
++      path: this.normalizeServerPath(options.path),
+       namespace: this.validateNamespace(options.namespace || ''),
+     };
+     const namespaceHost = this.socketsContainer.getOneByConfig(namespaceConfig);
+@@ -181,7 +187,10 @@ export class SocketServerProvider {
+     // shares their streams too, while it keeps the namespace as its server
+     const rootHost =
+       namespaceConfig.namespace === '/'
+-        ? this.socketsContainer.getOneByConfig({ port, path: options.path })
++        ? this.socketsContainer.getOneByConfig({
++            port,
++            path: namespaceConfig.path,
++          })
+         : undefined;
+     if (rootHost) {
+       serverAndEventStreamsHost.connection = rootHost.connection;
+@@ -203,6 +212,16 @@ export class SocketServerProvider {
+     });
+   }
+ 
++  /**
++   * WsAdapter serves "events", "/events" and "/events/" on the same path, and
++   * the server is created with the normalized path on every adapter, so
++   * gateways that spell the path differently share one server, as they do for
++   * a namespace. A second server on the same path would never get a client.
++   */
++  private normalizeServerPath(path?: string): string | undefined {
++    return path && isString(path) ? normalizePath(path) : path;
++  }
++
+   private validateNamespace(namespace: string | RegExp): string | RegExp {
+     if (!isString(namespace)) {
+       return namespace;
+diff --git a/packages/websockets/test/socket-server-provider.spec.ts b/packages/websockets/test/socket-server-provider.spec.ts
+index f866ab44f11..7cfadff3c96 100644
+--- a/packages/websockets/test/socket-server-provider.spec.ts
++++ b/packages/websockets/test/socket-server-provider.spec.ts
+@@ -57,6 +57,38 @@ describe('SocketServerProvider', () => {
+       expect(decorateWithNamespaceSpy).toHaveBeenCalled();
+     });
+ 
++    it(`should return the stored server for the same path spelled differently`, () => {
++      const host = instance.scanForSocketServer({ path: '/events' }, port);
++      const namespaceHost = instance.scanForSocketServer(
++        { path: '/events', namespace: 'chat' },
++        port,
++      );
++
++      expect(instance.scanForSocketServer({ path: 'events' }, port)).toBe(host);
++      expect(instance.scanForSocketServer({ path: '/events/' }, port)).toBe(
++        host,
++      );
++      expect(
++        instance.scanForSocketServer(
++          { path: 'events', namespace: 'chat' },
++          port,
++        ),
++      ).toBe(namespaceHost);
++      expect(createSocketServerSpy).toHaveBeenCalledTimes(1);
++    });
++
++    it(`should create the server with the normalized path`, () => {
++      const adapter = instance['applicationConfig'].getIoAdapter();
++      const create = vi.spyOn(adapter, 'create');
++
++      instance.scanForSocketServer({ path: 'events/', transports: [] }, port);
++
++      expect(create).toHaveBeenCalledWith(port, {
++        path: '/events',
++        transports: [],
++      });
++    });
++
+     describe('when namespace is specified and server does exist already', () => {
+       it(`should call "decorateWithNamespace" and not call "createSocketServer"`, () => {
+         const server = { test: 'test' };

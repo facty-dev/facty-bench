@@ -1,0 +1,157 @@
+diff --git a/integration/http-adapters/e2e/request-route.spec.ts b/integration/http-adapters/e2e/request-route.spec.ts
+new file mode 100644
+index 00000000000..651651364d7
+--- /dev/null
++++ b/integration/http-adapters/e2e/request-route.spec.ts
+@@ -0,0 +1,37 @@
++import type { INestApplication } from '@nestjs/common';
++import { METHODS } from 'http';
++import request from 'supertest';
++import { adapters, createApp } from '../src/adapters.js';
++import { RequestRouteModule } from '../src/request-route/request-route.module.js';
++
++describe.each(adapters('express', 'node'))('req.route (%s)', name => {
++  let app: INestApplication;
++
++  beforeAll(async () => {
++    app = await createApp(name, RequestRouteModule, app =>
++      app.setGlobalPrefix('api'),
++    );
++  });
++
++  afterAll(async () => {
++    await app.close();
++  });
++
++  it('should be the route the handler runs for, not the URL', async () => {
++    const res = await request(app.getHttpServer()).get('/api/cats/%31');
++
++    expect(res.body).toEqual({
++      path: '/api/cats/:id',
++      methods: { get: true },
++    });
++  });
++
++  it('should list every method for a route of all methods', async () => {
++    const res = await request(app.getHttpServer()).delete('/api/cats/any/1');
++
++    expect(res.body.path).toBe('/api/cats/any/:id');
++    expect(Object.keys(res.body.methods).sort()).toEqual(
++      METHODS.map(method => method.toLowerCase()).sort(),
++    );
++  });
++});
+diff --git a/integration/http-adapters/src/request-route/request-route.module.ts b/integration/http-adapters/src/request-route/request-route.module.ts
+new file mode 100644
+index 00000000000..47e434b9591
+--- /dev/null
++++ b/integration/http-adapters/src/request-route/request-route.module.ts
+@@ -0,0 +1,22 @@
++import { All, Controller, Get, Module, Req } from '@nestjs/common';
++
++const describeRoute = (req: any) => ({
++  path: req.route?.path,
++  methods: req.route?.methods,
++});
++
++@Controller('cats')
++export class RequestRouteController {
++  @Get(':id')
++  findOne(@Req() req: any) {
++    return describeRoute(req);
++  }
++
++  @All('any/:id')
++  any(@Req() req: any) {
++    return describeRoute(req);
++  }
++}
++
++@Module({ controllers: [RequestRouteController] })
++export class RequestRouteModule {}
+diff --git a/packages/platform-node/adapters/node-request.ts b/packages/platform-node/adapters/node-request.ts
+index edfb3d86112..b5194ce8a14 100644
+--- a/packages/platform-node/adapters/node-request.ts
++++ b/packages/platform-node/adapters/node-request.ts
+@@ -103,6 +103,12 @@ export class NodeRequest extends IncomingMessage {
+    * Route parameters of the matched route (or middleware path).
+    */
+   declare params: Record<string, any>;
++  /**
++   * The route being run, as with Express' `req.route`: its path as
++   * registered (`/users/:id`) and its methods (`{ get: true }`). Unset
++   * before the request reaches a route.
++   */
++  declare route?: { path: string; methods: Record<string, boolean> };
+   /**
+    * Parsed request body, set by the body parsers.
+    */
+diff --git a/packages/platform-node/router/node-router.ts b/packages/platform-node/router/node-router.ts
+index f42d7d75f95..fe0998010a8 100644
+--- a/packages/platform-node/router/node-router.ts
++++ b/packages/platform-node/router/node-router.ts
+@@ -1,4 +1,4 @@
+-import type { IncomingMessage, ServerResponse } from 'http';
++import { type IncomingMessage, METHODS, type ServerResponse } from 'http';
+ import { match } from 'path-to-regexp';
+ import { NodeRequest, NodeResponse } from '../adapters/node-request.js';
+ import {
+@@ -376,7 +376,17 @@ export class NodeRouter {
+       this.skips = undefined;
+       this.stack.push(last);
+     }
+-    last.table.add(method, path, handler);
++    // Express' req.route, which code that reports by route reads; as with
++    // Express' app.all(), a route for every method lists each of them
++    const methods = method === null ? METHODS : [method];
++    const route = {
++      path,
++      methods: Object.fromEntries(methods.map(m => [m.toLowerCase(), true])),
++    };
++    last.table.add(method, path, (req: NodeRequest, res, next) => {
++      req.route = route;
++      return handler(req, res, next);
++    });
+     return this;
+   }
+ 
+diff --git a/packages/platform-node/test/router/node-router.spec.ts b/packages/platform-node/test/router/node-router.spec.ts
+index dc0a43d5b8d..fe1aa56eb43 100644
+--- a/packages/platform-node/test/router/node-router.spec.ts
++++ b/packages/platform-node/test/router/node-router.spec.ts
+@@ -160,6 +160,35 @@ describe('NodeRouter', () => {
+   });
+ 
+   describe('routes', () => {
++    it('should set the route being run on the request, as Express does', () => {
++      const seen: unknown[] = [];
++      router.use((req: NodeRequest, _res: unknown, next: Next) => {
++        seen.push(req.route);
++        next();
++      });
++      router.get(
++        '/users/:id',
++        (req: NodeRequest, _res: unknown, next: Next) => {
++          seen.push(req.route);
++          next();
++        },
++      );
++      router.all('/users/:userId', (req: NodeRequest) => {
++        seen.push(req.route);
++      });
++
++      dispatch('GET', '/users/42');
++
++      expect(seen).toEqual([
++        undefined,
++        { path: '/users/:id', methods: { get: true } },
++        expect.objectContaining({
++          path: '/users/:userId',
++          methods: expect.objectContaining({ get: true, delete: true }),
++        }),
++      ]);
++    });
++
+     it('should set the route parameters on the request', () => {
+       let params: unknown;
+       router.get('/users/:id', (req: NodeRequest) => {

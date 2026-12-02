@@ -1,0 +1,241 @@
+diff --git a/integration/websockets/e2e/disconnect-in-disconnect-hook.spec.ts b/integration/websockets/e2e/disconnect-in-disconnect-hook.spec.ts
+new file mode 100644
+index 00000000000..537dd9200cd
+--- /dev/null
++++ b/integration/websockets/e2e/disconnect-in-disconnect-hook.spec.ts
+@@ -0,0 +1,116 @@
++import { INestApplication, Type } from '@nestjs/common';
++import { Test } from '@nestjs/testing';
++import { WebSocketGateway, WebSocketServer } from '@nestjs/websockets';
++import { Server, Socket as ServerSocket } from 'socket.io';
++import { io, Socket } from 'socket.io-client';
++
++const calls: string[] = [];
++
++function nameOf(client: ServerSocket) {
++  return client.handshake.auth.name as string;
++}
++
++// The host leaves, so its hook sends the guests away
++function kickGuests(server: Server, client: ServerSocket) {
++  if (nameOf(client) === 'host') {
++    for (const socket of server.sockets.sockets.values()) {
++      socket.disconnect(true);
++    }
++  }
++}
++
++@WebSocketGateway()
++class KickingRoomGateway {
++  @WebSocketServer() server: Server;
++
++  handleDisconnect(client: ServerSocket) {
++    calls.push(`room: ${nameOf(client)}`);
++    kickGuests(this.server, client);
++  }
++}
++
++@WebSocketGateway()
++class RoomGateway {
++  handleDisconnect(client: ServerSocket) {
++    calls.push(`room: ${nameOf(client)}`);
++  }
++}
++
++@WebSocketGateway()
++class PresenceGateway {
++  handleDisconnect(client: ServerSocket) {
++    calls.push(`presence: ${nameOf(client)}`);
++  }
++}
++
++@WebSocketGateway()
++class KickingPresenceGateway {
++  @WebSocketServer() server: Server;
++
++  handleDisconnect(client: ServerSocket) {
++    calls.push(`presence: ${nameOf(client)}`);
++    kickGuests(this.server, client);
++  }
++}
++
++describe('WebSocketGateway - disconnect from the disconnect hook', () => {
++  let app: INestApplication;
++  let sockets: Socket[];
++
++  afterEach(async () => {
++    sockets?.forEach(socket => socket.disconnect());
++    await app?.close();
++  });
++
++  async function hostLeaves(gateways: Type[]) {
++    calls.length = 0;
++    const testingModule = await Test.createTestingModule({
++      providers: gateways,
++    }).compile();
++    app = testingModule.createNestApplication({ logger: false });
++    await app.listen(0);
++    const url = await app.getUrl();
++
++    sockets = await Promise.all(
++      ['host', 'guest'].map(
++        name =>
++          new Promise<Socket>(resolve => {
++            const socket = io(url, {
++              auth: { name },
++              transports: ['websocket'],
++              forceNew: true,
++              reconnection: false,
++            });
++            socket.once('connect', () => resolve(socket));
++          }),
++      ),
++    );
++    sockets[0].disconnect();
++    // Both clients are reported to both gateways
++    await vi.waitFor(() => expect(calls.length).toBeGreaterThanOrEqual(4));
++    // ... and nothing more comes after them
++    await new Promise(resolve => setTimeout(resolve, 100));
++  }
++
++  it('should call handleDisconnect once per client when the hook of the first gateway disconnects other clients', async () => {
++    await hostLeaves([KickingRoomGateway, PresenceGateway]);
++
++    expect(calls).toEqual([
++      'room: host',
++      'room: guest',
++      'presence: guest',
++      'presence: host',
++    ]);
++  });
++
++  it('should call handleDisconnect once per client when the hook of the second gateway disconnects other clients', async () => {
++    await hostLeaves([RoomGateway, KickingPresenceGateway]);
++
++    expect(calls).toEqual([
++      'room: host',
++      'presence: host',
++      'room: guest',
++      'presence: guest',
++    ]);
++  });
++});
+diff --git a/packages/websockets/test/web-sockets-controller.spec.ts b/packages/websockets/test/web-sockets-controller.spec.ts
+index e94774305ee..116bbed5890 100644
+--- a/packages/websockets/test/web-sockets-controller.spec.ts
++++ b/packages/websockets/test/web-sockets-controller.spec.ts
+@@ -7,7 +7,7 @@ import { InstanceWrapper } from '@nestjs/core/injector/instance-wrapper.js';
+ import { REQUEST_CONTEXT_ID } from '@nestjs/core/router/request/request-constants.js';
+ import { NestContainer } from '@nestjs/core';
+ import { ApplicationConfig } from '@nestjs/core/application-config.js';
+-import { fromEvent, lastValueFrom, Observable, of } from 'rxjs';
++import { fromEvent, lastValueFrom, Observable, of, Subject } from 'rxjs';
+ import { GraphInspector } from '../../core/inspector/graph-inspector.js';
+ import { MetadataScanner } from '../../core/metadata-scanner.js';
+ import { AbstractWsAdapter } from '../adapters/ws-adapter.js';
+@@ -1965,6 +1965,52 @@ describe('WebSocketsController', () => {
+         expect(handleDisconnectSpy).toHaveBeenCalledWith(null);
+       });
+     });
++
++    describe('when gateways sharing a server report the same disconnects', () => {
++      it('should handle each client once, even when another one is reported in between', () => {
++        const handler = vi.fn();
++        const disconnect = new Subject<any>();
++        instance.subscribeDisconnectEvent(handler, disconnect);
++        const host = { id: 'host' };
++        const guest = { id: 'guest' };
++
++        // A hook kicks the guest while the host's disconnect is reported, so
++        // the guest's reports come before the host's second one
++        disconnect.next({
++          client: host,
++          reason: 'client namespace disconnect',
++        });
++        disconnect.next({
++          client: guest,
++          reason: 'server namespace disconnect',
++        });
++        disconnect.next({
++          client: guest,
++          reason: 'server namespace disconnect',
++        });
++        disconnect.next({
++          client: host,
++          reason: 'client namespace disconnect',
++        });
++
++        expect(handler.mock.calls).toEqual([
++          [host, 'client namespace disconnect'],
++          [guest, 'server namespace disconnect'],
++        ]);
++      });
++
++      it('should drop a repeat of the last client that is not an object', () => {
++        const handler = vi.fn();
++        const disconnect = new Subject<any>();
++        instance.subscribeDisconnectEvent(handler, disconnect);
++
++        disconnect.next('a');
++        disconnect.next('a');
++        disconnect.next('b');
++
++        expect(handler.mock.calls).toEqual([['a'], ['b']]);
++      });
++    });
+   });
+   describe('subscribeMessages', () => {
+     const gateway = new Test();
+diff --git a/packages/websockets/web-sockets-controller.ts b/packages/websockets/web-sockets-controller.ts
+index d43250e3bee..5b09f785556 100644
+--- a/packages/websockets/web-sockets-controller.ts
++++ b/packages/websockets/web-sockets-controller.ts
+@@ -5,7 +5,7 @@ import {
+   of,
+   Subject,
+ } from 'rxjs';
+-import { distinctUntilChanged, mergeAll } from 'rxjs/operators';
++import { distinctUntilChanged, filter, mergeAll } from 'rxjs/operators';
+ import {
+   GATEWAY_OPTIONS,
+   MESSAGE_METADATA,
+@@ -344,12 +344,24 @@ export class WebSocketsController {
+         ? handlerOrGateway
+         : handlerOrGateway?.handleDisconnect?.bind(handlerOrGateway);
+     if (handler) {
++      // Every gateway sharing the server reports each disconnect. A hook that
++      // disconnects other clients (socket.io emits "disconnect" synchronously)
++      // has theirs reported in between the reports of one client, so every
++      // client handled is remembered, not just the last one.
++      const handledClients = new WeakSet<object>();
++      let lastClient: unknown = handledClients;
+       event
+         .pipe(
+-          distinctUntilChanged((prev, curr) => {
+-            const prevClient = prev?.client || prev;
+-            const currClient = curr?.client || curr;
+-            return prevClient === currClient;
++          filter((data: any) => {
++            const client = data?.client || data;
++            const isRepeat =
++              client === lastClient ||
++              (canBeHeldWeakly(client) && handledClients.has(client));
++            lastClient = client;
++            if (canBeHeldWeakly(client)) {
++              handledClients.add(client);
++            }
++            return !isRepeat;
+           }),
+         )
+         .subscribe((data: any) => {
+@@ -803,3 +815,10 @@ export class WebSocketsController {
+     );
+   }
+ }
++
++/** Whether a value can be put in a `WeakSet`. */
++function canBeHeldWeakly(value: unknown): value is object {
++  return (
++    (typeof value === 'object' && value !== null) || typeof value === 'function'
++  );
++}

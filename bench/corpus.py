@@ -33,6 +33,12 @@ REPO_CONFIG = {
                               "tests": [("pkg/", "_test.go")]},
     "rust-lang/rust": {"src": [("src/", ".rs"), ("library/", ".rs")],
                         "tests": [("tests/", ".rs")]},
+    # the slim bench (persistence-bakeoff-2026): paths read from the
+    # induced ontologies — nest's monorepo puts sources in packages/**
+    # with spec files excluded, fastapi is the classic fastapi/ + tests/
+    "nestjs/nest": {"src": [("packages/", ".ts", ".spec.ts")],
+                     "tests": [("packages/", ".spec.ts")]},
+    "fastapi/fastapi": {"src": [("fastapi/", ".py")], "tests": [("tests/", ".py")]},
 }
 _FALLBACK = {"src": [("src/", ".js")], "tests": [("test/", ".js")]}
 

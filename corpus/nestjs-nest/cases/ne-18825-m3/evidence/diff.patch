@@ -1,0 +1,109 @@
+diff --git a/packages/core/injector/abstract-instance-resolver.ts b/packages/core/injector/abstract-instance-resolver.ts
+index 701349a06c6..22ccac8f620 100644
+--- a/packages/core/injector/abstract-instance-resolver.ts
++++ b/packages/core/injector/abstract-instance-resolver.ts
+@@ -1,8 +1,5 @@
+ import { type Abstract, Scope, type Type } from '@nestjs/common';
+-import {
+-  InvalidClassScopeException,
+-  UnknownElementException,
+-} from '../errors/exceptions/index.js';
++import { InvalidClassScopeException } from '../errors/exceptions/index.js';
+ import { Injector } from './injector.js';
+ import { InstanceLink, InstanceLinksHost } from './instance-links-host.js';
+ import { ContextId } from './instance-wrapper.js';
+@@ -42,6 +39,9 @@ export abstract class AbstractInstanceResolver {
+     return pluckInstance(instanceLinkOrArray);
+   }
+ 
++  /**
++   * Resolves a registered provider, including falsy values returned by factories.
++   */
+   protected async resolvePerContext<TInput = any, TResult = TInput>(
+     typeOrToken: Type<TInput> | Abstract<TInput> | string | symbol,
+     contextModule: Module,
+@@ -70,17 +70,13 @@ export abstract class AbstractInstanceResolver {
+       }
+ 
+       const ctorHost = wrapperRef.instance || { constructor: typeOrToken };
+-      const instance = await this.injector.loadPerContext(
++      return this.injector.loadPerContext(
+         ctorHost,
+         wrapperRef.host!,
+         collection,
+         contextId,
+         wrapperRef,
+       );
+-      if (!instance) {
+-        throw new UnknownElementException();
+-      }
+-      return instance;
+     };
+ 
+     if (Array.isArray(instanceLinkOrArray)) {
+diff --git a/packages/core/test/nest-application-context.spec.ts b/packages/core/test/nest-application-context.spec.ts
+index 6f94cbc1c17..a8137dcf85a 100644
+--- a/packages/core/test/nest-application-context.spec.ts
++++ b/packages/core/test/nest-application-context.spec.ts
+@@ -8,6 +8,8 @@ import {
+ import { ContextIdFactory } from '../helpers/context-id-factory.js';
+ import { NestContainer } from '../injector/container.js';
+ import { Injector } from '../injector/injector.js';
++import { ModuleRef } from '../injector/module-ref.js';
++import { UnknownElementException } from '../errors/exceptions/unknown-element.exception.js';
+ import { InstanceLoader } from '../injector/instance-loader.js';
+ import { GraphInspector } from '../inspector/graph-inspector.js';
+ import { NestApplicationContext } from '../nest-application-context.js';
+@@ -805,6 +807,45 @@ describe('NestApplicationContext', () => {
+   });
+ 
+   describe('resolve', () => {
++    it('should reject an unregistered token', async () => {
++      const applicationContext = await testHelper(A, Scope.REQUEST);
++
++      await expect(
++        applicationContext.resolve('MISSING'),
++      ).rejects.toBeInstanceOf(UnknownElementException);
++      await expect(
++        applicationContext.get(ModuleRef).resolve('MISSING'),
++      ).rejects.toBeInstanceOf(UnknownElementException);
++    });
++
++    describe.each([Scope.DEFAULT, Scope.REQUEST, Scope.TRANSIENT])(
++      'when a factory returns a falsy value with scope = %s',
++      scope => {
++        it.each([null, undefined, false, 0, '', NaN])(
++          'should resolve the registered value %s',
++          async value => {
++            const token = 'FACTORY_VALUE';
++            const factory = vi.fn(() => value);
++            const applicationContext = await testHelper(A, scope, [
++              { provide: token, useFactory: factory, scope },
++            ]);
++            const contextId = ContextIdFactory.create();
++
++            await expect(
++              applicationContext.resolve(token, contextId),
++            ).resolves.toBe(value);
++            await expect(
++              applicationContext.resolve(token, contextId),
++            ).resolves.toBe(value);
++            await expect(
++              applicationContext.get(ModuleRef).resolve(token, contextId),
++            ).resolves.toBe(value);
++            expect(factory).toHaveBeenCalledTimes(1);
++          },
++        );
++      },
++    );
++
+     describe('when scope = DEFAULT', () => {
+       it('should resolve value with function injection key', async () => {
+         const key = A;
+
+diff --git a/src/ajax.js b/src/ajax.js
+--- a/src/ajax.js
++++ b/src/ajax.js
+@@ -10,3 +10,3 @@
+-	timeout: 0,
++	timeout: 30000,

@@ -1,0 +1,186 @@
+diff --git a/integration/http-adapters/e2e/views.spec.ts b/integration/http-adapters/e2e/views.spec.ts
+index ad8abf363b2..6d8bb3ace71 100644
+--- a/integration/http-adapters/e2e/views.spec.ts
++++ b/integration/http-adapters/e2e/views.spec.ts
+@@ -55,4 +55,11 @@ describe.each(adapters('express', 'node'))('@Render() (%s)', name => {
+     expect(res.status).toBe(200);
+     expect(res.text).toBe('<p>Hello Kamil</p>');
+   });
++
++  it('should fall back to the index file of a directory named like the view', async () => {
++    const res = await request(app.getHttpServer()).get('/section');
++
++    expect(res.status).toBe(200);
++    expect(res.text).toBe('<h1>Hello section</h1>');
++  });
+ });
+diff --git a/integration/http-adapters/src/views/templates/section/index.tpl b/integration/http-adapters/src/views/templates/section/index.tpl
+new file mode 100644
+index 00000000000..8b466f4917e
+--- /dev/null
++++ b/integration/http-adapters/src/views/templates/section/index.tpl
+@@ -0,0 +1 @@
++<h1>{{message}} section</h1>
+\ No newline at end of file
+diff --git a/integration/http-adapters/src/views/views.module.ts b/integration/http-adapters/src/views/views.module.ts
+index 23f6cefd4d6..5fc9da30d2f 100644
+--- a/integration/http-adapters/src/views/views.module.ts
++++ b/integration/http-adapters/src/views/views.module.ts
+@@ -47,6 +47,12 @@ export class ViewsController {
+   locals() {
+     return { message: 'Hello' };
+   }
++
++  @Get('section')
++  @Render('section')
++  section() {
++    return { message: 'Hello' };
++  }
+ }
+ 
+ @Module({ controllers: [ViewsController] })
+diff --git a/packages/platform-node/test/views/view-renderer.spec.ts b/packages/platform-node/test/views/view-renderer.spec.ts
+index 4316b08ecb3..92a8f893263 100644
+--- a/packages/platform-node/test/views/view-renderer.spec.ts
++++ b/packages/platform-node/test/views/view-renderer.spec.ts
+@@ -261,6 +261,54 @@ describe('ViewRenderer', () => {
+       },
+     );
+ 
++    it('should fall back to the index file of a directory named like the view, as Express does', async () => {
++      write('views/users/index.ejs', 'users index');
++      renderer.setEngine({ engine: { ejs }, root: views });
++
++      await expect(renderer.render('users')).resolves.toBe('users index');
++      await expect(renderer.render('users.ejs')).resolves.toBe('users index');
++    });
++
++    it('should prefer a view file to the index file of a directory named like it', async () => {
++      write('views/users.ejs', 'users file');
++      write('views/users/index.ejs', 'users index');
++      renderer.setEngine({ engine: { ejs }, root: views });
++
++      await expect(renderer.render('users')).resolves.toBe('users file');
++    });
++
++    it('should not take a directory named like the view file for it', async () => {
++      mkdirSync(join(views, 'users.ejs'));
++      write('views/users/index.ejs', 'users index');
++      renderer.setEngine({ engine: { ejs }, root: views });
++
++      await expect(renderer.render('users')).resolves.toBe('users index');
++    });
++
++    it('should look for the index file in a subdirectory', async () => {
++      write('views/admin/users/index.ejs', 'admin users index');
++      renderer.setEngine({ engine: { ejs }, root: views });
++
++      await expect(renderer.render('admin/users')).resolves.toBe(
++        'admin users index',
++      );
++    });
++
++    it('should prefer a view file of a later directory to the index file of an earlier one', async () => {
++      write('views/users/index.ejs', 'users index');
++      write('more/users.ejs', 'users file');
++      renderer.setEngine({ engine: { ejs }, root: [views, join(dir, 'more')] });
++
++      await expect(renderer.render('users')).resolves.toBe('users file');
++    });
++
++    it('should look for the index file in every directory', async () => {
++      write('more/users/index.ejs', 'users index');
++      renderer.setEngine({ engine: { ejs }, root: [views, join(dir, 'more')] });
++
++      await expect(renderer.render('users')).resolves.toBe('users index');
++    });
++
+     it('should append viewExt to names without an extension', async () => {
+       const file = write('views/index.html');
+       write('views/index.fn');
+@@ -283,6 +331,16 @@ describe('ViewRenderer', () => {
+       await expect(renderer.render('page.txt')).resolves.toBe(file);
+     });
+ 
++    it('should fall back to the index file with the extension of the name', async () => {
++      const file = write('views/page/index.txt');
++      renderer.setEngine({
++        engine: { fn: createCallbackEngine() },
++        root: views,
++      });
++
++      await expect(renderer.render('page.txt')).resolves.toBe(file);
++    });
++
+     it('should reject a view that does not exist', async () => {
+       const engine = createCallbackEngine();
+       renderer.setEngine({ engine: { fn: engine }, root: views });
+@@ -301,7 +359,9 @@ describe('ViewRenderer', () => {
+       'should not render %s resolving outside the views directories',
+       async (_, getView) => {
+         write('secret.fn', 'secret');
++        write('secret/index.fn', 'secret');
+         write('views-secret/page.fn', 'secret');
++        write('views-secret/page/index.fn', 'secret');
+         const engine = createCallbackEngine();
+         renderer.setEngine({ engine: { fn: engine }, root: views });
+ 
+diff --git a/packages/platform-node/views/view-renderer.ts b/packages/platform-node/views/view-renderer.ts
+index 78e2d6d8636..eb6655ba11b 100644
+--- a/packages/platform-node/views/view-renderer.ts
++++ b/packages/platform-node/views/view-renderer.ts
+@@ -1,5 +1,5 @@
+-import { access, readFile } from 'fs/promises';
+-import { extname, isAbsolute, relative, resolve, sep } from 'path';
++import { readFile, stat } from 'fs/promises';
++import { extname, isAbsolute, join, parse, relative, resolve, sep } from 'path';
+ 
+ /**
+  * Template engine configuration for `app.setViewEngine()`, shaped like the
+@@ -202,22 +202,30 @@ export class ViewRenderer {
+   }
+ 
+   private async resolveFile(view: string): Promise<string> {
+-    for (const root of this.roots) {
+-      const file = resolve(root, view);
+-      // Never resolve outside the views directories ("../", absolute paths)
+-      const relativePath = relative(root, file);
+-      if (
+-        relativePath === '..' ||
+-        relativePath.startsWith(`..${sep}`) ||
+-        isAbsolute(relativePath)
+-      ) {
+-        continue;
+-      }
+-      try {
+-        await access(file);
+-        return file;
+-      } catch {
+-        // try the next directory
++    const { dir, name, ext } = parse(view);
++    // "users" is "users.ext", then "users/index.ext", as with Express. Unlike
++    // Express, which tries both in each directory in turn, a file in any
++    // directory wins over an index
++    for (const candidate of [view, join(dir, name, `index${ext}`)]) {
++      for (const root of this.roots) {
++        const file = resolve(root, candidate);
++        // Never resolve outside the views directories ("../", absolute paths)
++        const relativePath = relative(root, file);
++        if (
++          relativePath === '..' ||
++          relativePath.startsWith(`..${sep}`) ||
++          isAbsolute(relativePath)
++        ) {
++          continue;
++        }
++        try {
++          // Skip a directory named like the view, as Express does
++          if ((await stat(file)).isFile()) {
++            return file;
++          }
++        } catch {
++          // try the next directory, then the next candidate
++        }
+       }
+     }
+     throw new Error(

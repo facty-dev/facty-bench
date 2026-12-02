@@ -1,0 +1,163 @@
+diff --git a/packages/core/errors/exceptions/undefined-module-entry.exception.ts b/packages/core/errors/exceptions/undefined-module-entry.exception.ts
+new file mode 100644
+index 00000000000..eab1b31443b
+--- /dev/null
++++ b/packages/core/errors/exceptions/undefined-module-entry.exception.ts
+@@ -0,0 +1,12 @@
++import { RuntimeException } from './runtime.exception.js';
++import { UNDEFINED_MODULE_ENTRY_MESSAGE } from '../messages.js';
++
++export class UndefinedModuleEntryException extends RuntimeException {
++  constructor(
++    parentModule: any,
++    metadataKey: 'providers' | 'controllers' | 'exports',
++    index: number,
++  ) {
++    super(UNDEFINED_MODULE_ENTRY_MESSAGE(parentModule, metadataKey, index));
++  }
++}
+diff --git a/packages/core/errors/messages.ts b/packages/core/errors/messages.ts
+index bf2ad6b9c27..f9127cd1124 100644
+--- a/packages/core/errors/messages.ts
++++ b/packages/core/errors/messages.ts
+@@ -224,6 +224,22 @@ Potential causes:
+ Scope [${stringifyScope(scope)}]`;
+ };
+ 
++export const UNDEFINED_MODULE_ENTRY_MESSAGE = (
++  parentModule: any,
++  metadataKey: 'providers' | 'controllers' | 'exports',
++  index: number,
++) => {
++  const parentModuleName = getInstanceName(parentModule) || 'module';
++  const entry = metadataKey.slice(0, -1);
++
++  return `Nest cannot create the ${parentModuleName} instance.
++The ${entry} at index [${index}] of the ${parentModuleName} "${metadataKey}" array is undefined.
++
++Potential causes:
++- A circular import between files, often through a barrel file (index.ts). Read more: https://docs.nestjs.com/fundamentals/circular-dependency
++- The ${entry} at index [${index}] is of type "undefined". Check your import statements and the type of the ${entry}.`;
++};
++
+ export const INVALID_PROVIDER_MESSAGE = (
+   token: InjectorDependency,
+   moduleName: string,
+diff --git a/packages/core/scanner.ts b/packages/core/scanner.ts
+index b91ec1f8ed8..292c196900f 100644
+--- a/packages/core/scanner.ts
++++ b/packages/core/scanner.ts
+@@ -12,6 +12,7 @@ import { CircularDependencyException } from './errors/exceptions/circular-depend
+ import { InvalidClassModuleException } from './errors/exceptions/invalid-class-module.exception.js';
+ import { InvalidModuleException } from './errors/exceptions/invalid-module.exception.js';
+ import { RequestScopedGlobalEnhancerException } from './errors/exceptions/request-scoped-global-enhancer.exception.js';
++import { UndefinedModuleEntryException } from './errors/exceptions/undefined-module-entry.exception.js';
+ import { UndefinedModuleException } from './errors/exceptions/undefined-module.exception.js';
+ import { UninstantiatedGlobalEnhancerException } from './errors/exceptions/uninstantiated-global-enhancer.exception.js';
+ import { getClassScope } from './helpers/get-class-scope.js';
+@@ -256,7 +257,10 @@ export class DependenciesScanner {
+       )!,
+     ];
+     const applyProvidersKeys = Object.keys(this.getApplyProvidersMap());
+-    providers.forEach(provider => {
++    providers.forEach((provider, index) => {
++      if (provider === undefined) {
++        throw new UndefinedModuleEntryException(module, 'providers', index);
++      }
+       this.insertProvider(provider, token);
+       if (!this.isCustomProvider(provider)) {
+         return this.reflectDynamicMetadata(provider, token);
+@@ -278,7 +282,10 @@ export class DependenciesScanner {
+         MODULE_METADATA.CONTROLLERS as 'controllers',
+       )!,
+     ];
+-    controllers.forEach(item => {
++    controllers.forEach((item, index) => {
++      if (item === undefined) {
++        throw new UndefinedModuleEntryException(module, 'controllers', index);
++      }
+       this.insertController(item, token);
+       this.reflectDynamicMetadata(item, token);
+     });
+@@ -307,9 +314,12 @@ export class DependenciesScanner {
+         MODULE_METADATA.EXPORTS as 'exports',
+       )!,
+     ];
+-    exports.forEach(exportedProvider =>
+-      this.insertExportedProviderOrModule(exportedProvider, token),
+-    );
++    exports.forEach((exportedProvider, index) => {
++      if (exportedProvider === undefined) {
++        throw new UndefinedModuleEntryException(module, 'exports', index);
++      }
++      this.insertExportedProviderOrModule(exportedProvider, token);
++    });
+   }
+ 
+   public reflectInjectables(
+diff --git a/packages/core/test/errors/test/messages.spec.ts b/packages/core/test/errors/test/messages.spec.ts
+index 92d67b0e9d4..db5a89b814b 100644
+--- a/packages/core/test/errors/test/messages.spec.ts
++++ b/packages/core/test/errors/test/messages.spec.ts
+@@ -2,6 +2,7 @@ import { UnknownDependenciesException } from '../../../errors/exceptions/unknown
+ import {
+   INVALID_MODULE_MESSAGE,
+   INVALID_PROVIDER_MESSAGE,
++  UNDEFINED_MODULE_ENTRY_MESSAGE,
+   UNDEFINED_MODULE_MESSAGE,
+   UNKNOWN_EXPORT_MESSAGE,
+   USING_INVALID_CLASS_AS_A_MODULE_MESSAGE,
+@@ -399,6 +400,24 @@ Scope [AppModule -> CatsModule]`);
+     });
+   });
+ 
++  describe('UNDEFINED_MODULE_ENTRY_MESSAGE', () => {
++    it('should display the module name, the array and the index', () => {
++      const expectedMessage =
++        stringCleaner(`Nest cannot create the CatsModule instance.
++The provider at index [2] of the CatsModule "providers" array is undefined.
++
++Potential causes:
++- A circular import between files, often through a barrel file (index.ts). Read more: https://docs.nestjs.com/fundamentals/circular-dependency
++- The provider at index [2] is of type "undefined". Check your import statements and the type of the provider.`);
++
++      const actualMessage = stringCleaner(
++        UNDEFINED_MODULE_ENTRY_MESSAGE(CatsModule, 'providers', 2),
++      );
++
++      expect(actualMessage).toBe(expectedMessage);
++    });
++  });
++
+   describe('INVALID_PROVIDER_MESSAGE', () => {
+     const expectedMessage = (token: string) =>
+       stringCleaner(`Nest cannot create the AppModule instance.
+diff --git a/packages/core/test/scanner.spec.ts b/packages/core/test/scanner.spec.ts
+index 806133a4fc9..63bc52a1c61 100644
+--- a/packages/core/test/scanner.spec.ts
++++ b/packages/core/test/scanner.spec.ts
+@@ -981,4 +981,24 @@ describe('DependenciesScanner', () => {
+       }
+     });
+   });
++  describe('scanModulesForDependencies', () => {
++    it.each([
++      ['providers', TestComponent],
++      ['controllers', TestController],
++      ['exports', TestComponent],
++    ] as const)(
++      'should throw an exception naming the index when the %s array includes undefined',
++      async (metadataKey, entry) => {
++        @Module({
++          providers: [TestComponent],
++          [metadataKey]: [entry, undefined],
++        })
++        class ModuleWithUndefinedEntry {}
++
++        await expect(scanner.scan(ModuleWithUndefinedEntry)).rejects.toThrow(
++          `at index [1] of the ModuleWithUndefinedEntry "${metadataKey}" array is undefined.`,
++        );
++      },
++    );
++  });
+ });

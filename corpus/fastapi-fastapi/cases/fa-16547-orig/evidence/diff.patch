@@ -1,0 +1,66 @@
+diff --git a/fastapi/_compat/v2.py b/fastapi/_compat/v2.py
+index 7be686d8655a9..f31878e75fb1d 100644
+--- a/fastapi/_compat/v2.py
++++ b/fastapi/_compat/v2.py
+@@ -358,6 +358,9 @@ def copy_field_info(*, field_info: FieldInfo, annotation: Any) -> FieldInfo:
+     cls = type(field_info)
+     merged_field_info = cls.from_annotation(annotation)
+     new_field_info = copy(field_info)
++    for name, value in asdict(merged_field_info)["attributes"].items():
++        setattr(new_field_info, name, value)
++    new_field_info._attributes_set = merged_field_info._attributes_set.copy()
+     new_field_info.metadata = merged_field_info.metadata
+     new_field_info.annotation = merged_field_info.annotation
+     return new_field_info
+diff --git a/tests/test_request_params/test_default_validation.py b/tests/test_request_params/test_default_validation.py
+index a14869c1fa203..7a2e708491764 100644
+--- a/tests/test_request_params/test_default_validation.py
++++ b/tests/test_request_params/test_default_validation.py
+@@ -206,6 +206,47 @@ def read_parameter(value: Annotated[ValidatedInt, field]):
+     default_factory.assert_called_once_with()
+ 
+ 
++def test_parameter_preserves_pydantic_default_factory():
++    app = FastAPI()
++    default_factory = Mock(return_value=5)
++
++    @app.get("/")
++    def read_parameter(
++        value: Annotated[int, Field(default_factory=default_factory), Query()],
++    ):
++        return value
++
++    default_factory.assert_not_called()
++    client = TestClient(app)
++    response = client.get("/")
++    assert response.status_code == 200
++    assert response.json() == 5
++    default_factory.assert_called_once_with()
++
++    response = client.get("/", params={"value": "10"})
++    assert response.status_code == 200
++    assert response.json() == 10
++    default_factory.assert_called_once_with()
++
++
++@pytest.mark.parametrize(
++    "field,expected", [(Query(), 20), (Query(validate_default=False), 10)]
++)
++def test_parameter_preserves_pydantic_validate_default(field, expected):
++    app = FastAPI()
++
++    @app.get("/")
++    def read_parameter(
++        value: Annotated[ValidatedInt, Field(validate_default=True), field] = 10,
++    ):
++        return value
++
++    client = TestClient(app)
++    response = client.get("/")
++    assert response.status_code == 200
++    assert response.json() == expected
++
++
+ def test_parameter_rejects_invalid_default():
+     app = FastAPI()
+ 

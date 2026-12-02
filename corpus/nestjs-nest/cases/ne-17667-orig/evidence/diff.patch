@@ -1,0 +1,175 @@
+diff --git a/packages/core/discovery/discoverable-meta-host-collection.ts b/packages/core/discovery/discoverable-meta-host-collection.ts
+index 03683406843..380bb904d39 100644
+--- a/packages/core/discovery/discoverable-meta-host-collection.ts
++++ b/packages/core/discovery/discoverable-meta-host-collection.ts
+@@ -81,6 +81,15 @@ export class DiscoverableMetaHostCollection {
+   ) {
+     if (collection.has(metaKey)) {
+       const wrappers = collection.get(metaKey)!;
++      // provider wrappers are re-created between registration and instantiation
++      // (the prototype phase replaces the map entry with a copy), so entries
++      // are keyed by the wrapper instance id to keep one entry per provider
++      for (const existing of wrappers) {
++        if (existing.id === instanceWrapper.id) {
++          wrappers.delete(existing);
++          break;
++        }
++      }
+       wrappers.add(instanceWrapper);
+     } else {
+       const wrappers = new Set<InstanceWrapper>();
+diff --git a/packages/core/injector/instance-loader.ts b/packages/core/injector/instance-loader.ts
+index ae2ed7fec08..514afa68231 100644
+--- a/packages/core/injector/instance-loader.ts
++++ b/packages/core/injector/instance-loader.ts
+@@ -1,4 +1,5 @@
+ import { Logger, type LoggerService } from '@nestjs/common';
++import { DiscoverableMetaHostCollection } from '../discovery/discoverable-meta-host-collection.js';
+ import { MODULE_INIT_MESSAGE } from '../helpers/messages.js';
+ import { GraphInspector } from '../inspector/graph-inspector.js';
+ import { NestContainer } from './container.js';
+@@ -72,6 +73,14 @@ export class InstanceLoader<TInjector extends Injector = Injector> {
+       wrappers.map(async item => {
+         await this.injector.loadProvider(item, moduleRef);
+         this.graphInspector.inspectInstanceWrapper(item, moduleRef);
++        if (!item.isAlias) {
++          // an alias wrapper is factory-shaped, so inspecting it would
++          // discover the aliased provider twice
++          DiscoverableMetaHostCollection.inspectProvider(
++            this.container.getModules(),
++            item,
++          );
++        }
+       }),
+     );
+   }
+diff --git a/packages/core/test/discovery/discoverable-meta-host-collection.spec.ts b/packages/core/test/discovery/discoverable-meta-host-collection.spec.ts
+index 2c7a79427b2..01b60ad0029 100644
+--- a/packages/core/test/discovery/discoverable-meta-host-collection.spec.ts
++++ b/packages/core/test/discovery/discoverable-meta-host-collection.spec.ts
+@@ -82,6 +82,29 @@ describe('DiscoverableMetaHostCollection', () => {
+       expect(collection.get(metaKey)!.has(instanceWrapper1)).toBe(true);
+       expect(collection.get(metaKey)!.has(instanceWrapper2)).toBe(true);
+     });
++
++    it('should keep one entry when a wrapper is re-inserted as a copy sharing the same instance id', () => {
++      const collection = new Map<string, Set<InstanceWrapper>>();
++      const original = new InstanceWrapper({
++        token: 'TestToken',
++        name: 'TestProvider',
++      });
++      // the prototype phase replaces the map entry with a copy that keeps
++      // the same instance id
++      const copy = new InstanceWrapper(original);
++      const metaKey = 'test-key';
++
++      DiscoverableMetaHostCollection.insertByMetaKey(
++        metaKey,
++        original,
++        collection,
++      );
++      DiscoverableMetaHostCollection.insertByMetaKey(metaKey, copy, collection);
++
++      expect(collection.get(metaKey)!.size).toBe(1);
++      expect(collection.get(metaKey)!.has(copy)).toBe(true);
++      expect(copy.id).toBe(original.id);
++    });
+   });
+ 
+   describe('getProvidersByMetaKey', () => {
+diff --git a/packages/core/test/discovery/discovery-service.spec.ts b/packages/core/test/discovery/discovery-service.spec.ts
+index 69558b86d02..84f712aecf2 100644
+--- a/packages/core/test/discovery/discovery-service.spec.ts
++++ b/packages/core/test/discovery/discovery-service.spec.ts
+@@ -1,3 +1,5 @@
++import { Injectable, Module as NestModule } from '@nestjs/common';
++import { Test } from '@nestjs/testing';
+ import { DiscoverableMetaHostCollection } from '../../discovery/discoverable-meta-host-collection.js';
+ import { DiscoveryService } from '../../discovery/discovery-service.js';
+ import { InstanceWrapper } from '../../injector/instance-wrapper.js';
+@@ -568,4 +570,85 @@ describe('DiscoveryService', () => {
+       expect(modules).toHaveLength(0);
+     });
+   });
++
++  describe('discovery of wrappers inspected after instantiation', () => {
++    it('should discover a provider registered via useFactory with a discovery decorator', async () => {
++      const TestDecorator = DiscoveryService.createDecorator();
++
++      @TestDecorator()
++      @Injectable()
++      class FactoryService {}
++
++      @NestModule({
++        providers: [
++          DiscoveryService,
++          { provide: FactoryService, useFactory: () => new FactoryService() },
++        ],
++      })
++      class AppModule {}
++
++      const moduleRef = await Test.createTestingModule({
++        imports: [AppModule],
++      }).compile();
++
++      const providers = moduleRef
++        .get(DiscoveryService)
++        .getProviders({ metadataKey: TestDecorator.KEY });
++
++      expect(providers).toHaveLength(1);
++      expect(providers[0].instance).toBeInstanceOf(FactoryService);
++    });
++
++    it('should discover a decorated useClass provider exactly once (the prototype phase replaces its wrapper with a copy)', async () => {
++      const TestDecorator = DiscoveryService.createDecorator();
++
++      @TestDecorator()
++      @Injectable()
++      class ClassService {}
++
++      @NestModule({
++        providers: [DiscoveryService, ClassService],
++      })
++      class AppModule {}
++
++      const moduleRef = await Test.createTestingModule({
++        imports: [AppModule],
++      }).compile();
++
++      const providers = moduleRef
++        .get(DiscoveryService)
++        .getProviders({ metadataKey: TestDecorator.KEY });
++
++      expect(providers).toHaveLength(1);
++      expect(providers[0].instance).toBeInstanceOf(ClassService);
++    });
++
++    it('should not discover an alias wrapper in addition to the provider it points at', async () => {
++      const TestDecorator = DiscoveryService.createDecorator();
++
++      @TestDecorator()
++      @Injectable()
++      class AliasedService {}
++
++      @NestModule({
++        providers: [
++          DiscoveryService,
++          AliasedService,
++          { provide: 'ALIAS', useExisting: AliasedService },
++        ],
++      })
++      class AppModule {}
++
++      const moduleRef = await Test.createTestingModule({
++        imports: [AppModule],
++      }).compile();
++
++      const providers = moduleRef
++        .get(DiscoveryService)
++        .getProviders({ metadataKey: TestDecorator.KEY });
++
++      expect(providers).toHaveLength(1);
++      expect(providers[0].instance).toBeInstanceOf(AliasedService);
++    });
++  });
+ });

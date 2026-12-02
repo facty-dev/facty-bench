@@ -1,0 +1,843 @@
+diff --git a/packages/core/router/rejected-by-pipes.ts b/packages/core/router/rejected-by-pipes.ts
+index 96f15b93596..4243989f14c 100644
+--- a/packages/core/router/rejected-by-pipes.ts
++++ b/packages/core/router/rejected-by-pipes.ts
+@@ -1,4 +1,9 @@
+-const rejectedRequests = new WeakSet<object>();
++/**
++ * Marks a request whose pipes rejected it. A registered symbol, so packages
++ * that cannot import this module (e.g. an upload interceptor in a platform
++ * package of another version) can still read the marker.
++ */
++const REJECTED_BY_PIPES = Symbol.for('nestjs:rejected-by-pipes');
+ 
+ /**
+  * Records that the pipes of `request` rejected it, so its route handler did
+@@ -6,7 +11,10 @@ const rejectedRequests = new WeakSet<object>();
+  */
+ export function markRejectedByPipes(request: unknown) {
+   if (typeof request === 'object' && request !== null) {
+-    rejectedRequests.add(request);
++    Object.defineProperty(request, REJECTED_BY_PIPES, {
++      value: true,
++      configurable: true,
++    });
+   }
+ }
+ 
+@@ -16,5 +24,9 @@ export function markRejectedByPipes(request: unknown) {
+  * e.g. the files an upload interceptor stored.
+  */
+ export function isRejectedByPipes(request: unknown): boolean {
+-  return rejectedRequests.has(request as object);
++  return (
++    typeof request === 'object' &&
++    request !== null &&
++    (request as Record<symbol, unknown>)[REJECTED_BY_PIPES] === true
++  );
+ }
+diff --git a/packages/core/test/router/rejected-by-pipes-copies.spec.ts b/packages/core/test/router/rejected-by-pipes-copies.spec.ts
+new file mode 100644
+index 00000000000..7b18a262388
+--- /dev/null
++++ b/packages/core/test/router/rejected-by-pipes-copies.spec.ts
+@@ -0,0 +1,24 @@
++import { readFileSync } from 'fs';
++import { join } from 'path';
++
++// The upload interceptors of `@nestjs/platform-express` and
++// `@nestjs/platform-fastify` read the marker under its registered symbol
++// rather than importing isRejectedByPipes(), so that they still load with an
++// older `@nestjs/core`. Its key has to stay the same in all of them.
++const packages = join(import.meta.dirname, '../../..');
++const symbolKey = (path: string) =>
++  readFileSync(join(packages, path), 'utf8').match(
++    /const REJECTED_BY_PIPES = Symbol\.for\('([^']+)'\);/,
++  )?.[1];
++
++describe('readers of the rejected-by-pipes marker in the platform packages', () => {
++  const key = symbolKey('core/router/rejected-by-pipes.ts');
++
++  it.each([
++    'platform-express/multer/multer/multer.utils.ts',
++    'platform-fastify/multipart/multipart/multipart-interceptor.factory.ts',
++  ])('should use the same symbol in %s', path => {
++    expect(key).toBeDefined();
++    expect(symbolKey(path)).toBe(key);
++  });
++});
+diff --git a/packages/core/test/router/router-execution-context.spec.ts b/packages/core/test/router/router-execution-context.spec.ts
+index 13803e972ee..c5edcac29af 100644
+--- a/packages/core/test/router/router-execution-context.spec.ts
++++ b/packages/core/test/router/router-execution-context.spec.ts
+@@ -220,6 +220,20 @@ describe('RouterExecutionContext', () => {
+         expect(isRejectedByPipes(req)).toBe(true);
+       });
+ 
++      it('should record it under the registered symbol the platform packages read', async () => {
++        const error = new HttpException('Validation failed', 400);
++        const req = {};
++        const proxy = createProxy(() => Promise.reject(error), vi.fn());
++
++        await expect(proxy(req, {}, vi.fn())).rejects.toBe(error);
++
++        expect(
++          (req as Record<symbol, unknown>)[
++            Symbol.for('nestjs:rejected-by-pipes')
++          ],
++        ).toBe(true);
++      });
++
+       it('should not record a request whose route handler fails', async () => {
+         const error = new Error('handler failed');
+         const req = {};
+diff --git a/packages/platform-express/multer/multer/multer.utils.ts b/packages/platform-express/multer/multer/multer.utils.ts
+index 8e0824c3a35..0d4437160f0 100644
+--- a/packages/platform-express/multer/multer/multer.utils.ts
++++ b/packages/platform-express/multer/multer/multer.utils.ts
+@@ -4,7 +4,7 @@ import {
+   PayloadTooLargeException,
+ } from '@nestjs/common';
+ import { isPlainObject } from '@nestjs/common/internal';
+-import { isRejectedByPipes } from '@nestjs/core/internal';
++import * as coreInternal from '@nestjs/core/internal';
+ import { catchError, type MonoTypeOperatorFunction, throwError } from 'rxjs';
+ import { finished } from 'stream';
+ import {
+@@ -18,6 +18,26 @@ import {
+   MulterOptions,
+ } from '../interfaces/multer-options.interface.js';
+ 
++/**
++ * Set on a request whose pipes rejected it, by the router of
++ * `@nestjs/core` (see `markRejectedByPipes()` there). Read through the
++ * registered symbol rather than an import, so this package still loads with
++ * a version of `@nestjs/core` that does not set it.
++ */
++const REJECTED_BY_PIPES = Symbol.for('nestjs:rejected-by-pipes');
++
++function isRejectedByPipes(req: any): boolean {
++  if (req?.[REJECTED_BY_PIPES] === true) {
++    return true;
++  }
++  // `@nestjs/core` 12.2.0 keeps the record to itself, so ask its helper too.
++  // Read off the namespace, since a named import fails with an older core.
++  const core = coreInternal as {
++    isRejectedByPipes?: (req: unknown) => boolean;
++  };
++  return core.isRejectedByPipes?.(req) === true;
++}
++
+ /**
+  * Merges module-level (global) multer options with interceptor-level (local)
+  * options. `limits` is merged key-by-key rather than replaced outright, so
+diff --git a/packages/platform-express/test/multer/multer/multer.utils.spec.ts b/packages/platform-express/test/multer/multer/multer.utils.spec.ts
+index a0fb3fa4685..c02c9154d83 100644
+--- a/packages/platform-express/test/multer/multer/multer.utils.spec.ts
++++ b/packages/platform-express/test/multer/multer/multer.utils.spec.ts
+@@ -241,6 +241,24 @@ describe('removeFilesOnPipeRejection', () => {
+     },
+   );
+ 
++  it('should remove the files of a request marked under the registered symbol', async () => {
++    const storage = createStorage();
++    const file = { fieldname: 'doc', path: '/uploads/a' };
++    const req = { file, [Symbol.for('nestjs:rejected-by-pipes')]: true };
++    const res = createResponse();
++
++    await expect(fail(storage, req, res)).rejects.toBe(error);
++    res.end();
++
++    await vi.waitFor(() =>
++      expect(storage._removeFile).toHaveBeenCalledWith(
++        req,
++        file,
++        expect.any(Function),
++      ),
++    );
++  });
++
+   it('should keep the files when the route handler failed', async () => {
+     const storage = createStorage();
+     const req = { file: { fieldname: 'doc', path: '/uploads/a' } };
+diff --git a/packages/platform-fastify/multipart/multipart/multipart-interceptor.factory.ts b/packages/platform-fastify/multipart/multipart/multipart-interceptor.factory.ts
+index f5326f0fc2d..949dfeb28c4 100644
+--- a/packages/platform-fastify/multipart/multipart/multipart-interceptor.factory.ts
++++ b/packages/platform-fastify/multipart/multipart/multipart-interceptor.factory.ts
+@@ -10,7 +10,7 @@ import {
+   type Type,
+ } from '@nestjs/common';
+ import { HttpAdapterHost } from '@nestjs/core';
+-import { isRejectedByPipes } from '@nestjs/core/internal';
++import * as coreInternal from '@nestjs/core/internal';
+ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+ import { catchError, concatMap, from, type Observable, throwError } from 'rxjs';
+ import { finished } from 'stream';
+@@ -37,6 +37,26 @@ import {
+ import { mergeMultipartOptions } from './multipart.utils.js';
+ import type { FastifyAdapter } from '../../adapters/fastify-adapter.js';
+ 
++/**
++ * Set on a request whose pipes rejected it, by the router of
++ * `@nestjs/core` (see `markRejectedByPipes()` there). Read through the
++ * registered symbol rather than an import, so this package still loads with
++ * a version of `@nestjs/core` that does not set it.
++ */
++const REJECTED_BY_PIPES = Symbol.for('nestjs:rejected-by-pipes');
++
++function isRejectedByPipes(req: any): boolean {
++  if (req?.[REJECTED_BY_PIPES] === true) {
++    return true;
++  }
++  // `@nestjs/core` 12.2.0 keeps the record to itself, so ask its helper too.
++  // Read off the namespace, since a named import fails with an older core.
++  const core = coreInternal as {
++    isRejectedByPipes?: (req: unknown) => boolean;
++  };
++  return core.isRejectedByPipes?.(req) === true;
++}
++
+ const verifiedInstances = new WeakSet<object>();
+ 
+ /**
+diff --git a/packages/platform-fastify/test/multipart/interceptors/file.interceptor.spec.ts b/packages/platform-fastify/test/multipart/interceptors/file.interceptor.spec.ts
+index 48631eb9f1a..84a1e9f5cf2 100644
+--- a/packages/platform-fastify/test/multipart/interceptors/file.interceptor.spec.ts
++++ b/packages/platform-fastify/test/multipart/interceptors/file.interceptor.spec.ts
+@@ -362,6 +362,29 @@ describe('FileInterceptor', () => {
+       );
+     });
+ 
++    it('should remove the stored file of a request marked under the registered symbol', async () => {
++      const storage = createStorage();
++      const target = new (FileInterceptor('avatar', { storage }))();
++      const req = createFakeRequest([file('avatar')]);
++      const reply = createReply();
++      req[Symbol.for('nestjs:rejected-by-pipes')] = true;
++
++      const result$ = await target.intercept(
++        createContext(req, reply),
++        failing,
++      );
++      await expect(lastValueFrom(result$)).rejects.toBe(error);
++      reply.raw.end();
++
++      await vi.waitFor(() =>
++        expect(storage._removeFile).toHaveBeenCalledWith(
++          req,
++          expect.objectContaining({ path: '/uploads/a' }),
++          expect.any(Function),
++        ),
++      );
++    });
++
+     it('should keep the stored file when the route handler fails', async () => {
+       const storage = createStorage();
+       const target = new (FileInterceptor('avatar', { storage }))();
+diff --git a/packages/platform-socket.io/adapters/io-adapter.ts b/packages/platform-socket.io/adapters/io-adapter.ts
+index c97eb06fd3b..3e42cb3c2e4 100644
+--- a/packages/platform-socket.io/adapters/io-adapter.ts
++++ b/packages/platform-socket.io/adapters/io-adapter.ts
+@@ -14,11 +14,13 @@ import {
+ import { Namespace, Server, ServerOptions, Socket } from 'socket.io';
+ import { type INestApplicationContext, Logger } from '@nestjs/common';
+ import { isFunction, isNil } from '@nestjs/common/internal';
+-import {
+-  DEFAULT_MAX_CONCURRENT_MESSAGES,
+-  DISCONNECT_EVENT,
+-  mergeMapBounded,
+-} from '@nestjs/websockets/internal';
++import { DISCONNECT_EVENT } from '@nestjs/websockets/internal';
++import { mergeMapBounded } from '../utils/merge-map-bounded.util.js';
++
++// How many messages of one event a client may have handled at the same time.
++// Kept here, like mergeMapBounded(), so that this package still loads with an
++// older `@nestjs/websockets`.
++const DEFAULT_MAX_CONCURRENT_MESSAGES = 1000;
+ 
+ type IoAdapterOptions = {
+   /**
+diff --git a/packages/platform-socket.io/test/utils/merge-map-bounded.util.spec.ts b/packages/platform-socket.io/test/utils/merge-map-bounded.util.spec.ts
+new file mode 100644
+index 00000000000..7f07956fd88
+--- /dev/null
++++ b/packages/platform-socket.io/test/utils/merge-map-bounded.util.spec.ts
+@@ -0,0 +1,161 @@
++import { EMPTY, from, lastValueFrom, of, Subject, toArray } from 'rxjs';
++import { mergeMapBounded } from '../../utils/merge-map-bounded.util.js';
++
++describe('mergeMapBounded', () => {
++  it('should merge the values of the inner observables', async () => {
++    const result = await lastValueFrom(
++      from([1, 2, 3]).pipe(
++        mergeMapBounded(value => of(value, value * 10), 2),
++        toArray(),
++      ),
++    );
++
++    expect(result).toEqual([1, 10, 2, 20, 3, 30]);
++  });
++
++  it('should keep at most "concurrent" inner observables active and start the waiting ones in arrival order', () => {
++    const source$ = new Subject<number>();
++    const inners: Subject<string>[] = [];
++    const started: number[] = [];
++    const received: string[] = [];
++
++    source$
++      .pipe(
++        mergeMapBounded(value => {
++          started.push(value);
++          return (inners[value] = new Subject<string>());
++        }, 2),
++      )
++      .subscribe(value => received.push(value));
++
++    [0, 1, 2, 3].forEach(value => source$.next(value));
++    expect(started).toEqual([0, 1]);
++
++    inners[1].next('b');
++    inners[1].complete();
++    expect(started).toEqual([0, 1, 2]);
++
++    inners[0].complete();
++    expect(started).toEqual([0, 1, 2, 3]);
++
++    inners[3].next('d');
++    expect(received).toEqual(['b', 'd']);
++  });
++
++  it('should not grow the stack when the waiting values complete synchronously', () => {
++    const source$ = new Subject<number>();
++    const blocker$ = new Subject<never>();
++    const onError = vi.fn();
++    let projected = 0;
++
++    source$
++      .pipe(
++        mergeMapBounded(value => {
++          projected++;
++          return value === 0 ? blocker$ : EMPTY;
++        }, 1),
++      )
++      .subscribe({ error: onError });
++
++    const size = 100_000;
++    for (let value = 0; value <= size; value++) {
++      source$.next(value);
++    }
++    expect(projected).toBe(1);
++
++    blocker$.complete();
++    expect(projected).toBe(size + 1);
++    expect(onError).not.toHaveBeenCalled();
++  });
++
++  it('should complete once the source and every inner observable have completed', () => {
++    const source$ = new Subject<number>();
++    const inners: Subject<number>[] = [];
++    const onComplete = vi.fn();
++
++    source$
++      .pipe(mergeMapBounded(value => (inners[value] = new Subject()), 1))
++      .subscribe({ complete: onComplete });
++
++    source$.next(0);
++    source$.next(1);
++    source$.complete();
++    inners[0].complete();
++    expect(onComplete).not.toHaveBeenCalled();
++
++    inners[1].complete();
++    expect(onComplete).toHaveBeenCalledTimes(1);
++  });
++
++  it('should error when "project" throws', () => {
++    const error = new Error('project blew up');
++    const onError = vi.fn();
++
++    of(1)
++      .pipe(
++        mergeMapBounded(() => {
++          throw error;
++        }, 1),
++      )
++      .subscribe({ error: onError });
++
++    expect(onError).toHaveBeenCalledWith(error);
++  });
++
++  it('should unsubscribe from the active inner observables and drop the waiting values on unsubscribe', () => {
++    const source$ = new Subject<number>();
++    const inner$ = new Subject<number>();
++    const project = vi.fn(() => inner$);
++
++    const subscription = source$.pipe(mergeMapBounded(project, 1)).subscribe();
++    source$.next(0);
++    source$.next(1);
++    subscription.unsubscribe();
++
++    expect(source$.observed).toBe(false);
++    expect(inner$.observed).toBe(false);
++    inner$.complete();
++    expect(project).toHaveBeenCalledTimes(1);
++  });
++
++  it('should report when values start and stop waiting for their turn', () => {
++    const source$ = new Subject<number>();
++    const inners: Subject<never>[] = [];
++    const onBacklog = vi.fn();
++
++    source$
++      .pipe(
++        mergeMapBounded(
++          value => (inners[value] = new Subject<never>()),
++          1,
++          onBacklog,
++        ),
++      )
++      .subscribe();
++
++    source$.next(0);
++    expect(onBacklog).not.toHaveBeenCalled();
++
++    source$.next(1);
++    source$.next(2);
++    expect(onBacklog.mock.calls).toEqual([[true]]);
++
++    inners[0].complete();
++    expect(onBacklog.mock.calls).toEqual([[true]]);
++
++    inners[1].complete();
++    expect(onBacklog.mock.calls).toEqual([[true], [false]]);
++  });
++
++  it('should not hold values back without a limit', () => {
++    const source$ = new Subject<number>();
++    const project = vi.fn(() => new Subject<never>());
++
++    source$.pipe(mergeMapBounded(project, Infinity)).subscribe();
++    for (let value = 0; value < 3; value++) {
++      source$.next(value);
++    }
++
++    expect(project).toHaveBeenCalledTimes(3);
++  });
++});
+diff --git a/packages/platform-socket.io/utils/merge-map-bounded.util.ts b/packages/platform-socket.io/utils/merge-map-bounded.util.ts
+new file mode 100644
+index 00000000000..382c129fe9e
+--- /dev/null
++++ b/packages/platform-socket.io/utils/merge-map-bounded.util.ts
+@@ -0,0 +1,85 @@
++import {
++  defer,
++  Observable,
++  type ObservableInput,
++  type OperatorFunction,
++} from 'rxjs';
++
++interface WaitingValue<T> {
++  value: T;
++  next?: WaitingValue<T>;
++}
++
++/**
++ * `mergeMap(project, concurrent)` for the messages of a client, which decides
++ * how many arrive before the first one has been handled. `mergeMap()` removes
++ * each completed inner subscription from an array of all the active ones, and
++ * `shift()`s each waiting value off an array of all the waiting ones, so a
++ * burst costs time quadratic in its size. Here at most `concurrent` inner
++ * subscriptions are active, and the values that wait for their turn are kept
++ * in a linked list. `onBacklog` is told when values start and stop waiting,
++ * e.g. to stop reading from the client in the meantime.
++ */
++export function mergeMapBounded<T, R>(
++  project: (value: T) => ObservableInput<R>,
++  concurrent: number,
++  onBacklog?: (isBacklogged: boolean) => void,
++): OperatorFunction<T, R> {
++  return source =>
++    new Observable<R>(subscriber => {
++      let head: WaitingValue<T> | undefined;
++      let tail: WaitingValue<T> | undefined;
++      let active = 0;
++      let isDraining = false;
++      let isSourceComplete = false;
++      let isBacklogged = false;
++
++      // A loop, not recursion: an inner observable may complete synchronously,
++      // and how many values wait is up to the client.
++      const drain = () => {
++        if (isDraining) {
++          return;
++        }
++        isDraining = true;
++        while (head && active < concurrent && !subscriber.closed) {
++          const { value } = head;
++          head = head.next;
++          active++;
++          subscriber.add(
++            defer(() => project(value)).subscribe({
++              next: result => subscriber.next(result),
++              error: err => subscriber.error(err),
++              complete: () => {
++                active--;
++                drain();
++              },
++            }),
++          );
++        }
++        isDraining = false;
++
++        if (onBacklog && isBacklogged !== !!head) {
++          isBacklogged = !!head;
++          onBacklog(isBacklogged);
++        }
++        if (isSourceComplete && !head && active === 0) {
++          subscriber.complete();
++        }
++      };
++
++      subscriber.add(
++        source.subscribe({
++          next: value => {
++            const waiting: WaitingValue<T> = { value };
++            tail = head ? (tail!.next = waiting) : (head = waiting);
++            drain();
++          },
++          error: err => subscriber.error(err),
++          complete: () => {
++            isSourceComplete = true;
++            drain();
++          },
++        }),
++      );
++    });
++}
+diff --git a/packages/platform-ws/adapters/ws-adapter.ts b/packages/platform-ws/adapters/ws-adapter.ts
+index 42e56de437f..da3f9781e5a 100644
+--- a/packages/platform-ws/adapters/ws-adapter.ts
++++ b/packages/platform-ws/adapters/ws-adapter.ts
+@@ -9,11 +9,10 @@ import { loadPackageSync, isNil, normalizePath } from '@nestjs/common/internal';
+ import {
+   CLOSE_EVENT,
+   CONNECTION_EVENT,
+-  DEFAULT_MAX_CONCURRENT_MESSAGES,
+   ERROR_EVENT,
+-  mergeMapBounded,
+ } from '@nestjs/websockets/internal';
+ import type { MessageMappingProperties } from '@nestjs/websockets';
++import { mergeMapBounded } from '../utils/merge-map-bounded.util.js';
+ 
+ let wsPackage: any = {};
+ 
+@@ -54,6 +53,10 @@ type WsAdapterOptions = {
+ };
+ 
+ const UNDERLYING_HTTP_SERVER_PORT = 0;
++// How many messages of a client are handled at the same time. Kept here, like
++// mergeMapBounded(), so that this package still loads with an older
++// `@nestjs/websockets`.
++const DEFAULT_MAX_CONCURRENT_MESSAGES = 1000;
+ // Reading from a client stops while more than this is queued for it
+ const SEND_BUFFER_HIGH_WATER_MARK = 1024 * 1024;
+ const DEFAULT_MAX_SEND_BUFFER_SIZE = 128 * 1024 * 1024;
+diff --git a/packages/platform-ws/test/utils/merge-map-bounded.util.spec.ts b/packages/platform-ws/test/utils/merge-map-bounded.util.spec.ts
+new file mode 100644
+index 00000000000..7f07956fd88
+--- /dev/null
++++ b/packages/platform-ws/test/utils/merge-map-bounded.util.spec.ts
+@@ -0,0 +1,161 @@
++import { EMPTY, from, lastValueFrom, of, Subject, toArray } from 'rxjs';
++import { mergeMapBounded } from '../../utils/merge-map-bounded.util.js';
++
++describe('mergeMapBounded', () => {
++  it('should merge the values of the inner observables', async () => {
++    const result = await lastValueFrom(
++      from([1, 2, 3]).pipe(
++        mergeMapBounded(value => of(value, value * 10), 2),
++        toArray(),
++      ),
++    );
++
++    expect(result).toEqual([1, 10, 2, 20, 3, 30]);
++  });
++
++  it('should keep at most "concurrent" inner observables active and start the waiting ones in arrival order', () => {
++    const source$ = new Subject<number>();
++    const inners: Subject<string>[] = [];
++    const started: number[] = [];
++    const received: string[] = [];
++
++    source$
++      .pipe(
++        mergeMapBounded(value => {
++          started.push(value);
++          return (inners[value] = new Subject<string>());
++        }, 2),
++      )
++      .subscribe(value => received.push(value));
++
++    [0, 1, 2, 3].forEach(value => source$.next(value));
++    expect(started).toEqual([0, 1]);
++
++    inners[1].next('b');
++    inners[1].complete();
++    expect(started).toEqual([0, 1, 2]);
++
++    inners[0].complete();
++    expect(started).toEqual([0, 1, 2, 3]);
++
++    inners[3].next('d');
++    expect(received).toEqual(['b', 'd']);
++  });
++
++  it('should not grow the stack when the waiting values complete synchronously', () => {
++    const source$ = new Subject<number>();
++    const blocker$ = new Subject<never>();
++    const onError = vi.fn();
++    let projected = 0;
++
++    source$
++      .pipe(
++        mergeMapBounded(value => {
++          projected++;
++          return value === 0 ? blocker$ : EMPTY;
++        }, 1),
++      )
++      .subscribe({ error: onError });
++
++    const size = 100_000;
++    for (let value = 0; value <= size; value++) {
++      source$.next(value);
++    }
++    expect(projected).toBe(1);
++
++    blocker$.complete();
++    expect(projected).toBe(size + 1);
++    expect(onError).not.toHaveBeenCalled();
++  });
++
++  it('should complete once the source and every inner observable have completed', () => {
++    const source$ = new Subject<number>();
++    const inners: Subject<number>[] = [];
++    const onComplete = vi.fn();
++
++    source$
++      .pipe(mergeMapBounded(value => (inners[value] = new Subject()), 1))
++      .subscribe({ complete: onComplete });
++
++    source$.next(0);
++    source$.next(1);
++    source$.complete();
++    inners[0].complete();
++    expect(onComplete).not.toHaveBeenCalled();
++
++    inners[1].complete();
++    expect(onComplete).toHaveBeenCalledTimes(1);
++  });
++
++  it('should error when "project" throws', () => {
++    const error = new Error('project blew up');
++    const onError = vi.fn();
++
++    of(1)
++      .pipe(
++        mergeMapBounded(() => {
++          throw error;
++        }, 1),
++      )
++      .subscribe({ error: onError });
++
++    expect(onError).toHaveBeenCalledWith(error);
++  });
++
++  it('should unsubscribe from the active inner observables and drop the waiting values on unsubscribe', () => {
++    const source$ = new Subject<number>();
++    const inner$ = new Subject<number>();
++    const project = vi.fn(() => inner$);
++
++    const subscription = source$.pipe(mergeMapBounded(project, 1)).subscribe();
++    source$.next(0);
++    source$.next(1);
++    subscription.unsubscribe();
++
++    expect(source$.observed).toBe(false);
++    expect(inner$.observed).toBe(false);
++    inner$.complete();
++    expect(project).toHaveBeenCalledTimes(1);
++  });
++
++  it('should report when values start and stop waiting for their turn', () => {
++    const source$ = new Subject<number>();
++    const inners: Subject<never>[] = [];
++    const onBacklog = vi.fn();
++
++    source$
++      .pipe(
++        mergeMapBounded(
++          value => (inners[value] = new Subject<never>()),
++          1,
++          onBacklog,
++        ),
++      )
++      .subscribe();
++
++    source$.next(0);
++    expect(onBacklog).not.toHaveBeenCalled();
++
++    source$.next(1);
++    source$.next(2);
++    expect(onBacklog.mock.calls).toEqual([[true]]);
++
++    inners[0].complete();
++    expect(onBacklog.mock.calls).toEqual([[true]]);
++
++    inners[1].complete();
++    expect(onBacklog.mock.calls).toEqual([[true], [false]]);
++  });
++
++  it('should not hold values back without a limit', () => {
++    const source$ = new Subject<number>();
++    const project = vi.fn(() => new Subject<never>());
++
++    source$.pipe(mergeMapBounded(project, Infinity)).subscribe();
++    for (let value = 0; value < 3; value++) {
++      source$.next(value);
++    }
++
++    expect(project).toHaveBeenCalledTimes(3);
++  });
++});
+diff --git a/packages/platform-ws/utils/merge-map-bounded.util.ts b/packages/platform-ws/utils/merge-map-bounded.util.ts
+new file mode 100644
+index 00000000000..382c129fe9e
+--- /dev/null
++++ b/packages/platform-ws/utils/merge-map-bounded.util.ts
+@@ -0,0 +1,85 @@
++import {
++  defer,
++  Observable,
++  type ObservableInput,
++  type OperatorFunction,
++} from 'rxjs';
++
++interface WaitingValue<T> {
++  value: T;
++  next?: WaitingValue<T>;
++}
++
++/**
++ * `mergeMap(project, concurrent)` for the messages of a client, which decides
++ * how many arrive before the first one has been handled. `mergeMap()` removes
++ * each completed inner subscription from an array of all the active ones, and
++ * `shift()`s each waiting value off an array of all the waiting ones, so a
++ * burst costs time quadratic in its size. Here at most `concurrent` inner
++ * subscriptions are active, and the values that wait for their turn are kept
++ * in a linked list. `onBacklog` is told when values start and stop waiting,
++ * e.g. to stop reading from the client in the meantime.
++ */
++export function mergeMapBounded<T, R>(
++  project: (value: T) => ObservableInput<R>,
++  concurrent: number,
++  onBacklog?: (isBacklogged: boolean) => void,
++): OperatorFunction<T, R> {
++  return source =>
++    new Observable<R>(subscriber => {
++      let head: WaitingValue<T> | undefined;
++      let tail: WaitingValue<T> | undefined;
++      let active = 0;
++      let isDraining = false;
++      let isSourceComplete = false;
++      let isBacklogged = false;
++
++      // A loop, not recursion: an inner observable may complete synchronously,
++      // and how many values wait is up to the client.
++      const drain = () => {
++        if (isDraining) {
++          return;
++        }
++        isDraining = true;
++        while (head && active < concurrent && !subscriber.closed) {
++          const { value } = head;
++          head = head.next;
++          active++;
++          subscriber.add(
++            defer(() => project(value)).subscribe({
++              next: result => subscriber.next(result),
++              error: err => subscriber.error(err),
++              complete: () => {
++                active--;
++                drain();
++              },
++            }),
++          );
++        }
++        isDraining = false;
++
++        if (onBacklog && isBacklogged !== !!head) {
++          isBacklogged = !!head;
++          onBacklog(isBacklogged);
++        }
++        if (isSourceComplete && !head && active === 0) {
++          subscriber.complete();
++        }
++      };
++
++      subscriber.add(
++        source.subscribe({
++          next: value => {
++            const waiting: WaitingValue<T> = { value };
++            tail = head ? (tail!.next = waiting) : (head = waiting);
++            drain();
++          },
++          error: err => subscriber.error(err),
++          complete: () => {
++            isSourceComplete = true;
++            drain();
++          },
++        }),
++      );
++    });
++}
+diff --git a/packages/websockets/test/utils/merge-map-bounded-copies.spec.ts b/packages/websockets/test/utils/merge-map-bounded-copies.spec.ts
+new file mode 100644
+index 00000000000..6e5d29edbcf
+--- /dev/null
++++ b/packages/websockets/test/utils/merge-map-bounded-copies.spec.ts
+@@ -0,0 +1,34 @@
++import { readFileSync } from 'fs';
++import { join } from 'path';
++import { DEFAULT_MAX_CONCURRENT_MESSAGES } from '../../constants.js';
++
++// `@nestjs/platform-ws` and `@nestjs/platform-socket.io` keep their own copy
++// of mergeMapBounded() and of the default limit, so that they still load with
++// an older `@nestjs/websockets`. A change here has to reach them too.
++const packages = join(import.meta.dirname, '../../..');
++const read = (path: string) => readFileSync(join(packages, path), 'utf8');
++const adapters = [
++  'platform-ws/adapters/ws-adapter.ts',
++  'platform-socket.io/adapters/io-adapter.ts',
++];
++
++describe('copies of mergeMapBounded() in the platform packages', () => {
++  const original = read('websockets/utils/merge-map-bounded.util.ts');
++
++  it.each(['platform-ws', 'platform-socket.io'])(
++    'should be identical in %s',
++    name => {
++      expect(read(`${name}/utils/merge-map-bounded.util.ts`)).toBe(original);
++    },
++  );
++
++  it.each(adapters)(
++    'should use the default limit of @nestjs/websockets in %s',
++    path => {
++      const match = read(path).match(
++        /const DEFAULT_MAX_CONCURRENT_MESSAGES = (\d+);/,
++      );
++      expect(Number(match?.[1])).toBe(DEFAULT_MAX_CONCURRENT_MESSAGES);
++    },
++  );
++});

@@ -1,0 +1,236 @@
+diff --git a/integration/route-conflict/e2e/conflict-policy-fastify.spec.ts b/integration/route-conflict/e2e/conflict-policy-fastify.spec.ts
+index de0a1e0705d..8bd5fc7a137 100644
+--- a/integration/route-conflict/e2e/conflict-policy-fastify.spec.ts
++++ b/integration/route-conflict/e2e/conflict-policy-fastify.spec.ts
+@@ -7,6 +7,7 @@ import {
+ import { Test } from '@nestjs/testing';
+ import { DuplicateModule } from '../src/duplicate/duplicate.module.js';
+ import { MultiUserModule } from '../src/multi-user/multi-user.module.js';
++import { SameShapeModule } from '../src/same-shape/same-shape.module.js';
+ 
+ interface CapturedLogger {
+   warnings: string[];
+@@ -136,4 +137,15 @@ describe('Route conflict policy (Fastify)', () => {
+       expect(capture.warnings).toHaveLength(0);
+     });
+   });
++
++  describe('same-shape fixture', () => {
++    it('aborts on shadow=error with the aggregated RouteConflictException', async () => {
++      const builtApp = await buildFastifyApp(SameShapeModule, {
++        routeConflictPolicy: { shadow: 'error' },
++      });
++      await expect(builtApp.init()).rejects.toBeInstanceOf(
++        RouteConflictException,
++      );
++    });
++  });
+ });
+diff --git a/integration/route-conflict/e2e/conflict-policy-node.spec.ts b/integration/route-conflict/e2e/conflict-policy-node.spec.ts
+index 49072610b09..c90bd519bdf 100644
+--- a/integration/route-conflict/e2e/conflict-policy-node.spec.ts
++++ b/integration/route-conflict/e2e/conflict-policy-node.spec.ts
+@@ -6,6 +6,7 @@ import request from 'supertest';
+ import { DuplicateModule } from '../src/duplicate/duplicate.module.js';
+ import { HostListModule } from '../src/host-list/host-list.module.js';
+ import { MultiUserModule } from '../src/multi-user/multi-user.module.js';
++import { SameShapeModule } from '../src/same-shape/same-shape.module.js';
+ import { listenOnLoopback } from '../../_support/listen-on-loopback.js';
+ 
+ interface CapturedLogger {
+@@ -140,6 +141,33 @@ describe('Route conflict policy (Node)', () => {
+     });
+   });
+ 
++  describe('same-shape fixture', () => {
++    it('aborts on shadow=error with the aggregated RouteConflictException', async () => {
++      const builtApp = await buildNodeApp(SameShapeModule, {
++        routeConflictPolicy: { shadow: 'error' },
++      });
++      await expect(builtApp.init()).rejects.toBeInstanceOf(
++        RouteConflictException,
++      );
++    });
++
++    it('boots on shadow=warn and emits one warning (the first route wins)', async () => {
++      const capture = createCaptureLogger();
++      app = await buildNodeApp(
++        SameShapeModule,
++        { routeConflictPolicy: { shadow: 'warn' } },
++        capture,
++      );
++      await expect(listenOnLoopback(app)).resolves.toBeDefined();
++      expect(capture.warnings).toHaveLength(1);
++      expect(capture.warnings[0]).toContain('/accounts/:username');
++
++      await request(app.getHttpServer())
++        .get('/accounts/alice')
++        .expect(200, { handler: 'byId', id: 'alice' });
++    });
++  });
++
+   describe('host-list fixture', () => {
+     it.each([{ duplicate: 'off' }, { duplicate: 'error' }] as const)(
+       'keeps a route whose host list only partly matches a repeated one (%j)',
+diff --git a/integration/route-conflict/src/same-shape/accounts.controller.ts b/integration/route-conflict/src/same-shape/accounts.controller.ts
+new file mode 100644
+index 00000000000..df663b71df9
+--- /dev/null
++++ b/integration/route-conflict/src/same-shape/accounts.controller.ts
+@@ -0,0 +1,14 @@
++import { Controller, Get, Param } from '@nestjs/common';
++
++@Controller('accounts')
++export class AccountsController {
++  @Get(':id')
++  byId(@Param('id') id: string) {
++    return { handler: 'byId', id };
++  }
++
++  @Get(':username')
++  byUsername(@Param('username') username: string) {
++    return { handler: 'byUsername', username };
++  }
++}
+diff --git a/integration/route-conflict/src/same-shape/same-shape.module.ts b/integration/route-conflict/src/same-shape/same-shape.module.ts
+new file mode 100644
+index 00000000000..e9b51ae9a6a
+--- /dev/null
++++ b/integration/route-conflict/src/same-shape/same-shape.module.ts
+@@ -0,0 +1,7 @@
++import { Module } from '@nestjs/common';
++import { AccountsController } from './accounts.controller.js';
++
++@Module({
++  controllers: [AccountsController],
++})
++export class SameShapeModule {}
+diff --git a/packages/core/nest-application.ts b/packages/core/nest-application.ts
+index aa293c75184..5ebeceb74ee 100644
+--- a/packages/core/nest-application.ts
++++ b/packages/core/nest-application.ts
+@@ -273,10 +273,6 @@ export class NestApplication
+ 
+     const routesToSkip = new Set<ResolvedRoute>();
+     if (conflictPolicy) {
+-      const filteredPolicy = adapterIsOrderSensitive
+-        ? conflictPolicy
+-        : { duplicate: conflictPolicy.duplicate };
+-
+       const conflicts = RouteConflictDetector.detect(
+         orderedRoutes,
+         this.config.getVersioning(),
+@@ -304,16 +300,29 @@ export class NestApplication
+       // work correctly after specificity ordering. Genuine shadows — where the
+       // winner was already first in declaration order and the sort did not help
+       // — are kept and still apply the configured policy.
++      //
++      // Adapters that are not order-sensitive pick the most specific route,
++      // so a shadow is only real there between routes that differ by their
++      // parameter names alone ("/users/:id" and "/users/:username").
+       const effectiveConflicts = shouldSortBySpecificity
+         ? RouteConflictDetector.filterSortResolvedShadows(
+             conflicts,
+             resolvedRoutes,
+           )
+-        : conflicts;
++        : adapterIsOrderSensitive
++          ? conflicts
++          : conflicts.filter(
++              conflict =>
++                conflict.kind === 'duplicate' ||
++                RouteConflictDetector.pathsHaveSameShape(
++                  conflict.winner.path,
++                  conflict.shadowed.path,
++                ),
++            );
+ 
+       RouteConflictDetector.handle(
+         effectiveConflicts,
+-        filteredPolicy,
++        conflictPolicy,
+         this.logger,
+       );
+     }
+diff --git a/packages/core/router/route-conflict-detector.ts b/packages/core/router/route-conflict-detector.ts
+index a0f53310522..39e2786eccf 100644
+--- a/packages/core/router/route-conflict-detector.ts
++++ b/packages/core/router/route-conflict-detector.ts
+@@ -6,6 +6,7 @@ import {
+   type RouteConflictPolicy,
+   type VersioningOptions,
+ } from '@nestjs/common';
++import { parse } from 'path-to-regexp';
+ import { RouteConflictException } from '../errors/exceptions/route-conflict.exception.js';
+ import {
+   DUPLICATE_ROUTE_MESSAGE,
+@@ -61,6 +62,26 @@ export class RouteConflictDetector {
+     return segments;
+   }
+ 
++  /**
++   * Tells whether two paths only differ by the names of their parameters and
++   * wildcards (`/users/:id` and `/users/:username`, but not `/files/:id` and
++   * `/files/:name.:ext`).
++   */
++  public static pathsHaveSameShape(
++    leftPath: string,
++    rightPath: string,
++  ): boolean {
++    const shapeOf = (path: string) =>
++      JSON.stringify(parse(path).tokens, (key, value) =>
++        key === 'name' ? undefined : value,
++      );
++    try {
++      return shapeOf(leftPath) === shapeOf(rightPath);
++    } catch {
++      return false;
++    }
++  }
++
+   /**
+    * Decides whether two paths can match the same incoming request, given
+    * only their declared patterns (no host/method/version considered).
+diff --git a/packages/core/test/router/route-conflict-detector.spec.ts b/packages/core/test/router/route-conflict-detector.spec.ts
+index 7d6465b14b7..7d551e066ac 100644
+--- a/packages/core/test/router/route-conflict-detector.spec.ts
++++ b/packages/core/test/router/route-conflict-detector.spec.ts
+@@ -133,6 +133,38 @@ describe('RouteConflictDetector', () => {
+     });
+   });
+ 
++  describe('pathsHaveSameShape', () => {
++    it('should be true for paths that differ by parameter names only', () => {
++      expect(
++        RouteConflictDetector.pathsHaveSameShape('/users/:id', '/users/:name'),
++      ).toBe(true);
++      expect(
++        RouteConflictDetector.pathsHaveSameShape(
++          '/files/*path',
++          '/files/*rest',
++        ),
++      ).toBe(true);
++    });
++
++    it('should be false for paths of a different shape', () => {
++      expect(
++        RouteConflictDetector.pathsHaveSameShape(
++          '/files/:id',
++          '/files/:name.:ext',
++        ),
++      ).toBe(false);
++      expect(
++        RouteConflictDetector.pathsHaveSameShape('/users/me', '/users/:id'),
++      ).toBe(false);
++      expect(
++        RouteConflictDetector.pathsHaveSameShape(
++          '/users/:id',
++          '/users/:id{.:ext}',
++        ),
++      ).toBe(false);
++    });
++  });
++
+   describe('detect', () => {
+     it('should flag two identical routes as a duplicate', () => {
+       const earlierRoute = makeResolvedRoute({ path: '/users/me' });

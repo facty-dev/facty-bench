@@ -1,0 +1,210 @@
+diff --git a/integration/http-adapters/e2e/views.spec.ts b/integration/http-adapters/e2e/views.spec.ts
+index 6d8bb3ace71..0cb70e03fe8 100644
+--- a/integration/http-adapters/e2e/views.spec.ts
++++ b/integration/http-adapters/e2e/views.spec.ts
+@@ -63,3 +63,58 @@ describe.each(adapters('express', 'node'))('@Render() (%s)', name => {
+     expect(res.text).toBe('<h1>Hello section</h1>');
+   });
+ });
++
++// app.setLocal() sets the application-wide locals (Express' app.locals),
++// which the docs use for the layout of the hbs engine
++describe.each(adapters('express', 'node'))('app.setLocal() (%s)', name => {
++  let app: INestApplication | undefined;
++
++  const setup = (
++    app: INestApplication,
++    middleware?: (req: unknown, res: any, next: () => void) => void,
++  ) => {
++    const viewsApp = app as NestExpressApplication | NestNodeApplication;
++    // Before the engine is set, as in the docs
++    viewsApp.setLocal('user', 'Kamil');
++    if (middleware) {
++      app.use(middleware);
++    }
++    if (name === 'express') {
++      const expressApp = app as NestExpressApplication;
++      expressApp.engine('tpl', partialsEngine.__express);
++      expressApp.setBaseViewsDir(VIEWS_DIR);
++      expressApp.setViewEngine('tpl');
++    } else {
++      const nodeApp = app as NestNodeApplication;
++      nodeApp.setBaseViewsDir(VIEWS_DIR);
++      nodeApp.setViewEngine({ engine: { tpl: partialsEngine } });
++    }
++  };
++
++  afterEach(async () => {
++    await app?.close();
++    app = undefined;
++  });
++
++  it('should pass the value to every view', async () => {
++    app = await createApp(name, ViewsModule, app => setup(app));
++
++    const res = await request(app!.getHttpServer()).get('/locals');
++
++    expect(res.status).toBe(200);
++    expect(res.text).toBe('<p>Hello Kamil</p>');
++  });
++
++  it('should let res.locals win over it', async () => {
++    app = await createApp(name, ViewsModule, app =>
++      setup(app, (req, res, next) => {
++        res.locals.user = 'Mysliwiec';
++        next();
++      }),
++    );
++
++    const res = await request(app!.getHttpServer()).get('/locals');
++
++    expect(res.text).toBe('<p>Hello Mysliwiec</p>');
++  });
++});
+diff --git a/packages/platform-node/adapters/node-adapter.ts b/packages/platform-node/adapters/node-adapter.ts
+index 3643318c164..4979cbac188 100644
+--- a/packages/platform-node/adapters/node-adapter.ts
++++ b/packages/platform-node/adapters/node-adapter.ts
+@@ -354,7 +354,7 @@ export class NodeAdapter extends AbstractHttpAdapter<
+       );
+     }
+     // As with Express' res.render(): the data the handler returns wins over
+-    // res.locals, which wins over the engine's defaultContext
++    // res.locals, then app.setLocal() values, then the engine's defaultContext
+     const html = await this.views.render(view, {
+       ...response.locals,
+       ...options,
+@@ -495,6 +495,16 @@ export class NodeAdapter extends AbstractHttpAdapter<
+     return this;
+   }
+ 
++  /**
++   * Sets a value every view rendered with `@Render()` gets, as with
++   * `app.setLocal()` on Express (`app.locals`); `res.locals` and the data the
++   * handler returns win over it.
++   */
++  public setLocal(key: string, value: any) {
++    this.views.setLocal(key, value);
++    return this;
++  }
++
+   public getRequestHostname(request: NodeRequest): string | undefined {
+     return request.hostname;
+   }
+diff --git a/packages/platform-node/interfaces/nest-node-application.interface.ts b/packages/platform-node/interfaces/nest-node-application.interface.ts
+index 3b277c3c049..74337890c08 100644
+--- a/packages/platform-node/interfaces/nest-node-application.interface.ts
++++ b/packages/platform-node/interfaces/nest-node-application.interface.ts
+@@ -46,6 +46,16 @@ export interface NestNodeApplication<
+    */
+   setBaseViewsDir(path: string | string[]): this;
+ 
++  /**
++   * Sets a value every view rendered with `@Render()` gets, under
++   * `res.locals` and the data the handler returns, as with Express'
++   * `app.locals`.
++   *
++   * @example
++   * app.setLocal('title', 'My Site')
++   */
++  setLocal(key: string, value: any): this;
++
+   useBodyParser<ParserType extends NestNodeBodyParserType>(
+     parser: ParserType,
+     options?: NestNodeBodyParserOptionsFor<ParserType>,
+diff --git a/packages/platform-node/test/adapters/node-adapter.spec.ts b/packages/platform-node/test/adapters/node-adapter.spec.ts
+index cfdbf0e1508..b91dd56d355 100644
+--- a/packages/platform-node/test/adapters/node-adapter.spec.ts
++++ b/packages/platform-node/test/adapters/node-adapter.spec.ts
+@@ -1490,6 +1490,46 @@ describe('NodeAdapter', () => {
+       expect(res.text).toBe('<h1>Hello Zażółć</h1>');
+     });
+ 
++    it('should pass the values of setLocal() to every view, under res.locals and the handler data', async () => {
++      const seen: Record<string, any>[] = [];
++      // Before the engine is set, as with Express' app.locals
++      const returned = adapter.setLocal('site', 'local').setLocal('user', 'x');
++      adapter.setViewEngine({
++        engine: {
++          fake: {
++            __express: (
++              file: string,
++              data: Record<string, any>,
++              callback: (err: unknown, html?: string) => void,
++            ) => {
++              seen.push(data);
++              callback(null, 'ok');
++            },
++          },
++        },
++        root: viewsDir,
++        defaultContext: { site: 'default', theme: 'default' },
++      });
++      const port = await startServer();
++      adapter.use((req: NodeRequest, res: NodeResponse, next: Next) => {
++        res.locals.user = 'from locals';
++        next();
++      });
++      adapter.get('/', async (req: NodeRequest, res: NodeResponse) => {
++        await adapter.render(res, 'index', { name: 'from handler' });
++      });
++
++      await request(port);
++
++      expect(returned).toBe(adapter);
++      expect(seen[0]).toMatchObject({
++        theme: 'default',
++        site: 'local',
++        user: 'from locals',
++        name: 'from handler',
++      });
++    });
++
+     it('should reject when no view engine is configured', async () => {
+       await expect(
+         adapter.render({} as NodeResponse, 'index', {}),
+diff --git a/packages/platform-node/views/view-renderer.ts b/packages/platform-node/views/view-renderer.ts
+index eb6655ba11b..a19cf75f8c7 100644
+--- a/packages/platform-node/views/view-renderer.ts
++++ b/packages/platform-node/views/view-renderer.ts
+@@ -41,7 +41,7 @@ export interface NodeViewOptions {
+    */
+   viewExt?: string;
+   /**
+-   * Data available to every template, like Express' `app.locals`.
++   * Data available to every template; `app.setLocal()` values win over it.
+    */
+   defaultContext?: Record<string, any>;
+   /**
+@@ -81,6 +81,7 @@ export class ViewRenderer {
+   private roots: string[] = [resolve('views')];
+   private viewExt?: string;
+   private defaultContext: Record<string, any> = {};
++  private readonly locals: Record<string, any> = {};
+   private engineOptions: Record<string, any> = {};
+   private production = process.env.NODE_ENV === 'production';
+   private readonly cache = new Map<string, RenderFn>();
+@@ -116,6 +117,14 @@ export class ViewRenderer {
+     this.roots = ([] as string[]).concat(path).map(dir => resolve(dir));
+   }
+ 
++  /**
++   * Sets a value every template gets, like Express' `app.locals` (see
++   * `app.setLocal()`), under `res.locals` and the data the handler returns.
++   */
++  public setLocal(key: string, value: any) {
++    this.locals[key] = value;
++  }
++
+   public isConfigured() {
+     return this.engineName !== undefined;
+   }
+@@ -129,7 +138,7 @@ export class ViewRenderer {
+         this.cache.set(key, renderFn);
+       }
+     }
+-    return renderFn({ ...this.defaultContext, ...data });
++    return renderFn({ ...this.defaultContext, ...this.locals, ...data });
+   }
+ 
+   private async createRenderFn(view: string): Promise<RenderFn> {

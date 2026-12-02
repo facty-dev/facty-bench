@@ -1,0 +1,270 @@
+diff --git a/packages/platform-node/adapters/node-adapter.ts b/packages/platform-node/adapters/node-adapter.ts
+index 0598b0c8b1a..fd0e559080d 100644
+--- a/packages/platform-node/adapters/node-adapter.ts
++++ b/packages/platform-node/adapters/node-adapter.ts
+@@ -72,6 +72,7 @@ import {
+ } from './node-request.js';
+ import { getMediaTypeVersion } from './utils/get-media-type-version.util.js';
+ import { onResponseClose } from './utils/on-response-close.util.js';
++import { setTextContentType } from './utils/set-text-content-type.util.js';
+ 
+ type StreamableHandlerResponse = Parameters<StreamableFile['errorHandler']>[1];
+ 
+@@ -338,7 +339,6 @@ export class NodeAdapter extends AbstractHttpAdapter<
+       return this.writeBody(
+         response,
+         toBytes(body),
+-        responseContentType,
+         'application/octet-stream',
+       );
+     }
+@@ -346,16 +346,10 @@ export class NodeAdapter extends AbstractHttpAdapter<
+       return this.writeBody(
+         response,
+         JSON.stringify(body) ?? '',
+-        responseContentType,
+         'application/json; charset=utf-8',
+       );
+     }
+-    return this.writeBody(
+-      response,
+-      String(body),
+-      responseContentType,
+-      'text/plain; charset=utf-8',
+-    );
++    return this.writeBody(response, String(body), 'text/plain; charset=utf-8');
+   }
+ 
+   public status(response: NodeResponse, statusCode: number) {
+@@ -386,12 +380,7 @@ export class NodeAdapter extends AbstractHttpAdapter<
+       }
+       return response.send(html);
+     }
+-    return this.writeBody(
+-      response,
+-      html,
+-      response.getHeader('Content-Type'),
+-      'text/html; charset=utf-8',
+-    );
++    return this.writeBody(response, html, 'text/html; charset=utf-8');
+   }
+ 
+   public redirect(response: NodeResponse, statusCode: number, url: string) {
+@@ -973,18 +962,21 @@ export class NodeAdapter extends AbstractHttpAdapter<
+     }
+   }
+ 
+-  // Writes the headers in a single "writeHead()" call, which is cheaper than
++  // Writes the default headers in a single "writeHead()" call, cheaper than
+   // one "setHeader()" per header, with an explicit "Content-Length" (also
+   // sent in answer to HEAD requests, which carry no body).
+   private writeBody(
+     response: NodeResponse,
+     payload: string | Uint8Array,
+-    contentType: unknown,
+     defaultContentType: string,
+   ) {
+     if (endWithoutBody(response)) {
+       return;
+     }
++    const contentType = response.getHeader('Content-Type');
++    if (typeof payload === 'string' && contentType !== undefined) {
++      setTextContentType(response, defaultContentType);
++    }
+     const contentLength =
+       typeof payload === 'string'
+         ? Buffer.byteLength(payload)
+diff --git a/packages/platform-node/adapters/node-request.ts b/packages/platform-node/adapters/node-request.ts
+index c47089420ea..eec875be6e9 100644
+--- a/packages/platform-node/adapters/node-request.ts
++++ b/packages/platform-node/adapters/node-request.ts
+@@ -20,6 +20,7 @@ import typeIs from 'type-is';
+ import { getRoutingPath } from '../router/utils.js';
+ import { getHostname } from './utils/hostname.util.js';
+ import { onResponseClose } from './utils/on-response-close.util.js';
++import { setTextContentType } from './utils/set-text-content-type.util.js';
+ 
+ const QUERY = Symbol('query');
+ const LOCALS = Symbol('locals');
+@@ -809,28 +810,6 @@ export function toBytes(view: ArrayBufferView): Uint8Array {
+     : new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
+ }
+ 
+-/**
+- * Sets the `Content-Type` of a text body: `fallback` when there is none, and
+- * the charset `set()` adds for a MIME type set through `setHeader()`. A value
+- * with a charset, or without a `/`, is sent as it is.
+- */
+-function setTextContentType(
+-  response: NodeResponse<IncomingMessage>,
+-  fallback: string,
+-) {
+-  const type = response.getHeader('Content-Type');
+-  if (type === undefined) {
+-    response.setHeader('Content-Type', fallback);
+-  } else if (
+-    typeof type === 'string' &&
+-    type.includes('/') &&
+-    // mime-types only spots a lowercase "charset"
+-    !/;\s*charset\s*=/i.test(type)
+-  ) {
+-    response.set('Content-Type', type);
+-  }
+-}
+-
+ // With an explicit "Content-Length", which Node.js leaves out in answer to
+ // HEAD requests otherwise, unless a "Transfer-Encoding" is set (as Express
+ // does), which forbids it
+diff --git a/packages/platform-node/adapters/utils/set-text-content-type.util.ts b/packages/platform-node/adapters/utils/set-text-content-type.util.ts
+new file mode 100644
+index 00000000000..26ec60b1734
+--- /dev/null
++++ b/packages/platform-node/adapters/utils/set-text-content-type.util.ts
+@@ -0,0 +1,24 @@
++import type { IncomingMessage } from 'http';
++import type { NodeResponse } from '../node-request.js';
++
++/**
++ * Sets the `Content-Type` of a text body: `fallback` when there is none, and
++ * the charset `set()` adds for a MIME type set through `setHeader()`. A value
++ * with a charset, or without a `/`, is sent as it is.
++ */
++export function setTextContentType(
++  response: NodeResponse<IncomingMessage>,
++  fallback: string,
++) {
++  const type = response.getHeader('Content-Type');
++  if (type === undefined) {
++    response.setHeader('Content-Type', fallback);
++  } else if (
++    typeof type === 'string' &&
++    type.includes('/') &&
++    // mime-types only spots a lowercase "charset"
++    !/;\s*charset\s*=/i.test(type)
++  ) {
++    response.set('Content-Type', type);
++  }
++}
+diff --git a/packages/platform-node/test/adapters/node-adapter.spec.ts b/packages/platform-node/test/adapters/node-adapter.spec.ts
+index be0b013733e..1900aba9346 100644
+--- a/packages/platform-node/test/adapters/node-adapter.spec.ts
++++ b/packages/platform-node/test/adapters/node-adapter.spec.ts
+@@ -701,10 +701,58 @@ describe('NodeAdapter', () => {
+       }
+     });
+ 
++    describe.each(['unwrapped', 'send', 'json'] as const)(
++      'with %s response methods',
++      method => {
++        it.each([
++          ['<p>zażółć</p>', 'text/html'],
++          [{ name: 'Grüß' }, 'application/json'],
++        ])(
++          'should add the charset to a native Content-Type for %j',
++          async (body, contentType) => {
++            const text = typeof body === 'string' ? body : JSON.stringify(body);
++            const res = await replyWith(body, undefined, response => {
++              response.setHeader('Content-Type', contentType);
++              if (method !== 'unwrapped') {
++                vi.spyOn(response, method);
++              }
++            });
++
++            expect(res.status).toBe(200);
++            expect(res.headers['content-type']).toBe(
++              `${contentType}; charset=utf-8`,
++            );
++            expect(res.headers['content-length']).toBe(
++              String(Buffer.byteLength(text)),
++            );
++            expect(res.text).toBe(text);
++          },
++        );
++      },
++    );
++
++    it('should normalize the Content-Type set while serializing the body', async () => {
++      let response: NodeResponse;
++      const body = {
++        toJSON() {
++          response.setHeader('Content-Type', 'text/plain');
++          return { name: 'Grüß' };
++        },
++      };
++
++      const res = await replyWith(body, undefined, res => (response = res));
++
++      expect(res.headers['content-type']).toBe('text/plain; charset=utf-8');
++      expect(res.text).toBe('{"name":"Grüß"}');
++    });
++
+     it.each([
+       ['a string', '<p>zażółć</p>', 'text/html; charset=utf-8'],
+       ['an object', { data: [] }, 'application/vnd.api+json'],
+       ['a Buffer', Buffer.from('%PDF-1.7'), 'application/pdf'],
++      ['a Buffer with a text type', Buffer.from('Hi'), 'text/html'],
++      ['an explicit charset', 'Hi', 'text/html; Charset=latin1'],
++      ['a raw extension', 'Hi', 'html'],
+     ])(
+       'should keep the Content-Type set by the handler for %s',
+       async (_, body, contentType) => {
+@@ -745,13 +793,16 @@ describe('NodeAdapter', () => {
+     });
+ 
+     it.each([
+-      'application/json; charset=utf-8',
+-      'application/problem+json',
+-      'application/vnd.api+json; charset=utf-8',
+-      'Application/JSON',
++      ['application/json; charset=utf-8', 'application/json; charset=utf-8'],
++      ['application/problem+json', 'application/problem+json'],
++      [
++        'application/vnd.api+json; charset=utf-8',
++        'application/vnd.api+json; charset=utf-8',
++      ],
++      ['Application/JSON', 'Application/JSON; charset=utf-8'],
+     ])(
+       'should keep the "%s" JSON Content-Type for error bodies',
+-      async contentType => {
++      async (contentType, sent) => {
+         const warn = vi
+           .spyOn((adapter as any).logger, 'warn')
+           .mockImplementation(() => {});
+@@ -762,7 +813,7 @@ describe('NodeAdapter', () => {
+           response => response.setHeader('Content-Type', contentType),
+         );
+ 
+-        expect(res.headers['content-type']).toBe(contentType);
++        expect(res.headers['content-type']).toBe(sent);
+         expect(warn).not.toHaveBeenCalled();
+       },
+     );
+@@ -792,7 +843,7 @@ describe('NodeAdapter', () => {
+       );
+ 
+       expect(res.status).toBe(404);
+-      expect(res.headers['content-type']).toBe('text/html');
++      expect(res.headers['content-type']).toBe('text/html; charset=utf-8');
+       expect(res.text).toBe('<h1>Not found</h1>');
+     });
+ 
+@@ -1769,6 +1820,19 @@ describe('NodeAdapter', () => {
+       );
+     });
+ 
++    it('should add the charset to a Content-Type set natively before rendering', async () => {
++      adapter.setViewEngine({ engine: { fake: fakeEngine }, root: viewsDir });
++      adapter.use((req: NodeRequest, res: NodeResponse, next: Next) => {
++        res.setHeader('Content-Type', 'text/html');
++        next();
++      });
++
++      const res = await renderIndex();
++
++      expect(res.headers['content-type']).toBe('text/html; charset=utf-8');
++      expect(res.text).toBe('<h1>Hello Zażółć</h1>');
++    });
++
+     it('should look views up in the directory set with setBaseViewsDir()', async () => {
+       const returned = adapter
+         .setViewEngine({ engine: { fake: fakeEngine } })

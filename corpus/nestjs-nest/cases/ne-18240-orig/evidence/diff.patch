@@ -1,0 +1,143 @@
+diff --git a/integration/hello-world/e2e/exceptions.spec.ts b/integration/hello-world/e2e/exceptions.spec.ts
+index 40ffd09fdad..529f997b913 100644
+--- a/integration/hello-world/e2e/exceptions.spec.ts
++++ b/integration/hello-world/e2e/exceptions.spec.ts
+@@ -58,6 +58,14 @@ class SchemaController {
+   create() {}
+ }
+ 
++@Controller()
++class SlowController {
++  @Get('slow')
++  findAll() {
++    return new Promise(() => {});
++  }
++}
++
+ describe('Error messages', () => {
+   let server: RawServerDefault;
+ 
+@@ -315,7 +323,7 @@ describe('Error messages', () => {
+     let app: NestFastifyApplication;
+     beforeEach(async () => {
+       const module = await Test.createTestingModule({
+-        controllers: [ErrorsController],
++        controllers: [ErrorsController, SchemaController],
+       }).compile();
+ 
+       app = module.createNestApplication<NestFastifyApplication>(
+@@ -337,8 +345,59 @@ describe('Error messages', () => {
+       expect(JSON.parse(payload)).toEqual({ caught: 413 });
+     });
+ 
++    it(`/POST (a 4xx FastifyError reaches the filter)`, async () => {
++      const { payload, statusCode } = await app.inject({
++        method: 'POST',
++        url: '/schema',
++        headers: { 'content-type': 'text/foo' },
++        payload: 'name',
++      });
++      expect(statusCode).toBe(HttpStatus.UNSUPPORTED_MEDIA_TYPE);
++      expect(JSON.parse(payload)).toEqual({ caught: 415 });
++    });
++
++    afterEach(async () => {
++      await app.close();
++    });
++  });
++  describe('Fastify (handlerTimeout)', () => {
++    let app: NestFastifyApplication;
++    beforeEach(async () => {
++      const module = await Test.createTestingModule({
++        controllers: [SlowController],
++      }).compile();
++
++      app = module.createNestApplication<NestFastifyApplication>(
++        new FastifyAdapter({ handlerTimeout: 50 }),
++      );
++      await listenOnLoopback(app);
++    });
++
++    it(`/GET (ServiceUnavailable logged when the route exceeds "handlerTimeout")`, async () => {
++      const logError = vi
++        .spyOn(Logger.prototype, 'error')
++        .mockImplementation(() => {});
++
++      const { payload, statusCode } = await app.inject({
++        method: 'GET',
++        url: '/slow',
++      });
++      expect(statusCode).toBe(HttpStatus.SERVICE_UNAVAILABLE);
++      expect(JSON.parse(payload)).toEqual({
++        statusCode: 503,
++        message: "Request timed out after 50 ms on route '/slow'",
++      });
++      expect(logError).toHaveBeenCalledExactlyOnceWith(
++        expect.objectContaining({
++          code: 'FST_ERR_HANDLER_TIMEOUT',
++          statusCode: 503,
++        }),
++      );
++    });
++
+     afterEach(async () => {
+       await app.close();
++      vi.restoreAllMocks();
+     });
+   });
+ });
+diff --git a/packages/platform-fastify/adapters/fastify-adapter.ts b/packages/platform-fastify/adapters/fastify-adapter.ts
+index 03654fc7d2e..d9ebe48f7c2 100644
+--- a/packages/platform-fastify/adapters/fastify-adapter.ts
++++ b/packages/platform-fastify/adapters/fastify-adapter.ts
+@@ -1381,7 +1381,9 @@ export class FastifyAdapter<
+   }
+ 
+   public mapException(error: unknown): unknown {
+-    if (this.isHttpFastifyError(error)) {
++    // A 5xx FastifyError (e.g. FST_ERR_HANDLER_TIMEOUT) is a server fault: it
++    // stays unmapped, so the built-in filter logs it, like an http-errors one.
++    if (this.isHttpFastifyError(error) && error.statusCode < 500) {
+       return new HttpException(error.message, error.statusCode);
+     }
+     // http-errors (used by Express middleware such as body-parser) carry a
+diff --git a/packages/platform-fastify/test/adapters/fastify-adapter.spec.ts b/packages/platform-fastify/test/adapters/fastify-adapter.spec.ts
+index a8d51c60bc1..5351611b73a 100644
+--- a/packages/platform-fastify/test/adapters/fastify-adapter.spec.ts
++++ b/packages/platform-fastify/test/adapters/fastify-adapter.spec.ts
+@@ -176,19 +176,30 @@ describe('FastifyAdapter', () => {
+       expect(result.getStatus()).toBe(415);
+     });
+ 
+-    it('should return FastifyError without user status code to Internal Server Error HttpException', () => {
++    it('should not map FastifyError without user status code (500 by default)', () => {
+       const FastifyErrorCls = createError(
+         'FST_WITHOUT_STATUS_CODE',
+         'Error without status code',
+       );
+       const error = new FastifyErrorCls();
+ 
+-      const result = fastifyAdapter.mapException(error) as HttpException;
+-      expect(result).toBeInstanceOf(HttpException);
+-      expect(result.message).toBe(error.message);
+-      expect(result.getStatus()).toBe(500);
++      expect(fastifyAdapter.mapException(error)).toBe(error);
+     });
+ 
++    it.each([500, 503])(
++      'should not map FastifyError with status %i',
++      status => {
++        const FastifyErrorCls = createError(
++          'FST_ERR_TEST',
++          'internal detail',
++          status,
++        );
++        const error = new FastifyErrorCls();
++
++        expect(fastifyAdapter.mapException(error)).toBe(error);
++      },
++    );
++
+     it('should return error if it is not FastifyError', () => {
+       const error = new Error('Test error');
+       const result = fastifyAdapter.mapException(error);

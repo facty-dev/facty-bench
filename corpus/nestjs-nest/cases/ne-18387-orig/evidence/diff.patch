@@ -1,0 +1,403 @@
+diff --git a/integration/http-adapters/e2e/wrapped-send.spec.ts b/integration/http-adapters/e2e/wrapped-send.spec.ts
+new file mode 100644
+index 00000000000..f6e9596d0a3
+--- /dev/null
++++ b/integration/http-adapters/e2e/wrapped-send.spec.ts
+@@ -0,0 +1,60 @@
++import type { INestApplication } from '@nestjs/common';
++import request from 'supertest';
++import { adapters, createApp } from '../src/adapters.js';
++import {
++  sentBodies,
++  WrappedSendModule,
++} from '../src/wrapped-send/wrapped-send.module.js';
++
++// Middleware written for Express wraps res.send() or res.json() to log the
++// body or to reshape it, and sees every reply, since the Express adapter
++// replies through them
++describe.each(adapters('express', 'node'))(
++  'Replies through a res.send() or res.json() a middleware wrapped (%s)',
++  name => {
++    let app: INestApplication;
++
++    beforeAll(async () => {
++      app = await createApp(name, WrappedSendModule);
++    });
++
++    beforeEach(() => {
++      sentBodies.length = 0;
++    });
++
++    afterAll(async () => {
++      await app.close();
++    });
++
++    it('should send the body the wrapped res.json() reshaped', async () => {
++      const res = await request(app.getHttpServer()).get('/wrapped/object');
++
++      expect(res.status).toBe(200);
++      expect(res.body).toEqual({ data: { hello: 'world' } });
++      expect(sentBodies).toEqual(['{"data":{"hello":"world"}}']);
++    });
++
++    it('should hand a text body to the wrapped res.send()', async () => {
++      const res = await request(app.getHttpServer()).get('/wrapped/text');
++
++      expect(res.text).toBe('plain');
++      expect(sentBodies).toEqual(['plain']);
++    });
++
++    it('should hand the body of an exception to them as well', async () => {
++      const res = await request(app.getHttpServer()).get('/wrapped/missing');
++
++      expect(res.status).toBe(404);
++      expect(res.body).toEqual({
++        data: { message: 'Missing', error: 'Not Found', statusCode: 404 },
++      });
++    });
++
++    it('should hand an empty reply to the wrapped res.send()', async () => {
++      const res = await request(app.getHttpServer()).delete('/wrapped/item');
++
++      expect(res.status).toBe(204);
++      expect(sentBodies).toEqual([undefined]);
++    });
++  },
++);
+diff --git a/integration/http-adapters/src/wrapped-send/wrapped-send.module.ts b/integration/http-adapters/src/wrapped-send/wrapped-send.module.ts
+new file mode 100644
+index 00000000000..c8dee25d517
+--- /dev/null
++++ b/integration/http-adapters/src/wrapped-send/wrapped-send.module.ts
+@@ -0,0 +1,65 @@
++import {
++  Controller,
++  Delete,
++  Get,
++  HttpCode,
++  Injectable,
++  type MiddlewareConsumer,
++  Module,
++  type NestMiddleware,
++  type NestModule,
++  NotFoundException,
++} from '@nestjs/common';
++
++/**
++ * The bodies the wrapped `res.send()` was called with.
++ */
++export const sentBodies: unknown[] = [];
++
++/**
++ * Wraps `res.send()` and `res.json()`, as middleware written for Express does
++ * to log the body or to reshape it.
++ */
++@Injectable()
++export class WrapSendMiddleware implements NestMiddleware {
++  use(req: unknown, res: any, next: () => void) {
++    const { send, json } = res;
++    res.send = function (body?: unknown) {
++      sentBodies.push(body);
++      return send.call(this, body);
++    };
++    res.json = function (body: unknown) {
++      return json.call(this, { data: body });
++    };
++    next();
++  }
++}
++
++@Controller('wrapped')
++export class WrappedSendController {
++  @Get('object')
++  object() {
++    return { hello: 'world' };
++  }
++
++  @Get('text')
++  text() {
++    return 'plain';
++  }
++
++  @Get('missing')
++  missing() {
++    throw new NotFoundException('Missing');
++  }
++
++  @Delete('item')
++  @HttpCode(204)
++  remove() {}
++}
++
++@Module({ controllers: [WrappedSendController] })
++export class WrappedSendModule implements NestModule {
++  configure(consumer: MiddlewareConsumer) {
++    consumer.apply(WrapSendMiddleware).forRoutes(WrappedSendController);
++  }
++}
+diff --git a/packages/platform-node/adapters/node-adapter.ts b/packages/platform-node/adapters/node-adapter.ts
+index 7fa412de52d..3643318c164 100644
+--- a/packages/platform-node/adapters/node-adapter.ts
++++ b/packages/platform-node/adapters/node-adapter.ts
+@@ -227,6 +227,11 @@ export class NodeAdapter extends AbstractHttpAdapter<
+       response.statusCode = statusCode;
+     }
+     if (isNil(body)) {
++      // A res.send() a middleware wrapped sees the empty reply as well, as
++      // with Express
++      if (response.send !== NodeResponse.prototype.send) {
++        return response.send();
++      }
+       if (endWithoutBody(response)) {
+         return;
+       }
+@@ -298,6 +303,16 @@ export class NodeAdapter extends AbstractHttpAdapter<
+       // With the charset Express' res.json() ends up sending
+       response.setHeader('Content-Type', 'application/json; charset=utf-8');
+     }
++    // Middleware written for Express wraps res.send() or res.json() to log or
++    // reshape the body: reply through them then, as the Express adapter does
++    if (
++      response.send !== NodeResponse.prototype.send ||
++      response.json !== NodeResponse.prototype.json
++    ) {
++      return isObject(body) && !ArrayBuffer.isView(body)
++        ? response.json(body)
++        : response.send(ArrayBuffer.isView(body) ? body : String(body));
++    }
+     // Buffers, typed arrays and DataViews go out as binary, as with Fastify
+     if (ArrayBuffer.isView(body)) {
+       return this.writeBody(
+@@ -344,6 +359,13 @@ export class NodeAdapter extends AbstractHttpAdapter<
+       ...response.locals,
+       ...options,
+     });
++    // Through a res.send() a middleware wrapped, as with Express' res.render()
++    if (response.send !== NodeResponse.prototype.send) {
++      if (!response.hasHeader('Content-Type')) {
++        response.setHeader('Content-Type', 'text/html; charset=utf-8');
++      }
++      return response.send(html);
++    }
+     return this.writeBody(
+       response,
+       html,
+@@ -895,10 +917,10 @@ export class NodeAdapter extends AbstractHttpAdapter<
+         response.statusCode = statusCode;
+       },
+       send: (body: string) => {
+-        // Replaces the headers describing the file (its length, notably)
++        // Replaces the headers describing the file (its length, notably), and
++        // goes through a res.send() a middleware wrapped, as with Express
+         response.setHeader('Content-Type', 'text/plain; charset=utf-8');
+-        response.setHeader('Content-Length', Buffer.byteLength(body));
+-        response.end(body);
++        response.send(body);
+       },
+       end: () => response.end(),
+       // Ending would make a file that failed midway look complete
+diff --git a/packages/platform-node/adapters/node-request.ts b/packages/platform-node/adapters/node-request.ts
+index 30b92283000..fad32ce1f9b 100644
+--- a/packages/platform-node/adapters/node-request.ts
++++ b/packages/platform-node/adapters/node-request.ts
+@@ -394,7 +394,11 @@ export class NodeResponse<
+     if (!this.hasHeader('Content-Type')) {
+       this.setHeader('Content-Type', 'application/json; charset=utf-8');
+     }
+-    if (text === undefined) {
++    if (this.send !== NodeResponse.prototype.send) {
++      // Through the res.send() a middleware wrapped, with the serialized body,
++      // as Express' res.json() does
++      this.send(text);
++    } else if (text === undefined) {
+       this.end();
+     } else {
+       endWithBody(this, text);
+diff --git a/packages/platform-node/test/adapters/node-adapter.spec.ts b/packages/platform-node/test/adapters/node-adapter.spec.ts
+index 218d35d568f..cfdbf0e1508 100644
+--- a/packages/platform-node/test/adapters/node-adapter.spec.ts
++++ b/packages/platform-node/test/adapters/node-adapter.spec.ts
+@@ -559,7 +559,11 @@ describe('NodeAdapter', () => {
+       // lets Node.js reject the value, whereas skipping them would send the
+       // body with the status set before the handler ran (200/201).
+       for (const statusCode of [0, NaN]) {
+-        const response = { statusCode: 200, end: vi.fn() };
++        const response = {
++          statusCode: 200,
++          end: vi.fn(),
++          send: NodeResponse.prototype.send,
++        };
+ 
+         adapter.reply(response as any, undefined, statusCode);
+ 
+@@ -733,6 +737,108 @@ describe('NodeAdapter', () => {
+       expect(res.body).toHaveLength(0);
+     });
+ 
++    // Middleware written for Express wraps them to log or reshape the body,
++    // and the Express adapter replies through them
++    describe('when a middleware wrapped res.send() and res.json()', () => {
++      const wrap = (calls: string[]) => (res: NodeResponse) => {
++        const { send, json } = res;
++        res.send = function (this: NodeResponse, body?: unknown) {
++          calls.push(`send ${typeof body === 'string' ? body : typeof body}`);
++          return send.call(this, body);
++        };
++        res.json = function (this: NodeResponse, body: unknown) {
++          calls.push(`json ${JSON.stringify(body)}`);
++          return json.call(this, body);
++        };
++      };
++
++      it.each([
++        {
++          kind: 'an object',
++          body: { a: 1 },
++          calls: ['json {"a":1}', 'send {"a":1}'],
++          type: 'application/json; charset=utf-8',
++          text: '{"a":1}',
++        },
++        {
++          kind: 'a string',
++          body: 'Nest',
++          calls: ['send Nest'],
++          type: 'text/plain; charset=utf-8',
++          text: 'Nest',
++        },
++        {
++          kind: 'a number',
++          body: 42,
++          calls: ['send 42'],
++          type: 'text/plain; charset=utf-8',
++          text: '42',
++        },
++      ])(
++        'should send $kind through them',
++        async ({ body, calls, type, text }) => {
++          const seen: string[] = [];
++
++          const res = await replyWith(body, undefined, wrap(seen));
++
++          expect(seen).toEqual(calls);
++          expect(res.headers['content-type']).toBe(type);
++          expect(res.text).toBe(text);
++        },
++      );
++
++      it('should send the body they reshaped, with its length', async () => {
++        const res = await replyWith({ a: 'ż' }, 201, response => {
++          const json = response.json;
++          response.json = function (this: NodeResponse, body: unknown) {
++            return json.call(this, { data: body });
++          };
++        });
++
++        expect(res.status).toBe(201);
++        expect(res.headers['content-length']).toBe(
++          String(Buffer.byteLength('{"data":{"a":"ż"}}')),
++        );
++        expect(res.text).toBe('{"data":{"a":"ż"}}');
++      });
++
++      it.each([200, 204])(
++        'should hand them an empty reply with a %i, as Express does',
++        async statusCode => {
++          const seen: string[] = [];
++
++          const res = await replyWith(undefined, statusCode, wrap(seen));
++
++          expect(seen).toEqual(['send undefined']);
++          expect(res.status).toBe(statusCode);
++          expect(res.text).toBe('');
++        },
++      );
++
++      it('should hand them the 400 a failed StreamableFile answers with', async () => {
++        const seen: string[] = [];
++        const source = new Readable({
++          read() {
++            this.destroy(new Error('read failed'));
++          },
++        });
++
++        const res = await replyWith(
++          new StreamableFile(source, { length: 100 }).setErrorLogger(() => {}),
++          undefined,
++          wrap(seen),
++        );
++
++        expect(seen).toEqual(['send Bad Request']);
++        expect(res.status).toBe(400);
++        expect(res.headers['content-type']).toBe('text/plain; charset=utf-8');
++        expect(res.headers['content-length']).toBe(
++          String('Bad Request'.length),
++        );
++        expect(res.text).toBe('Bad Request');
++      });
++    });
++
+     describe('when the body is a StreamableFile', () => {
+       it('should pipe the stream, with the headers given by its options', async () => {
+         const file = new StreamableFile(Readable.from(['a,b\n', '1,2\n']), {
+@@ -1361,6 +1467,29 @@ describe('NodeAdapter', () => {
+       });
+     });
+ 
++    it('should send the HTML through a res.send() a middleware wrapped, as Express does', async () => {
++      adapter.setViewEngine({ engine: { fake: fakeEngine }, root: viewsDir });
++      const sent: unknown[] = [];
++      const port = await startServer();
++      adapter.use((req: NodeRequest, res: NodeResponse, next: Next) => {
++        const send = res.send;
++        res.send = function (this: NodeResponse, body?: unknown) {
++          sent.push(body);
++          return send.call(this, body);
++        };
++        next();
++      });
++      adapter.get('/', async (req: NodeRequest, res: NodeResponse) => {
++        await adapter.render(res, 'index', { name: 'Zażółć' });
++      });
++
++      const res = await request(port);
++
++      expect(sent).toEqual(['<h1>Hello Zażółć</h1>']);
++      expect(res.headers['content-type']).toBe('text/html; charset=utf-8');
++      expect(res.text).toBe('<h1>Hello Zażółć</h1>');
++    });
++
+     it('should reject when no view engine is configured', async () => {
+       await expect(
+         adapter.render({} as NodeResponse, 'index', {}),
+diff --git a/packages/platform-node/test/adapters/node-request.spec.ts b/packages/platform-node/test/adapters/node-request.spec.ts
+index bbad6ac3a1e..01b9a1f9254 100644
+--- a/packages/platform-node/test/adapters/node-request.spec.ts
++++ b/packages/platform-node/test/adapters/node-request.spec.ts
+@@ -1084,6 +1084,27 @@ describe('NodeResponse', () => {
+       expect(response.headers['content-type']).toBe('application/vnd.api+json');
+       expect(response.body.toString()).toBe('{"data":[]}');
+     });
++
++    it('should send the JSON through a res.send() a middleware wrapped, as Express does', async () => {
++      const sent: unknown[] = [];
++      const response = await respond((req, res) => {
++        const send = res.send;
++        res.send = function (this: NodeResponse, body?: unknown) {
++          sent.push(body);
++          return send.call(this, `{"data":${body as string}}`);
++        };
++        res.json({ name: 'Grüß' });
++      });
++
++      expect(sent).toEqual(['{"name":"Grüß"}']);
++      expect(response.headers['content-type']).toBe(
++        'application/json; charset=utf-8',
++      );
++      expect(response.headers['content-length']).toBe(
++        String(Buffer.byteLength('{"data":{"name":"Grüß"}}')),
++      );
++      expect(response.body.toString()).toBe('{"data":{"name":"Grüß"}}');
++    });
+   });
+ 
+   // send() gets a string body, since it hands objects over to json()

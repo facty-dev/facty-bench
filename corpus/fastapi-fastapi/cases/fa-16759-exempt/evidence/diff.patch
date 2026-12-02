@@ -1,0 +1,351 @@
+diff --git a/docs/fr/docs/advanced/advanced-dependencies.md b/docs/fr/docs/advanced/advanced-dependencies.md
+index bc7a61ae65664..92864d8f1bac5 100644
+--- a/docs/fr/docs/advanced/advanced-dependencies.md
++++ b/docs/fr/docs/advanced/advanced-dependencies.md
+@@ -64,6 +64,93 @@ Si vous avez compris tout cela, vous savez déjà comment ces outils utilitaires
+ 
+ ///
+ 
++## Limiter la concurrence des dépendances { #limit-dependency-concurrency }
++
++Dans certains cas, vous pouvez souhaiter limiter le nombre de requêtes pouvant utiliser une dépendance en même temps.
++
++Par exemple, votre base de données peut disposer d’un nombre limité de connexions. Vous pouvez faire attendre les nouvelles requêtes avant de créer une session, jusqu’à ce qu’une autre requête ait fini d’utiliser sa session.
++
++Vous pouvez le faire avec `max_concurrency` dans `Depends()`.
++
++Mettons à jour l’alias `SessionDep` du [tutoriel sur les bases de données SQL](../tutorial/sql-databases.md) :
++
++```Python
++SessionDep = Annotated[Session, Depends(get_session, max_concurrency=5)]
++```
++
++Désormais, jusqu’à **cinq requêtes** peuvent avoir une session de base de données ouverte via cette dépendance en même temps.
++
++Si une autre requête a besoin d’une session, elle attend que l’une de ces sessions soit fermée.
++
++Pendant cette attente, elle **n’occupe pas de thread de travail**, ce qui laisse ces threads disponibles pour exécuter d’autres parties du code.
++
++La valeur doit être un entier strictement positif. La valeur par défaut est `None`, ce qui signifie que FastAPI ne limite pas le nombre d’exécutions simultanées de la dépendance.
++
++### Partager la limite entre les routes { #share-the-limit-between-routes }
++
++Toutes les routes de cet exemple utilisent le même alias `SessionDep`, elles partagent donc la limite de cinq sessions.
++
++Pour partager une limite, réutilisez le **même objet `Depends()`**, par exemple dans un alias `Annotated` comme celui-ci.
++
++Si vous écrivez un nouveau `Depends(get_session, max_concurrency=5)` pour chaque route, chacune aura sa propre limite de cinq. Cela reste vrai même si elles utilisent toutes la même fonction `get_session`.
++
++Réutiliser le même `SessionDep` dans une autre application partage également la limite, tant que les deux applications s’exécutent dans la même boucle d’événements. Cela inclut les applications montées.
++
++Par exemple, si deux applications utilisent ce `SessionDep` pour le même pool de connexions à la base de données, elles peuvent avoir à elles deux jusqu’à cinq sessions ouvertes via cette dépendance.
++
++Si les applications utilisent des pools distincts et ont besoin de limites indépendantes, créez un objet `Depends()` distinct pour chaque application.
++
++### Fermer la session avant d’en autoriser une autre { #close-the-session-before-allowing-another-one }
++
++Dans cet exemple, `get_session` utilise `yield`. La session est comptabilisée dans la limite jusqu’à ce que le code d’arrêt ait fini de la fermer.
++
++Le `scope` de la dépendance détermine quand ce code d’arrêt s’exécute :
++
++* Avec `scope="request"`, la valeur par défaut, il s’exécute après l’envoi de la réponse.
++* Avec `scope="function"`, il s’exécute après la fin de la *fonction de chemin d'accès*, avant l’envoi de la réponse.
++
++Vous pouvez en lire davantage sur la [sortie anticipée et la portée](../tutorial/dependencies/dependencies-with-yield.md#early-exit-and-scope).
++
++Pour une dépendance sans `yield`, l’appel est comptabilisé dans la limite uniquement jusqu’à la fin de la fonction.
++
++Si vous utilisez une dépendance avec `yield` dans un gestionnaire WebSocket, elle est comptabilisée dans la limite jusqu’à la fin du gestionnaire et du code d’arrêt de la dépendance.
++
++/// note | Remarque
++
++Réutiliser une [valeur de dépendance mise en cache](../tutorial/dependencies/sub-dependencies.md#using-the-same-dependency-multiple-times) ne la comptabilise pas à nouveau dans la limite. Si différentes déclarations partagent cette valeur, seule la déclaration qui appelle la dépendance est comptabilisée dans sa limite.
++
++///
++
++### Choisir une limite pour votre application { #choose-a-limit-for-your-application }
++
++Choisissez une limite adaptée au nombre de connexions à la base de données disponibles pour ces sessions.
++
++Si d’autres parties de votre application utilisent également ces connexions, laissez-leur aussi de la marge. FastAPI ne connaît pas la taille de votre pool de connexions à la base de données.
++
++Chaque processus worker a sa propre limite. Par exemple, deux processus workers utilisant cette dépendance peuvent avoir jusqu’à dix sessions ouvertes à eux deux.
++
++/// note | Détails techniques
++
++Les limites sont également distinctes pour chaque boucle d’événements. Les applications qui s’exécutent dans des boucles d’événements différentes ne partagent pas de limite, même si elles réutilisent le même objet `Depends()`.
++
++///
++
++### Dépendances nécessitant plusieurs ressources { #dependencies-that-need-more-than-one-resource }
++
++FastAPI exécute les sous-dépendances d’une dépendance avant d’appliquer la limite de cette dépendance.
++
++Ainsi, pour limiter les sessions de base de données, placez `max_concurrency` sur `Depends(get_session, ...)`, là où la session est créée.
++
++Une requête peut se bloquer si elle a besoin d’une autre session alors qu’elle en conserve une qui ne sera fermée qu’à la fin de la requête.
++
++Par exemple, imaginez un `Depends(get_session, max_concurrency=1, use_cache=False)` partagé, utilisé deux fois dans la même requête.
++
++Le premier appel crée une session. Le second attend sa fermeture. Mais la première session ne peut pas être fermée avant la fin de la requête, et la requête attend le second appel.
++
++Deux requêtes peuvent aussi se bloquer si l’une conserve une session en attendant une autre ressource, et que l’autre conserve cette ressource en attendant une session.
++
++Si vos requêtes ont besoin de plusieurs ressources, acquérez-les dans le même ordre. FastAPI applique chaque limite séparément, il ne réserve pas à l’avance toutes les ressources dont une requête aura besoin.
++
+ ## Dépendances avec `yield`, `HTTPException`, `except` et tâches d'arrière‑plan { #dependencies-with-yield-httpexception-except-and-background-tasks }
+ 
+ /// warning | Alertes
+@@ -108,7 +195,7 @@ Comme vous le verrez ci‑dessous, c’est très similaire au comportement avant
+ 
+ Il existe certains cas d’utilisation avec des conditions spécifiques qui pourraient bénéficier de l’ancien comportement, où le code d’arrêt des dépendances avec `yield` s’exécute avant l’envoi de la réponse.
+ 
+-Par exemple, imaginez que vous ayez du code qui utilise une session de base de données dans une dépendance avec `yield` uniquement pour vérifier un utilisateur, mais que la session de base de données ne soit plus jamais utilisée dans la *fonction de chemin d'accès*, seulement dans la dépendance, et que la réponse mette longtemps à être envoyée, comme une `StreamingResponse` qui envoie les données lentement mais qui, pour une raison quelconque, n’utilise pas la base de données.
++Par exemple, imaginez que vous ayez du code qui utilise une session de base de données dans une dépendance avec `yield` uniquement pour vérifier un utilisateur, mais que la session de base de données ne soit plus jamais utilisée dans la *fonction de chemin d'accès*, seulement dans la dépendance, **et** que la réponse mette longtemps à être envoyée, comme une `StreamingResponse` qui envoie les données lentement mais qui, pour une raison quelconque, n’utilise pas la base de données.
+ 
+ Dans ce cas, la session de base de données serait conservée jusqu’à la fin de l’envoi de la réponse, mais si vous ne l’utilisez pas, il ne serait pas nécessaire de la conserver.
+ 
+@@ -144,7 +231,7 @@ Cela a été modifié dans la version 0.110.0 pour corriger une consommation de
+ 
+ ### Tâches d'arrière‑plan et dépendances avec `yield`, Détails techniques { #background-tasks-and-dependencies-with-yield-technical-details }
+ 
+-Avant FastAPI 0.106.0, lever des exceptions après `yield` n’était pas possible, le code d’arrêt dans les dépendances avec `yield` s’exécutait après l’envoi de la réponse, donc les [Gestionnaires d'exceptions](../tutorial/handling-errors.md#install-custom-exception-handlers) avaient déjà été exécutés.
++Avant FastAPI 0.106.0, lever des exceptions après `yield` n’était pas possible, le code d’arrêt dans les dépendances avec `yield` s’exécutait *après* l’envoi de la réponse, donc les [Gestionnaires d'exceptions](../tutorial/handling-errors.md#install-custom-exception-handlers) avaient déjà été exécutés.
+ 
+ Cela avait été conçu ainsi principalement pour permettre d’utiliser les mêmes objets « générés par yield » par les dépendances à l’intérieur de tâches d’arrière‑plan, car le code d’arrêt s’exécutait après la fin des tâches d’arrière‑plan.
+ 
+diff --git a/docs/fr/docs/python-types.md b/docs/fr/docs/python-types.md
+index bdf031add5320..2e9ed4c8516b5 100644
+--- a/docs/fr/docs/python-types.md
++++ b/docs/fr/docs/python-types.md
+@@ -52,7 +52,7 @@ Mais ensuite vous devez appeler « cette méthode qui convertit la première let
+ 
+ Vous essayez alors avec l'ami de toujours des programmeurs, l'autocomplétion de l'éditeur.
+ 
+-Vous tapez le premier paramètre de la fonction, `first_name`, puis un point (`.`) et appuyez sur `Ctrl+Espace` pour déclencher l'autocomplétion.
++Vous tapez le premier paramètre de la fonction, `first_name`, puis un point (`.`) et appuyez sur `Ctrl+Space` pour déclencher l'autocomplétion.
+ 
+ Mais, malheureusement, vous n'obtenez rien d'utile :
+ 
+@@ -94,7 +94,7 @@ Et ajouter des annotations de type ne change normalement pas ce qui se passe par
+ 
+ Mais maintenant, imaginez que vous êtes à nouveau en train de créer cette fonction, mais avec des annotations de type.
+ 
+-Au même moment, vous essayez de déclencher l'autocomplétion avec `Ctrl+Espace` et vous voyez :
++Au même moment, vous essayez de déclencher l'autocomplétion avec `Ctrl+Space` et vous voyez :
+ 
+ <img src="/img/python-types/image02.png">
+ 
+@@ -237,7 +237,7 @@ Cela signifie que `item` peut être un `int` ou un `str`.
+ 
+ Vous pouvez déclarer qu'une valeur peut avoir un type, comme `str`, mais qu'elle peut aussi être `None`.
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python hl_lines="1"
+ {!> ../../docs_src/python_types/tutorial009.py!}
+diff --git a/docs/fr/docs/tutorial/dependencies/classes-as-dependencies.md b/docs/fr/docs/tutorial/dependencies/classes-as-dependencies.md
+index cd21b96271b11..d456822ccc8ae 100644
+--- a/docs/fr/docs/tutorial/dependencies/classes-as-dependencies.md
++++ b/docs/fr/docs/tutorial/dependencies/classes-as-dependencies.md
+@@ -10,7 +10,7 @@ Dans l'exemple précédent, nous renvoyions un `dict` depuis notre dépendance (
+ 
+ Mais nous recevons alors un `dict` dans le paramètre `commons` de la fonction de chemin d'accès.
+ 
+-Et les éditeurs ne peuvent pas apporter beaucoup d'assistance (comme l'autocomplétion) pour les `dict`, car ils ne peuvent pas connaître leurs clés ni les types de valeurs.
++Et nous savons que les éditeurs ne peuvent pas apporter beaucoup d'assistance (comme l'autocomplétion) pour les `dict`, car ils ne peuvent pas connaître leurs clés ni les types de valeurs.
+ 
+ Nous pouvons faire mieux ...
+ 
+@@ -75,7 +75,7 @@ Faites attention à la méthode `__init__` utilisée pour créer l'instance de l
+ 
+ {* ../../docs_src/dependencies/tutorial002.py hl[12] *}
+ 
+-... il a les mêmes paramètres que notre précédent `common_parameters` :
++... elle a les mêmes paramètres que notre précédent `common_parameters` :
+ 
+ {* ../../docs_src/dependencies/tutorial001.py hl[8] *}
+ 
+@@ -101,7 +101,7 @@ Vous pouvez maintenant déclarer votre dépendance en utilisant cette classe.
+ 
+ Remarquez que nous écrivons `CommonQueryParams` deux fois dans le code ci‑dessus :
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+@@ -109,7 +109,7 @@ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ sans Annotated
++//// tab | Python sans Annotated
+ 
+ /// tip | Astuce
+ 
+@@ -137,7 +137,7 @@ C'est à partir de celui‑ci que FastAPI extraira les paramètres déclarés et
+ 
+ Dans ce cas, le premier `CommonQueryParams`, dans :
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, ...
+@@ -145,7 +145,7 @@ commons: Annotated[CommonQueryParams, ...
+ 
+ ////
+ 
+-//// tab | Python 3.10+ sans Annotated
++//// tab | Python sans Annotated
+ 
+ /// tip | Astuce
+ 
+@@ -163,7 +163,7 @@ commons: CommonQueryParams ...
+ 
+ Vous pourriez en fait écrire simplement :
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[Any, Depends(CommonQueryParams)]
+@@ -171,7 +171,7 @@ commons: Annotated[Any, Depends(CommonQueryParams)]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ sans Annotated
++//// tab | Python sans Annotated
+ 
+ /// tip | Astuce
+ 
+@@ -197,7 +197,7 @@ Mais il est recommandé de déclarer le type ; ainsi, votre éditeur saura ce q
+ 
+ Mais vous voyez qu'il y a ici de la duplication de code : nous écrivons `CommonQueryParams` deux fois :
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+@@ -205,7 +205,7 @@ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ sans Annotated
++//// tab | Python sans Annotated
+ 
+ /// tip | Astuce
+ 
+@@ -225,7 +225,7 @@ Pour ces cas précis, vous pouvez faire ce qui suit :
+ 
+ Au lieu d'écrire :
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+@@ -233,7 +233,7 @@ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ sans Annotated
++//// tab | Python sans Annotated
+ 
+ /// tip | Astuce
+ 
+@@ -249,7 +249,7 @@ commons: CommonQueryParams = Depends(CommonQueryParams)
+ 
+ ... vous écrivez :
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, Depends()]
+@@ -257,7 +257,7 @@ commons: Annotated[CommonQueryParams, Depends()]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ sans Annotated
++//// tab | Python sans Annotated
+ 
+ /// tip | Astuce
+ 
+diff --git a/docs/fr/docs/tutorial/dependencies/sub-dependencies.md b/docs/fr/docs/tutorial/dependencies/sub-dependencies.md
+index 2fd3b83a3ce8f..597f296fdf321 100644
+--- a/docs/fr/docs/tutorial/dependencies/sub-dependencies.md
++++ b/docs/fr/docs/tutorial/dependencies/sub-dependencies.md
+@@ -62,7 +62,7 @@ Et il enregistrera la valeur renvoyée dans un <dfn title="Un utilitaire/systèm
+ 
+ Dans un scénario avancé où vous savez que vous avez besoin que la dépendance soit appelée à chaque étape (éventuellement plusieurs fois) dans la même requête au lieu d'utiliser la valeur « mise en cache », vous pouvez définir le paramètre `use_cache=False` lors de l'utilisation de `Depends` :
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python hl_lines="2"
+ async def needy_dependency(
+@@ -73,7 +73,7 @@ async def needy_dependency(
+ 
+ ////
+ 
+-//// tab | Python 3.10+ non annoté
++//// tab | Python non annoté
+ 
+ /// tip | Astuce
+ 
+diff --git a/docs/fr/docs/tutorial/path-params.md b/docs/fr/docs/tutorial/path-params.md
+index 5ea6b64ecbba1..f382eb0485514 100644
+--- a/docs/fr/docs/tutorial/path-params.md
++++ b/docs/fr/docs/tutorial/path-params.md
+@@ -134,9 +134,9 @@ Si vous avez un *chemin d'accès* qui reçoit un *paramètre de chemin*, mais qu
+ 
+ ### Créer une classe `Enum` { #create-an-enum-class }
+ 
+-Importez `Enum` et créez une sous-classe qui hérite de `str` et de `Enum`.
++Importez `StrEnum` et créez une sous-classe qui en hérite.
+ 
+-En héritant de `str`, la documentation de l'API saura que les valeurs doivent être de type `string` et pourra donc s'afficher correctement.
++Les membres de `StrEnum` sont aussi des chaînes de caractères, donc les documents de l'API sauront que les valeurs doivent être de type `string` et les afficheront correctement.
+ 
+ Créez ensuite des attributs de classe avec des valeurs fixes, qui seront les valeurs valides disponibles :
+ 
+@@ -148,7 +148,7 @@ Si vous vous demandez, « AlexNet », « ResNet » et « LeNet » sont juste des
+ 
+ ///
+ 
+-### Déclarer un paramètre de chemin { #declare-a-path-parameter }
++### Déclarer un *paramètre de chemin* { #declare-a-path-parameter }
+ 
+ Créez ensuite un *paramètre de chemin* avec une annotation de type utilisant la classe d'énumération que vous avez créée (`ModelName`) :
+ 
+@@ -156,7 +156,7 @@ Créez ensuite un *paramètre de chemin* avec une annotation de type utilisant l
+ 
+ ### Consultez les documents { #check-the-docs }
+ 
+-Comme les valeurs disponibles pour le *paramètre de chemin* sont prédéfinies, la documentation interactive peut les afficher clairement :
++Comme les valeurs disponibles pour le *paramètre de chemin* sont prédéfinies, les documents interactifs peuvent les afficher clairement :
+ 
+ <img src="/img/tutorial/path-params/image03.png">
+ 
+@@ -172,7 +172,7 @@ Vous pouvez le comparer avec le *membre d'énumération* dans votre enum `ModelN
+ 
+ #### Obtenir la *valeur de l'énumération* { #get-the-enumeration-value }
+ 
+-Vous pouvez obtenir la valeur réelle (une `str` dans ce cas) avec `model_name.value`, ou en général, `votre_membre_d_enum.value` :
++Vous pouvez obtenir la valeur réelle (une `str` dans ce cas) avec `model_name.value`, ou en général, `your_enum_member.value` :
+ 
+ {* ../../docs_src/path_params/tutorial005.py hl[20] *}
+ 
+@@ -213,7 +213,7 @@ OpenAPI ne prend pas en charge une manière de déclarer un *paramètre de chemi
+ 
+ Néanmoins, vous pouvez toujours le faire dans **FastAPI**, en utilisant l'un des outils internes de Starlette.
+ 
+-Et la documentation fonctionnera quand même, même si aucune indication supplémentaire ne sera ajoutée pour dire que le paramètre doit contenir un chemin.
++Et les documents fonctionneront quand même, même si aucune indication supplémentaire ne sera ajoutée pour dire que le paramètre doit contenir un chemin.
+ 
+ ### Convertisseur de chemin { #path-convertor }
+ 

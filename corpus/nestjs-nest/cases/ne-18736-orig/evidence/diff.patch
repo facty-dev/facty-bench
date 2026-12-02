@@ -1,0 +1,102 @@
+diff --git a/integration/nest-application/listen/e2e/fastify.spec.ts b/integration/nest-application/listen/e2e/fastify.spec.ts
+index a5c039bd4bb..048a32e9d44 100644
+--- a/integration/nest-application/listen/e2e/fastify.spec.ts
++++ b/integration/nest-application/listen/e2e/fastify.spec.ts
+@@ -27,6 +27,15 @@ describe('Listen (Fastify Application)', () => {
+     expect(response).toEqual(app.getHttpServer());
+   });
+ 
++  it('should resolve with httpServer when a backlog follows the host', async () => {
++    const response = await (app as NestFastifyApplication).listen(
++      3000,
++      '127.0.0.1',
++      511,
++    );
++    expect(response).toEqual(app.getHttpServer());
++  });
++
+   it('should reject if the port is not available', async () => {
+     await app.listen(3000);
+     const secondApp = testModule.createNestApplication(new FastifyAdapter());
+diff --git a/packages/platform-fastify/adapters/fastify-adapter.ts b/packages/platform-fastify/adapters/fastify-adapter.ts
+index ba8aac670a9..fc3ad397607 100644
+--- a/packages/platform-fastify/adapters/fastify-adapter.ts
++++ b/packages/platform-fastify/adapters/fastify-adapter.ts
+@@ -717,12 +717,20 @@ export class FastifyAdapter<
+     hostname: string,
+     callback?: () => void,
+   ): void;
++  public listen(
++    port: string | number,
++    hostname: string,
++    backlog: number,
++    callback?: () => void,
++  ): void;
+   public listen(
+     listenOptions: string | number | NestFastifyListenOptions,
+     ...args: any[]
+   ): void {
+     const isFirstArgTypeofFunction = typeof args[0] === 'function';
+-    const callback = isFirstArgTypeofFunction ? args[0] : args[1];
++    // The callback comes last, after the host and the backlog if any
++    const lastArg = args[args.length - 1];
++    const callback = isFunction(lastArg) ? lastArg : undefined;
+ 
+     if (typeof listenOptions === 'string' && Number.isNaN(+listenOptions)) {
+       // A string that is not a number is a Unix socket path or a named pipe.
+@@ -747,6 +755,9 @@ export class FastifyAdapter<
+     }
+     if (!isFirstArgTypeofFunction) {
+       options.host = args[0];
++      if (typeof args[1] === 'number') {
++        options.backlog = args[1];
++      }
+     }
+     if (options.port !== undefined && !this.isValidPort(options.port)) {
+       // Fastify calls `server.listen()` from its ready callback, where the
+diff --git a/packages/platform-fastify/test/adapters/fastify-adapter.spec.ts b/packages/platform-fastify/test/adapters/fastify-adapter.spec.ts
+index f224f20f102..2c7a93541af 100644
+--- a/packages/platform-fastify/test/adapters/fastify-adapter.spec.ts
++++ b/packages/platform-fastify/test/adapters/fastify-adapter.spec.ts
+@@ -3132,6 +3132,41 @@ describe('FastifyAdapter', () => {
+         undefined,
+       );
+     });
++
++    it('should pass the callback that follows the host', () => {
++      const listen = spyOnListen();
++      const callback = vi.fn();
++
++      fastifyAdapter.listen(3000, '127.0.0.1', callback);
++
++      expect(listen).toHaveBeenCalledWith(
++        { port: 3000, host: '127.0.0.1' },
++        callback,
++      );
++    });
++
++    it('should pass the backlog and the callback that follow the host', () => {
++      const listen = spyOnListen();
++      const callback = vi.fn();
++
++      fastifyAdapter.listen(3000, '127.0.0.1', 511, callback);
++
++      expect(listen).toHaveBeenCalledWith(
++        { port: 3000, host: '127.0.0.1', backlog: 511 },
++        callback,
++      );
++    });
++
++    it('should not take the backlog for the callback', () => {
++      const listen = spyOnListen();
++
++      fastifyAdapter.listen(3000, '127.0.0.1', 511);
++
++      expect(listen).toHaveBeenCalledWith(
++        { port: 3000, host: '127.0.0.1', backlog: 511 },
++        undefined,
++      );
++    });
+   });
+ 
+   describe('useStaticAssets / setViewEngine', () => {

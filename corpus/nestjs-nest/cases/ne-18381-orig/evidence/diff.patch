@@ -1,0 +1,124 @@
+diff --git a/integration/http-adapters/e2e/responses.spec.ts b/integration/http-adapters/e2e/responses.spec.ts
+index d5eac1b704f..63d501a12bd 100644
+--- a/integration/http-adapters/e2e/responses.spec.ts
++++ b/integration/http-adapters/e2e/responses.spec.ts
+@@ -25,6 +25,13 @@ describe.each(adapters('express', 'node'))(
+       await app.close();
+     });
+ 
++    it('should let a request-scoped provider reach the response through req.res', async () => {
++      const res = await request(app.getHttpServer()).get('/request-scoped');
++
++      expect(res.status).toBe(200);
++      expect(res.headers['x-from-provider']).toBe('yes');
++    });
++
+     it('should send @Redirect() with an encoded Location, a short note and "Vary: Accept"', async () => {
+       const res = await request(app.getHttpServer()).get('/redirect');
+ 
+diff --git a/integration/http-adapters/src/responses/responses.module.ts b/integration/http-adapters/src/responses/responses.module.ts
+index 3b0ac90bb31..cdcb1fd42f6 100644
+--- a/integration/http-adapters/src/responses/responses.module.ts
++++ b/integration/http-adapters/src/responses/responses.module.ts
+@@ -1,4 +1,15 @@
+-import { Controller, Get, Module, Param, Redirect, Res } from '@nestjs/common';
++import {
++  Controller,
++  Get,
++  Inject,
++  Injectable,
++  Module,
++  Param,
++  Redirect,
++  Res,
++  Scope,
++} from '@nestjs/common';
++import { REQUEST } from '@nestjs/core';
+ import { join } from 'path';
+ import { fileURLToPath } from 'url';
+ 
+@@ -61,5 +72,29 @@ export class ResponsesController {
+   }
+ }
+ 
+-@Module({ controllers: [ResponsesController] })
++// Holds only the request, as a GraphQL context does too
++@Injectable({ scope: Scope.REQUEST })
++export class RequestScopedService {
++  constructor(@Inject(REQUEST) private readonly request: any) {}
++
++  setHeader(name: string, value: string) {
++    this.request.res.setHeader(name, value);
++  }
++}
++
++@Controller('request-scoped')
++export class RequestScopedController {
++  constructor(private readonly service: RequestScopedService) {}
++
++  @Get()
++  get() {
++    this.service.setHeader('x-from-provider', 'yes');
++    return 'ok';
++  }
++}
++
++@Module({
++  controllers: [ResponsesController, RequestScopedController],
++  providers: [RequestScopedService],
++})
+ export class ResponsesModule {}
+diff --git a/packages/platform-node/adapters/node-request.ts b/packages/platform-node/adapters/node-request.ts
+index 30b92283000..ae6a9640dd0 100644
+--- a/packages/platform-node/adapters/node-request.ts
++++ b/packages/platform-node/adapters/node-request.ts
+@@ -116,6 +116,11 @@ export class NodeRequest extends IncomingMessage {
+    * Path the current middleware is mounted on (see `use(path, handler)`).
+    */
+   declare baseUrl: string;
++  /**
++   * The response to this request, as with Express, for code that only holds
++   * the request (a request-scoped provider, a GraphQL context).
++   */
++  declare res: NodeResponse;
+ 
+   declare [QUERY]: Record<string, any> | undefined;
+ 
+diff --git a/packages/platform-node/router/node-router.ts b/packages/platform-node/router/node-router.ts
+index dd8bd944105..52c9fceaadf 100644
+--- a/packages/platform-node/router/node-router.ts
++++ b/packages/platform-node/router/node-router.ts
+@@ -219,6 +219,7 @@ export class NodeRouter {
+     if (!(res instanceof NodeResponse)) {
+       Object.setPrototypeOf(res, NodeResponse.prototype);
+     }
++    (req as NodeRequest).res = res as NodeResponse;
+     this.dispatch(req as NodeRequest, res as NodeResponse, done);
+   }
+ 
+diff --git a/packages/platform-node/test/router/node-router.spec.ts b/packages/platform-node/test/router/node-router.spec.ts
+index 0baae0a0adf..0e549288804 100644
+--- a/packages/platform-node/test/router/node-router.spec.ts
++++ b/packages/platform-node/test/router/node-router.spec.ts
+@@ -69,6 +69,21 @@ describe('NodeRouter', () => {
+     expect(received![1]).toBeInstanceOf(NodeResponse);
+   });
+ 
++  it('should link each request to its response, as Express does', () => {
++    router.use(() => undefined);
++
++    const { req, res } = dispatch('GET', '/');
++    expect(req.res).toBe(res);
++
++    const plainReq = Object.assign(Object.create(null), {
++      method: 'GET',
++      url: '/',
++    });
++    const plainRes = Object.create(null);
++    router(plainReq, plainRes);
++    expect(plainReq.res).toBe(plainRes);
++  });
++
+   describe('stack order', () => {
+     it('should run middleware and routes in registration order', () => {
+       const calls: string[] = [];

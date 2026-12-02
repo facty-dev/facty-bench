@@ -1,0 +1,40 @@
+diff --git a/packages/websockets/test/web-sockets-controller.spec.ts b/packages/websockets/test/web-sockets-controller.spec.ts
+index 116bbed5890..60535da1a79 100644
+--- a/packages/websockets/test/web-sockets-controller.spec.ts
++++ b/packages/websockets/test/web-sockets-controller.spec.ts
+@@ -2010,6 +2010,22 @@ describe('WebSocketsController', () => {
+ 
+         expect(handler.mock.calls).toEqual([['a'], ['b']]);
+       });
++
++      it.each([0, '', false])(
++        'should drop repeats of the enveloped falsy client %j',
++        client => {
++          const handler = vi.fn();
++          const disconnect = new Subject<any>();
++          instance.subscribeDisconnectEvent(handler, disconnect);
++
++          disconnect.next({ client, reason: 'client namespace disconnect' });
++          disconnect.next({ client, reason: 'server namespace disconnect' });
++
++          expect(handler.mock.calls).toEqual([
++            [client, 'client namespace disconnect'],
++          ]);
++        },
++      );
+     });
+   });
+   describe('subscribeMessages', () => {
+diff --git a/packages/websockets/web-sockets-controller.ts b/packages/websockets/web-sockets-controller.ts
+index 5b09f785556..ab48cf417ec 100644
+--- a/packages/websockets/web-sockets-controller.ts
++++ b/packages/websockets/web-sockets-controller.ts
+@@ -353,7 +353,7 @@ export class WebSocketsController {
+       event
+         .pipe(
+           filter((data: any) => {
+-            const client = data?.client || data;
++            const client = data?.client ?? data;
+             const isRepeat =
+               client === lastClient ||
+               (canBeHeldWeakly(client) && handledClients.has(client));

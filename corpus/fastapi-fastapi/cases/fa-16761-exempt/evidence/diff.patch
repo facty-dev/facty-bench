@@ -1,0 +1,455 @@
+diff --git a/docs/pt/docs/advanced/advanced-dependencies.md b/docs/pt/docs/advanced/advanced-dependencies.md
+index 1450b1a64932e..3e94b81d83315 100644
+--- a/docs/pt/docs/advanced/advanced-dependencies.md
++++ b/docs/pt/docs/advanced/advanced-dependencies.md
+@@ -7,7 +7,7 @@ Todas as dependências que vimos até agora são funções ou classes fixas.
+ 
+ Mas podem ocorrer casos onde você deseja ser capaz de definir parâmetros na dependência, sem ter a necessidade de declarar diversas funções ou classes.
+ 
+-Vamos imaginar que queremos ter uma dependência que verifica se o parâmetro de consulta `q` possui um valor fixo.
++Vamos imaginar que queremos ter uma dependência que verifica se o parâmetro de consulta `q` contém algum conteúdo fixo.
+ 
+ Porém nós queremos poder parametrizar o conteúdo fixo.
+ 
+@@ -23,7 +23,7 @@ Para fazer isso, nós declaramos o método `__call__`:
+ 
+ Neste caso, o `__call__` é o que o **FastAPI** utilizará para verificar parâmetros adicionais e sub dependências, e isso é o que será chamado para passar o valor ao parâmetro na sua *função de operação de rota* posteriormente.
+ 
+-## Parametrizar a instância { #parameterize-the-instance }
++## Parametrize a instância { #parameterize-the-instance }
+ 
+ E agora, nós podemos utilizar o `__init__` para declarar os parâmetros da instância que podemos utilizar para "parametrizar" a dependência:
+ 
+@@ -65,6 +65,93 @@ Se você entendeu tudo isso, você já sabe como essas funções utilitárias pa
+ 
+ ///
+ 
++## Limite a concorrência de dependências { #limit-dependency-concurrency }
++
++Em alguns casos, você pode querer limitar quantos requests podem usar uma dependência ao mesmo tempo.
++
++Por exemplo, seu banco de dados pode ter um número limitado de conexões disponíveis. Você poderia fazer novos requests esperarem antes de criar uma sessão, até que outro request termine de usar a sua.
++
++Você pode fazer isso com `max_concurrency` em `Depends()`.
++
++Vamos atualizar o alias `SessionDep` do [tutorial de bancos de dados SQL](../tutorial/sql-databases.md):
++
++```Python
++SessionDep = Annotated[Session, Depends(get_session, max_concurrency=5)]
++```
++
++Agora, até **cinco requests** podem ter uma sessão de banco de dados aberta por meio dessa dependência ao mesmo tempo.
++
++Se outro request precisar de uma sessão, ele espera até que uma dessas sessões seja fechada.
++
++Enquanto espera, ele **não ocupa uma thread de trabalho**, então essas threads ficam disponíveis para executar outro código.
++
++O valor deve ser um inteiro positivo. O padrão é `None`, o que significa que o FastAPI não limita quantas vezes a dependência pode ser executada ao mesmo tempo.
++
++### Compartilhe o limite entre rotas { #share-the-limit-between-routes }
++
++Todas as rotas nesse exemplo usam o mesmo alias `SessionDep`, então compartilham o limite de cinco sessões.
++
++Para compartilhar um limite, reutilize o **mesmo objeto `Depends()`**, por exemplo em um alias `Annotated` como este.
++
++Se você escrever um novo `Depends(get_session, max_concurrency=5)` para cada rota, cada uma terá seu próprio limite de cinco. Isso vale mesmo que todas usem a mesma função `get_session`.
++
++Reutilizar o mesmo `SessionDep` em outra aplicação também compartilha o limite, desde que ambas sejam executadas no mesmo loop de eventos. Isso inclui aplicações montadas.
++
++Por exemplo, se duas aplicações usarem este `SessionDep` para o mesmo pool de conexões de banco de dados, juntas poderão ter até cinco sessões abertas por meio dessa dependência.
++
++Se as aplicações usarem pools separados e precisarem de limites independentes, crie um objeto `Depends()` separado para cada aplicação.
++
++### Feche a sessão antes de permitir outra { #close-the-session-before-allowing-another-one }
++
++Neste exemplo, `get_session` usa `yield`. A sessão é contabilizada no limite até que o código de saída termine de fechá-la.
++
++O `scope` da dependência determina quando esse código de saída é executado:
++
++* Com `scope="request"`, o padrão, ele é executado depois que a response é enviada.
++* Com `scope="function"`, ele é executado depois que a *função de operação de rota* termina, antes de enviar a response.
++
++Você pode ler mais sobre [saída antecipada e escopo](../tutorial/dependencies/dependencies-with-yield.md#early-exit-and-scope).
++
++Para uma dependência sem `yield`, a chamada é contabilizada no limite apenas até que a função termine.
++
++Se você usar uma dependência com `yield` em um tratador de WebSocket, ela é contabilizada no limite até que o tratador termine e o código de saída da dependência seja concluído.
++
++/// note | Nota
++
++Reutilizar um [valor de dependência em cache](../tutorial/dependencies/sub-dependencies.md#using-the-same-dependency-multiple-times) não é contabilizado novamente no limite. Se diferentes declarações compartilharem esse valor, apenas a declaração que chama a dependência é contabilizada em seu limite.
++
++///
++
++### Escolha um limite para sua aplicação { #choose-a-limit-for-your-application }
++
++Escolha um limite adequado ao número de conexões de banco de dados disponíveis para essas sessões.
++
++Se outras partes da sua aplicação também usarem essas conexões, deixe espaço para elas também. O FastAPI não sabe o tamanho do seu pool de conexões de banco de dados.
++
++Cada processo de trabalho tem seu próprio limite. Por exemplo, dois processos de trabalho com essa dependência poderiam ter até dez sessões abertas entre eles.
++
++/// note | Detalhes Técnicos
++
++Os limites também são separados para cada loop de eventos. Aplicações executadas em loops de eventos diferentes não compartilham um limite, mesmo que reutilizem o mesmo objeto `Depends()`.
++
++///
++
++### Dependências que precisam de mais de um recurso { #dependencies-that-need-more-than-one-resource }
++
++O FastAPI executa as subdependências de uma dependência antes de aplicar o limite dela.
++
++Então, para limitar sessões de banco de dados, coloque `max_concurrency` em `Depends(get_session, ...)`, onde a sessão é criada.
++
++Um request pode ficar bloqueado se precisar de outra sessão enquanto ainda mantém uma que só será fechada ao final do request.
++
++Por exemplo, imagine um `Depends(get_session, max_concurrency=1, use_cache=False)` compartilhado, usado duas vezes no mesmo request.
++
++A primeira chamada cria uma sessão. A segunda espera que ela seja fechada. Mas a primeira sessão não pode ser fechada até que o request termine, e ele está esperando pela segunda chamada.
++
++Dois requests também podem ficar bloqueados se um mantiver uma sessão enquanto espera por outro recurso, e o outro mantiver esse recurso enquanto espera por uma sessão.
++
++Se seus requests precisarem de vários recursos, adquira-os na mesma ordem. O FastAPI aplica cada limite separadamente, não reserva antecipadamente todos os recursos de que um request precisará.
++
+ ## Dependências com `yield`, `HTTPException`, `except` e Tarefas em Segundo Plano { #dependencies-with-yield-httpexception-except-and-background-tasks }
+ 
+ /// warning | Atenção
+@@ -89,7 +176,7 @@ Você pode ler mais na documentação em [Dependências com `yield` - Saída ant
+ 
+ ### Dependências com `yield` e `StreamingResponse`, Detalhes Técnicos { #dependencies-with-yield-and-streamingresponse-technical-details }
+ 
+-Antes do FastAPI 0.118.0, se você usasse uma dependência com `yield`, o código de saída (após o `yield`) rodaria depois que a *função de operação de rota* retornasse, mas logo antes de enviar a resposta.
++Antes do FastAPI 0.118.0, se você usasse uma dependência com `yield`, o código de saída rodaria depois que a *função de operação de rota* retornasse, mas logo antes de enviar a resposta.
+ 
+ A intenção era evitar manter recursos por mais tempo que o necessário, esperando a resposta percorrer a rede.
+ 
+@@ -109,7 +196,7 @@ Como você verá abaixo, isso é muito semelhante ao comportamento antes da vers
+ 
+ Há alguns casos de uso, com condições específicas, que poderiam se beneficiar do comportamento antigo de executar o código de saída das dependências com `yield` antes de enviar a resposta.
+ 
+-Por exemplo, imagine que você tem código que usa uma sessão de banco de dados em uma dependência com `yield` apenas para verificar um usuário, mas a sessão de banco de dados nunca é usada novamente na *função de operação de rota*, somente na dependência, e a response demora a ser enviada, como um `StreamingResponse` que envia dados lentamente, mas por algum motivo não usa o banco de dados.
++Por exemplo, imagine que você tem código que usa uma sessão de banco de dados em uma dependência com `yield` apenas para verificar um usuário, mas a sessão de banco de dados nunca é usada novamente na *função de operação de rota*, somente na dependência, **e** a response demora a ser enviada, como um `StreamingResponse` que envia dados lentamente, mas por algum motivo não usa o banco de dados.
+ 
+ Nesse caso, a sessão de banco de dados seria mantida até que a resposta termine de ser enviada, mas se você não a usa, então não seria necessário mantê-la.
+ 
+@@ -145,7 +232,7 @@ Isso foi alterado na versão 0.110.0 para corrigir consumo de memória não trat
+ 
+ ### Tarefas em Segundo Plano e Dependências com `yield`, Detalhes Técnicos { #background-tasks-and-dependencies-with-yield-technical-details }
+ 
+-Antes do FastAPI 0.106.0, lançar exceções após o `yield` não era possível, o código de saída em dependências com `yield` era executado depois que a resposta era enviada, então [Tratadores de Exceções](../tutorial/handling-errors.md#install-custom-exception-handlers) já teriam sido executados.
++Antes do FastAPI 0.106.0, lançar exceções após o `yield` não era possível, o código de saída em dependências com `yield` era executado *depois* que a resposta era enviada, então [Tratadores de Exceções](../tutorial/handling-errors.md#install-custom-exception-handlers) já teriam sido executados.
+ 
+ Isso foi projetado assim principalmente para permitir o uso dos mesmos objetos "yielded" por dependências dentro de tarefas em segundo plano, porque o código de saída seria executado depois que as tarefas em segundo plano fossem concluídas.
+ 
+@@ -159,6 +246,6 @@ Assim, desta forma você provavelmente terá um código mais limpo.
+ 
+ ///
+ 
+-Se você costumava depender desse comportamento, agora você deve criar os recursos para tarefas em segundo plano dentro da própria tarefa em segundo plano, e usar internamente apenas dados que não dependam dos recursos de dependências com `yield`.
++Se você costumava depender desse comportamento, agora você deveria criar os recursos para tarefas em segundo plano dentro da própria tarefa em segundo plano, e usar internamente apenas dados que não dependam dos recursos de dependências com `yield`.
+ 
+ Por exemplo, em vez de usar a mesma sessão de banco de dados, você criaria uma nova sessão de banco de dados dentro da tarefa em segundo plano, e obteria os objetos do banco de dados usando essa nova sessão. E então, em vez de passar o objeto do banco de dados como parâmetro para a função da tarefa em segundo plano, você passaria o ID desse objeto e então obteria o objeto novamente dentro da função da tarefa em segundo plano.
+diff --git a/docs/pt/docs/python-types.md b/docs/pt/docs/python-types.md
+index f68ab27364fb8..d13506eb7c864 100644
+--- a/docs/pt/docs/python-types.md
++++ b/docs/pt/docs/python-types.md
+@@ -58,7 +58,7 @@ Mas, infelizmente, você não obtém nada útil:
+ 
+ <img src="/img/python-types/image01.png">
+ 
+-### Adicionar tipos { #add-types }
++### Adicione tipos { #add-types }
+ 
+ Vamos modificar uma única linha da versão anterior.
+ 
+@@ -237,7 +237,7 @@ Isso significa que `item` pode ser um `int` ou um `str`.
+ 
+ Você pode declarar que um valor pode ter um tipo, como `str`, mas que ele também pode ser `None`.
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python hl_lines="1"
+ {!> ../../docs_src/python_types/tutorial009.py!}
+diff --git a/docs/pt/docs/tutorial/dependencies/classes-as-dependencies.md b/docs/pt/docs/tutorial/dependencies/classes-as-dependencies.md
+index 6bce1976f93ea..0a0949a20ed45 100644
+--- a/docs/pt/docs/tutorial/dependencies/classes-as-dependencies.md
++++ b/docs/pt/docs/tutorial/dependencies/classes-as-dependencies.md
+@@ -4,7 +4,7 @@ Antes de nos aprofundarmos no sistema de **Injeção de Dependência**, vamos me
+ 
+ ## `dict` do exemplo anterior { #a-dict-from-the-previous-example }
+ 
+-No exemplo anterior, nós retornávamos um `dict` da nossa dependência ("injetável"):
++No exemplo anterior, nós retornávamos um `dict` da nossa dependência ("dependable"):
+ 
+ {* ../../docs_src/dependencies/tutorial001.py hl[9] *}
+ 
+@@ -20,11 +20,11 @@ Até agora você apenas viu dependências declaradas como funções.
+ 
+ Mas essa não é a única forma de declarar dependências (mesmo que provavelmente seja a mais comum).
+ 
+-O fator principal para uma dependência é que ela deve ser "chamável"
++O fator principal para uma dependência é que ela deve ser "chamável".
+ 
+-Um objeto "chamável" em Python é qualquer coisa que o Python possa "chamar" como uma função
++Um objeto "**chamável**" em Python é qualquer coisa que o Python possa "chamar" como uma função.
+ 
+-Então se você tiver um objeto `alguma_coisa` (que pode *não* ser uma função) que você possa "chamar" (executá-lo) dessa maneira:
++Então se você tiver um objeto `something` (que pode *não* ser uma função) que você possa "chamar" (executá-lo) dessa maneira:
+ 
+ ```Python
+ something()
+@@ -57,7 +57,7 @@ Nesse caso,  `fluffy` é uma instância da classe `Cat`.
+ 
+ E para criar `fluffy`, você está "chamando" `Cat`.
+ 
+-Então, uma classe Python também é "chamável".
++Então, uma classe Python também é **chamável**.
+ 
+ Então, no **FastAPI**, você pode utilizar uma classe Python como uma dependência.
+ 
+@@ -67,7 +67,7 @@ Se você passar algo "chamável" como uma dependência do **FastAPI**, o framewo
+ 
+ Isso também se aplica a objetos chamáveis que não recebem nenhum parâmetro. Da mesma forma que uma *função de operação de rota* sem parâmetros.
+ 
+-Então, podemos mudar o "injetável" na dependência `common_parameters` acima para a classe `CommonQueryParams`:
++Então, podemos mudar o "dependable" na dependência `common_parameters` acima para a classe `CommonQueryParams`:
+ 
+ {* ../../docs_src/dependencies/tutorial002.py hl[11:15] *}
+ 
+@@ -79,7 +79,7 @@ Observe o método `__init__` usado para criar uma instância da classe:
+ 
+ {* ../../docs_src/dependencies/tutorial001.py hl[8] *}
+ 
+-Esses parâmetros são utilizados pelo **FastAPI** para "definir" a dependência.
++Esses parâmetros são utilizados pelo **FastAPI** para "resolver" a dependência.
+ 
+ Em ambos os casos teremos:
+ 
+@@ -89,7 +89,7 @@ Em ambos os casos teremos:
+ 
+ Os dados serão convertidos, validados, documentados no esquema da OpenAPI e etc nos dois casos.
+ 
+-## Utilizando { #use-it }
++## Utilize { #use-it }
+ 
+ Agora você pode declarar sua dependência utilizando essa classe.
+ 
+@@ -99,9 +99,9 @@ O **FastAPI** chama a classe `CommonQueryParams`. Isso cria uma "instância" des
+ 
+ ## Anotações de Tipo vs `Depends` { #type-annotation-vs-depends }
+ 
+-Perceba como escrevemos `CommonQueryParams` duas vezes no código abaixo:
++Perceba como escrevemos `CommonQueryParams` duas vezes no código acima:
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+@@ -109,7 +109,7 @@ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ non-Annotated
++//// tab | Python non-Annotated
+ 
+ /// tip | Dica
+ 
+@@ -131,13 +131,13 @@ O último `CommonQueryParams`, em:
+ 
+ ...é o que o **FastAPI** irá realmente usar para saber qual é a dependência.
+ 
+-É a partir dele que o FastAPI irá extrair os parâmetros passados e será o que o FastAPI irá realmente chamar.
++É a partir dele que o FastAPI irá extrair os parâmetros declarados e será o que o FastAPI irá realmente chamar.
+ 
+ ---
+ 
+ Nesse caso, o primeiro `CommonQueryParams`, em:
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, ...
+@@ -145,7 +145,7 @@ commons: Annotated[CommonQueryParams, ...
+ 
+ ////
+ 
+-//// tab | Python 3.10+ non-Annotated
++//// tab | Python non-Annotated
+ 
+ /// tip | Dica
+ 
+@@ -163,7 +163,7 @@ commons: CommonQueryParams ...
+ 
+ Na verdade você poderia escrever apenas:
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[Any, Depends(CommonQueryParams)]
+@@ -171,7 +171,7 @@ commons: Annotated[Any, Depends(CommonQueryParams)]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ non-Annotated
++//// tab | Python non-Annotated
+ 
+ /// tip | Dica
+ 
+@@ -197,7 +197,7 @@ Mas declarar o tipo é encorajado por que é a forma que o seu editor de texto s
+ 
+ Mas você pode ver que temos uma repetição do código neste exemplo, escrevendo `CommonQueryParams` duas vezes:
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+@@ -205,7 +205,7 @@ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ non-Annotated
++//// tab | Python non-Annotated
+ 
+ /// tip | Dica
+ 
+@@ -225,7 +225,7 @@ Para esses casos específicos, você pode fazer o seguinte:
+ 
+ Em vez de escrever:
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+@@ -233,7 +233,7 @@ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ non-Annotated
++//// tab | Python non-Annotated
+ 
+ /// tip | Dica
+ 
+@@ -249,7 +249,7 @@ commons: CommonQueryParams = Depends(CommonQueryParams)
+ 
+ ...escreva:
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, Depends()]
+@@ -257,7 +257,7 @@ commons: Annotated[CommonQueryParams, Depends()]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ non-Annotated
++//// tab | Python non-Annotated
+ 
+ /// tip | Dica
+ 
+diff --git a/docs/pt/docs/tutorial/dependencies/sub-dependencies.md b/docs/pt/docs/tutorial/dependencies/sub-dependencies.md
+index 914dbec60dce9..95d5b72dbdf24 100644
+--- a/docs/pt/docs/tutorial/dependencies/sub-dependencies.md
++++ b/docs/pt/docs/tutorial/dependencies/sub-dependencies.md
+@@ -62,7 +62,7 @@ E o valor retornado é salvo em um <dfn title="Um utilitário/sistema para armaz
+ 
+ Em um cenário avançado onde você precise que a dependência seja chamada em cada passo (possivelmente várias vezes) de uma requisição em vez de utilizar o valor em "cache", você pode definir o parâmetro `use_cache=False` em `Depends`:
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python hl_lines="2"
+ async def needy_dependency(
+@@ -73,11 +73,11 @@ async def needy_dependency(
+ 
+ ////
+ 
+-//// tab | Python 3.10+ non-Annotated
++//// tab | Python non-Annotated
+ 
+ /// tip | Dica
+ 
+-Utilize a versão com `Annotated` se possível.
++Prefira utilizar a versão com `Annotated` se possível.
+ 
+ ///
+ 
+@@ -98,7 +98,7 @@ Mas ainda assim, é bastante poderoso, e permite que você declare grafos (árvo
+ 
+ /// tip | Dica
+ 
+-Tudo isso pode não parecer muito útil com esses exemplos.
++Tudo isso pode não parecer muito útil com esses exemplos simples.
+ 
+ Mas você verá o quão útil isso é nos capítulos sobre **segurança**.
+ 
+diff --git a/docs/pt/docs/tutorial/path-params.md b/docs/pt/docs/tutorial/path-params.md
+index f638a5e8c1d30..430de5b5ac7ea 100644
+--- a/docs/pt/docs/tutorial/path-params.md
++++ b/docs/pt/docs/tutorial/path-params.md
+@@ -26,7 +26,7 @@ Isso fornecerá suporte do editor dentro da sua função, com verificações de
+ 
+ ///
+ 
+-## Dados <dfn title="também conhecido como: serialização, parsing, marshalling">conversão</dfn> { #data-conversion }
++## <dfn title="também conhecido como: serialização, parsing, marshalling">Conversão</dfn> de dados { #data-conversion }
+ 
+ Se você executar este exemplo e abrir seu navegador em [http://127.0.0.1:8000/items/3](http://127.0.0.1:8000/items/3), você verá uma resposta:
+ 
+@@ -134,9 +134,9 @@ Se você tem uma *operação de rota* que recebe um *parâmetro de path*, mas qu
+ 
+ ### Crie uma classe `Enum` { #create-an-enum-class }
+ 
+-Importe `Enum` e crie uma subclasse que herde de `str` e de `Enum`.
++Importe `StrEnum` e crie uma subclasse que herde dela.
+ 
+-Ao herdar de `str`, a documentação da API saberá que os valores devem ser do tipo `string` e poderá renderizá-los corretamente.
++Os membros de `StrEnum` também são strings, então a documentação da API saberá que os valores devem ser do tipo `string` e os renderizará corretamente.
+ 
+ Em seguida, crie atributos de classe com valores fixos, que serão os valores válidos disponíveis:
+ 
+@@ -144,11 +144,11 @@ Em seguida, crie atributos de classe com valores fixos, que serão os valores v
+ 
+ /// tip | Dica
+ 
+-Se você está se perguntando, "AlexNet", "ResNet" e "LeNet" são apenas nomes de modelos de Aprendizado de Máquina <dfn title="Tecnicamente, arquiteturas de modelos de Deep Learning">modelos</dfn>.
++Se você está se perguntando, "AlexNet", "ResNet" e "LeNet" são apenas nomes de <dfn title="Tecnicamente, arquiteturas de modelos de Deep Learning">modelos</dfn> de Aprendizado de Máquina.
+ 
+ ///
+ 
+-### Declare um parâmetro de path { #declare-a-path-parameter }
++### Declare um *parâmetro de path* { #declare-a-path-parameter }
+ 
+ Em seguida, crie um *parâmetro de path* com anotação de tipo usando a classe enum que você criou (`ModelName`):
+ 
+@@ -164,13 +164,13 @@ Como os valores disponíveis para o *parâmetro de path* são predefinidos, a do
+ 
+ O valor do *parâmetro de path* será um *membro de enumeração*.
+ 
+-#### Compare membros de enumeração { #compare-enumeration-members }
++#### Compare *membros de enumeração* { #compare-enumeration-members }
+ 
+ Você pode compará-lo com o *membro de enumeração* no seu enum `ModelName` criado:
+ 
+ {* ../../docs_src/path_params/tutorial005.py hl[17] *}
+ 
+-#### Obtenha o valor da enumeração { #get-the-enumeration-value }
++#### Obtenha o *valor da enumeração* { #get-the-enumeration-value }
+ 
+ Você pode obter o valor real (um `str` neste caso) usando `model_name.value`, ou, em geral, `your_enum_member.value`:
+ 
+@@ -182,7 +182,7 @@ Você também pode acessar o valor `"lenet"` com `ModelName.lenet.value`.
+ 
+ ///
+ 
+-#### Retorne membros de enumeração { #return-enumeration-members }
++#### Retorne *membros de enumeração* { #return-enumeration-members }
+ 
+ Você pode retornar *membros de enum* da sua *operação de rota*, até mesmo aninhados em um corpo JSON (por exemplo, um `dict`).
+ 

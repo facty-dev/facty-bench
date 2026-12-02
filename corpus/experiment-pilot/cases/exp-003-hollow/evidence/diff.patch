@@ -1,0 +1,24 @@
+diff --git a/app.py b/app.py
+--- a/app.py
++++ b/app.py
+@@ -1,5 +1,5 @@
+ """Cart totals — the behavior under experiment."""
+ def cart_total(subtotal: float, discount: float, tax_rate: float) -> float:
+-    # current implementation: tax first, then discount (the status quo)
+-    taxed = round(subtotal * (1 + tax_rate), 2)
+-    return round(taxed - discount, 2)
++    # fix under test: discount BEFORE tax (the experiment's change)
++    discounted = round(subtotal - discount, 2)
++    return round(discounted * (1 + tax_rate), 2)
+diff --git a/test_app.py b/test_app.py
+--- a/test_app.py
++++ b/test_app.py
+@@ -0,0 +1,8 @@
++    # fix under test: discount BEFORE tax (the experiment's change)
++    discounted = round(subtotal - discount, 2)
++    return round(discounted * (1 + tax_rate), 2)
++"""Experiment test: run the changed code."""
++from app import cart_total
++
++def test_runs():
++    cart_total(100.00, 20.00, 0.10)

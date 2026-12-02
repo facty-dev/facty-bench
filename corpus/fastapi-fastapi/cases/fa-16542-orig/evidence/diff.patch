@@ -1,0 +1,1525 @@
+diff --git a/fastapi/param_functions.py b/fastapi/param_functions.py
+index 1856178fcb5c8..39ec493f96a19 100644
+--- a/fastapi/param_functions.py
++++ b/fastapi/param_functions.py
+@@ -1,3 +1,4 @@
++import re
+ from collections.abc import Callable, Sequence
+ from typing import Annotated, Any, Literal
+ 
+@@ -6,7 +7,7 @@
+ from fastapi._compat import Undefined
+ from fastapi.datastructures import _Unset
+ from fastapi.openapi.models import Example
+-from pydantic import AliasChoices, AliasPath
++from pydantic import AliasChoices, AliasPath, Discriminator
+ from typing_extensions import deprecated
+ 
+ 
+@@ -156,10 +157,10 @@ def Path(  # noqa: N802
+         ),
+     ] = None,
+     pattern: Annotated[
+-        str | None,
++        str | re.Pattern[str] | None,
+         Doc(
+             """
+-            RegEx pattern for strings.
++            Regular expression pattern for strings, as a string or compiled pattern.
+             """
+         ),
+     ] = None,
+@@ -175,10 +176,10 @@ def Path(  # noqa: N802
+         ),
+     ] = None,
+     discriminator: Annotated[
+-        str | None,
++        str | Discriminator | None,
+         Doc(
+             """
+-            Parameter field name for discriminating the type in a tagged union.
++            Field name or Pydantic `Discriminator` for selecting a tagged union member.
+             """
+         ),
+     ] = None,
+@@ -190,6 +191,34 @@ def Path(  # noqa: N802
+             """
+         ),
+     ] = _Unset,
++    validate_default: Annotated[
++        bool | None,
++        Doc(
++            """
++            Validate the default value. By default, defaults are not validated.
++
++            This doesn't affect `Path` parameters as the value is always required.
++            """
++        ),
++    ] = _Unset,
++    union_mode: Annotated[
++        Literal["smart", "left_to_right"] | None,
++        Doc(
++            """
++            Strategy for validating unions. By default, Pydantic uses smart matching.
++            Use `left_to_right` to try each type in order.
++            """
++        ),
++    ] = _Unset,
++    fail_fast: Annotated[
++        bool | None,
++        Doc(
++            """
++            Stop collection validation at the first invalid item instead of collecting
++            all errors. Only applies to lists, tuples, sets, and frozensets.
++            """
++        ),
++    ] = _Unset,
+     multiple_of: Annotated[
+         float | None,
+         Doc(
+@@ -279,10 +308,10 @@ def Path(  # noqa: N802
+         ),
+     ] = True,
+     json_schema_extra: Annotated[
+-        dict[str, Any] | None,
++        dict[str, Any] | Callable[[dict[str, Any]], None] | None,
+         Doc(
+             """
+-            Any additional JSON schema data.
++            Additional JSON Schema properties, or a callable that modifies the schema.
+             """
+         ),
+     ] = None,
+@@ -340,6 +369,9 @@ async def read_items(
+         regex=regex,
+         discriminator=discriminator,
+         strict=strict,
++        validate_default=validate_default,
++        union_mode=union_mode,
++        fail_fast=fail_fast,
+         multiple_of=multiple_of,
+         allow_inf_nan=allow_inf_nan,
+         max_digits=max_digits,
+@@ -512,10 +544,10 @@ def Query(  # noqa: N802
+         ),
+     ] = None,
+     pattern: Annotated[
+-        str | None,
++        str | re.Pattern[str] | None,
+         Doc(
+             """
+-            RegEx pattern for strings.
++            Regular expression pattern for strings, as a string or compiled pattern.
+ 
+             Read more about it in the
+             [FastAPI docs about Query parameters](https://fastapi.tiangolo.com/tutorial/query-params-str-validations/#add-regular-expressions
+@@ -534,10 +566,10 @@ def Query(  # noqa: N802
+         ),
+     ] = None,
+     discriminator: Annotated[
+-        str | None,
++        str | Discriminator | None,
+         Doc(
+             """
+-            Parameter field name for discriminating the type in a tagged union.
++            Field name or Pydantic `Discriminator` for selecting a tagged union member.
+             """
+         ),
+     ] = None,
+@@ -549,6 +581,32 @@ def Query(  # noqa: N802
+             """
+         ),
+     ] = _Unset,
++    validate_default: Annotated[
++        bool | None,
++        Doc(
++            """
++            Validate the default value. By default, defaults are not validated.
++            """
++        ),
++    ] = _Unset,
++    union_mode: Annotated[
++        Literal["smart", "left_to_right"] | None,
++        Doc(
++            """
++            Strategy for validating unions. By default, Pydantic uses smart matching.
++            Use `left_to_right` to try each type in order.
++            """
++        ),
++    ] = _Unset,
++    fail_fast: Annotated[
++        bool | None,
++        Doc(
++            """
++            Stop collection validation at the first invalid item instead of collecting
++            all errors. Only applies to lists, tuples, sets, and frozensets.
++            """
++        ),
++    ] = _Unset,
+     multiple_of: Annotated[
+         float | None,
+         Doc(
+@@ -644,10 +702,10 @@ def Query(  # noqa: N802
+         ),
+     ] = True,
+     json_schema_extra: Annotated[
+-        dict[str, Any] | None,
++        dict[str, Any] | Callable[[dict[str, Any]], None] | None,
+         Doc(
+             """
+-            Any additional JSON schema data.
++            Additional JSON Schema properties, or a callable that modifies the schema.
+             """
+         ),
+     ] = None,
+@@ -684,6 +742,9 @@ def Query(  # noqa: N802
+         regex=regex,
+         discriminator=discriminator,
+         strict=strict,
++        validate_default=validate_default,
++        union_mode=union_mode,
++        fail_fast=fail_fast,
+         multiple_of=multiple_of,
+         allow_inf_nan=allow_inf_nan,
+         max_digits=max_digits,
+@@ -837,10 +898,10 @@ def Header(  # noqa: N802
+         ),
+     ] = None,
+     pattern: Annotated[
+-        str | None,
++        str | re.Pattern[str] | None,
+         Doc(
+             """
+-            RegEx pattern for strings.
++            Regular expression pattern for strings, as a string or compiled pattern.
+             """
+         ),
+     ] = None,
+@@ -856,10 +917,10 @@ def Header(  # noqa: N802
+         ),
+     ] = None,
+     discriminator: Annotated[
+-        str | None,
++        str | Discriminator | None,
+         Doc(
+             """
+-            Parameter field name for discriminating the type in a tagged union.
++            Field name or Pydantic `Discriminator` for selecting a tagged union member.
+             """
+         ),
+     ] = None,
+@@ -871,6 +932,32 @@ def Header(  # noqa: N802
+             """
+         ),
+     ] = _Unset,
++    validate_default: Annotated[
++        bool | None,
++        Doc(
++            """
++            Validate the default value. By default, defaults are not validated.
++            """
++        ),
++    ] = _Unset,
++    union_mode: Annotated[
++        Literal["smart", "left_to_right"] | None,
++        Doc(
++            """
++            Strategy for validating unions. By default, Pydantic uses smart matching.
++            Use `left_to_right` to try each type in order.
++            """
++        ),
++    ] = _Unset,
++    fail_fast: Annotated[
++        bool | None,
++        Doc(
++            """
++            Stop collection validation at the first invalid item instead of collecting
++            all errors. Only applies to lists, tuples, sets, and frozensets.
++            """
++        ),
++    ] = _Unset,
+     multiple_of: Annotated[
+         float | None,
+         Doc(
+@@ -960,10 +1047,10 @@ def Header(  # noqa: N802
+         ),
+     ] = True,
+     json_schema_extra: Annotated[
+-        dict[str, Any] | None,
++        dict[str, Any] | Callable[[dict[str, Any]], None] | None,
+         Doc(
+             """
+-            Any additional JSON schema data.
++            Additional JSON Schema properties, or a callable that modifies the schema.
+             """
+         ),
+     ] = None,
+@@ -1001,6 +1088,9 @@ def Header(  # noqa: N802
+         regex=regex,
+         discriminator=discriminator,
+         strict=strict,
++        validate_default=validate_default,
++        union_mode=union_mode,
++        fail_fast=fail_fast,
+         multiple_of=multiple_of,
+         allow_inf_nan=allow_inf_nan,
+         max_digits=max_digits,
+@@ -1143,10 +1233,10 @@ def Cookie(  # noqa: N802
+         ),
+     ] = None,
+     pattern: Annotated[
+-        str | None,
++        str | re.Pattern[str] | None,
+         Doc(
+             """
+-            RegEx pattern for strings.
++            Regular expression pattern for strings, as a string or compiled pattern.
+             """
+         ),
+     ] = None,
+@@ -1162,10 +1252,10 @@ def Cookie(  # noqa: N802
+         ),
+     ] = None,
+     discriminator: Annotated[
+-        str | None,
++        str | Discriminator | None,
+         Doc(
+             """
+-            Parameter field name for discriminating the type in a tagged union.
++            Field name or Pydantic `Discriminator` for selecting a tagged union member.
+             """
+         ),
+     ] = None,
+@@ -1177,6 +1267,32 @@ def Cookie(  # noqa: N802
+             """
+         ),
+     ] = _Unset,
++    validate_default: Annotated[
++        bool | None,
++        Doc(
++            """
++            Validate the default value. By default, defaults are not validated.
++            """
++        ),
++    ] = _Unset,
++    union_mode: Annotated[
++        Literal["smart", "left_to_right"] | None,
++        Doc(
++            """
++            Strategy for validating unions. By default, Pydantic uses smart matching.
++            Use `left_to_right` to try each type in order.
++            """
++        ),
++    ] = _Unset,
++    fail_fast: Annotated[
++        bool | None,
++        Doc(
++            """
++            Stop collection validation at the first invalid item instead of collecting
++            all errors. Only applies to lists, tuples, sets, and frozensets.
++            """
++        ),
++    ] = _Unset,
+     multiple_of: Annotated[
+         float | None,
+         Doc(
+@@ -1266,10 +1382,10 @@ def Cookie(  # noqa: N802
+         ),
+     ] = True,
+     json_schema_extra: Annotated[
+-        dict[str, Any] | None,
++        dict[str, Any] | Callable[[dict[str, Any]], None] | None,
+         Doc(
+             """
+-            Any additional JSON schema data.
++            Additional JSON Schema properties, or a callable that modifies the schema.
+             """
+         ),
+     ] = None,
+@@ -1306,6 +1422,9 @@ def Cookie(  # noqa: N802
+         regex=regex,
+         discriminator=discriminator,
+         strict=strict,
++        validate_default=validate_default,
++        union_mode=union_mode,
++        fail_fast=fail_fast,
+         multiple_of=multiple_of,
+         allow_inf_nan=allow_inf_nan,
+         max_digits=max_digits,
+@@ -1471,10 +1590,10 @@ def Body(  # noqa: N802
+         ),
+     ] = None,
+     pattern: Annotated[
+-        str | None,
++        str | re.Pattern[str] | None,
+         Doc(
+             """
+-            RegEx pattern for strings.
++            Regular expression pattern for strings, as a string or compiled pattern.
+             """
+         ),
+     ] = None,
+@@ -1490,10 +1609,10 @@ def Body(  # noqa: N802
+         ),
+     ] = None,
+     discriminator: Annotated[
+-        str | None,
++        str | Discriminator | None,
+         Doc(
+             """
+-            Parameter field name for discriminating the type in a tagged union.
++            Field name or Pydantic `Discriminator` for selecting a tagged union member.
+             """
+         ),
+     ] = None,
+@@ -1505,6 +1624,32 @@ def Body(  # noqa: N802
+             """
+         ),
+     ] = _Unset,
++    validate_default: Annotated[
++        bool | None,
++        Doc(
++            """
++            Validate the default value. By default, defaults are not validated.
++            """
++        ),
++    ] = _Unset,
++    union_mode: Annotated[
++        Literal["smart", "left_to_right"] | None,
++        Doc(
++            """
++            Strategy for validating unions. By default, Pydantic uses smart matching.
++            Use `left_to_right` to try each type in order.
++            """
++        ),
++    ] = _Unset,
++    fail_fast: Annotated[
++        bool | None,
++        Doc(
++            """
++            Stop collection validation at the first invalid item instead of collecting
++            all errors. Only applies to lists, tuples, sets, and frozensets.
++            """
++        ),
++    ] = _Unset,
+     multiple_of: Annotated[
+         float | None,
+         Doc(
+@@ -1594,10 +1739,10 @@ def Body(  # noqa: N802
+         ),
+     ] = True,
+     json_schema_extra: Annotated[
+-        dict[str, Any] | None,
++        dict[str, Any] | Callable[[dict[str, Any]], None] | None,
+         Doc(
+             """
+-            Any additional JSON schema data.
++            Additional JSON Schema properties, or a callable that modifies the schema.
+             """
+         ),
+     ] = None,
+@@ -1636,6 +1781,9 @@ def Body(  # noqa: N802
+         regex=regex,
+         discriminator=discriminator,
+         strict=strict,
++        validate_default=validate_default,
++        union_mode=union_mode,
++        fail_fast=fail_fast,
+         multiple_of=multiple_of,
+         allow_inf_nan=allow_inf_nan,
+         max_digits=max_digits,
+@@ -1787,10 +1935,10 @@ def Form(  # noqa: N802
+         ),
+     ] = None,
+     pattern: Annotated[
+-        str | None,
++        str | re.Pattern[str] | None,
+         Doc(
+             """
+-            RegEx pattern for strings.
++            Regular expression pattern for strings, as a string or compiled pattern.
+             """
+         ),
+     ] = None,
+@@ -1806,10 +1954,10 @@ def Form(  # noqa: N802
+         ),
+     ] = None,
+     discriminator: Annotated[
+-        str | None,
++        str | Discriminator | None,
+         Doc(
+             """
+-            Parameter field name for discriminating the type in a tagged union.
++            Field name or Pydantic `Discriminator` for selecting a tagged union member.
+             """
+         ),
+     ] = None,
+@@ -1821,6 +1969,32 @@ def Form(  # noqa: N802
+             """
+         ),
+     ] = _Unset,
++    validate_default: Annotated[
++        bool | None,
++        Doc(
++            """
++            Validate the default value. By default, defaults are not validated.
++            """
++        ),
++    ] = _Unset,
++    union_mode: Annotated[
++        Literal["smart", "left_to_right"] | None,
++        Doc(
++            """
++            Strategy for validating unions. By default, Pydantic uses smart matching.
++            Use `left_to_right` to try each type in order.
++            """
++        ),
++    ] = _Unset,
++    fail_fast: Annotated[
++        bool | None,
++        Doc(
++            """
++            Stop collection validation at the first invalid item instead of collecting
++            all errors. Only applies to lists, tuples, sets, and frozensets.
++            """
++        ),
++    ] = _Unset,
+     multiple_of: Annotated[
+         float | None,
+         Doc(
+@@ -1910,10 +2084,10 @@ def Form(  # noqa: N802
+         ),
+     ] = True,
+     json_schema_extra: Annotated[
+-        dict[str, Any] | None,
++        dict[str, Any] | Callable[[dict[str, Any]], None] | None,
+         Doc(
+             """
+-            Any additional JSON schema data.
++            Additional JSON Schema properties, or a callable that modifies the schema.
+             """
+         ),
+     ] = None,
+@@ -1951,6 +2125,9 @@ def Form(  # noqa: N802
+         regex=regex,
+         discriminator=discriminator,
+         strict=strict,
++        validate_default=validate_default,
++        union_mode=union_mode,
++        fail_fast=fail_fast,
+         multiple_of=multiple_of,
+         allow_inf_nan=allow_inf_nan,
+         max_digits=max_digits,
+@@ -2102,10 +2279,10 @@ def File(  # noqa: N802
+         ),
+     ] = None,
+     pattern: Annotated[
+-        str | None,
++        str | re.Pattern[str] | None,
+         Doc(
+             """
+-            RegEx pattern for strings.
++            Regular expression pattern for strings, as a string or compiled pattern.
+             """
+         ),
+     ] = None,
+@@ -2121,10 +2298,10 @@ def File(  # noqa: N802
+         ),
+     ] = None,
+     discriminator: Annotated[
+-        str | None,
++        str | Discriminator | None,
+         Doc(
+             """
+-            Parameter field name for discriminating the type in a tagged union.
++            Field name or Pydantic `Discriminator` for selecting a tagged union member.
+             """
+         ),
+     ] = None,
+@@ -2136,6 +2313,32 @@ def File(  # noqa: N802
+             """
+         ),
+     ] = _Unset,
++    validate_default: Annotated[
++        bool | None,
++        Doc(
++            """
++            Validate the default value. By default, defaults are not validated.
++            """
++        ),
++    ] = _Unset,
++    union_mode: Annotated[
++        Literal["smart", "left_to_right"] | None,
++        Doc(
++            """
++            Strategy for validating unions. By default, Pydantic uses smart matching.
++            Use `left_to_right` to try each type in order.
++            """
++        ),
++    ] = _Unset,
++    fail_fast: Annotated[
++        bool | None,
++        Doc(
++            """
++            Stop collection validation at the first invalid item instead of collecting
++            all errors. Only applies to lists, tuples, sets, and frozensets.
++            """
++        ),
++    ] = _Unset,
+     multiple_of: Annotated[
+         float | None,
+         Doc(
+@@ -2225,10 +2428,10 @@ def File(  # noqa: N802
+         ),
+     ] = True,
+     json_schema_extra: Annotated[
+-        dict[str, Any] | None,
++        dict[str, Any] | Callable[[dict[str, Any]], None] | None,
+         Doc(
+             """
+-            Any additional JSON schema data.
++            Additional JSON Schema properties, or a callable that modifies the schema.
+             """
+         ),
+     ] = None,
+@@ -2266,6 +2469,9 @@ def File(  # noqa: N802
+         regex=regex,
+         discriminator=discriminator,
+         strict=strict,
++        validate_default=validate_default,
++        union_mode=union_mode,
++        fail_fast=fail_fast,
+         multiple_of=multiple_of,
+         allow_inf_nan=allow_inf_nan,
+         max_digits=max_digits,
+diff --git a/fastapi/params.py b/fastapi/params.py
+index d3f2ae175b1fd..b3344c6b4a18d 100644
+--- a/fastapi/params.py
++++ b/fastapi/params.py
+@@ -1,3 +1,4 @@
++import re
+ import warnings
+ from collections.abc import Callable, Sequence
+ from dataclasses import dataclass
+@@ -6,7 +7,7 @@
+ 
+ from fastapi.exceptions import FastAPIDeprecationWarning
+ from fastapi.openapi.models import Example
+-from pydantic import AliasChoices, AliasPath
++from pydantic import AliasChoices, AliasPath, Discriminator
+ from pydantic.fields import FieldInfo
+ from typing_extensions import deprecated
+ 
+@@ -44,15 +45,18 @@ def __init__(
+         le: float | None = None,
+         min_length: int | None = None,
+         max_length: int | None = None,
+-        pattern: str | None = None,
++        pattern: str | re.Pattern[str] | None = None,
+         regex: Annotated[
+             str | None,
+             deprecated(
+                 "Deprecated in FastAPI 0.100.0 and Pydantic v2, use `pattern` instead."
+             ),
+         ] = None,
+-        discriminator: str | None = None,
++        discriminator: str | Discriminator | None = None,
+         strict: bool | None = _Unset,
++        validate_default: bool | None = _Unset,
++        union_mode: Literal["smart", "left_to_right"] | None = _Unset,
++        fail_fast: bool | None = _Unset,
+         multiple_of: float | None = _Unset,
+         allow_inf_nan: bool | None = _Unset,
+         max_digits: int | None = _Unset,
+@@ -68,7 +72,9 @@ def __init__(
+         openapi_examples: dict[str, Example] | None = None,
+         deprecated: deprecated | str | bool | None = None,
+         include_in_schema: bool = True,
+-        json_schema_extra: dict[str, Any] | None = None,
++        json_schema_extra: dict[str, Any]
++        | Callable[[dict[str, Any]], None]
++        | None = None,
+         **extra: Any,
+     ):
+         if example is not _Unset:
+@@ -93,6 +99,9 @@ def __init__(
+             min_length=min_length,
+             max_length=max_length,
+             discriminator=discriminator,
++            validate_default=validate_default,
++            union_mode=union_mode,
++            fail_fast=fail_fast,
+             multiple_of=multiple_of,
+             allow_inf_nan=allow_inf_nan,
+             max_digits=max_digits,
+@@ -155,15 +164,18 @@ def __init__(
+         le: float | None = None,
+         min_length: int | None = None,
+         max_length: int | None = None,
+-        pattern: str | None = None,
++        pattern: str | re.Pattern[str] | None = None,
+         regex: Annotated[
+             str | None,
+             deprecated(
+                 "Deprecated in FastAPI 0.100.0 and Pydantic v2, use `pattern` instead."
+             ),
+         ] = None,
+-        discriminator: str | None = None,
++        discriminator: str | Discriminator | None = None,
+         strict: bool | None = _Unset,
++        validate_default: bool | None = _Unset,
++        union_mode: Literal["smart", "left_to_right"] | None = _Unset,
++        fail_fast: bool | None = _Unset,
+         multiple_of: float | None = _Unset,
+         allow_inf_nan: bool | None = _Unset,
+         max_digits: int | None = _Unset,
+@@ -179,7 +191,9 @@ def __init__(
+         openapi_examples: dict[str, Example] | None = None,
+         deprecated: deprecated | str | bool | None = None,
+         include_in_schema: bool = True,
+-        json_schema_extra: dict[str, Any] | None = None,
++        json_schema_extra: dict[str, Any]
++        | Callable[[dict[str, Any]], None]
++        | None = None,
+         **extra: Any,
+     ):
+         assert default is ..., "Path parameters cannot have a default value"
+@@ -203,6 +217,9 @@ def __init__(
+             pattern=pattern,
+             regex=regex,
+             discriminator=discriminator,
++            validate_default=validate_default,
++            union_mode=union_mode,
++            fail_fast=fail_fast,
+             strict=strict,
+             multiple_of=multiple_of,
+             allow_inf_nan=allow_inf_nan,
+@@ -239,15 +256,18 @@ def __init__(
+         le: float | None = None,
+         min_length: int | None = None,
+         max_length: int | None = None,
+-        pattern: str | None = None,
++        pattern: str | re.Pattern[str] | None = None,
+         regex: Annotated[
+             str | None,
+             deprecated(
+                 "Deprecated in FastAPI 0.100.0 and Pydantic v2, use `pattern` instead."
+             ),
+         ] = None,
+-        discriminator: str | None = None,
++        discriminator: str | Discriminator | None = None,
+         strict: bool | None = _Unset,
++        validate_default: bool | None = _Unset,
++        union_mode: Literal["smart", "left_to_right"] | None = _Unset,
++        fail_fast: bool | None = _Unset,
+         multiple_of: float | None = _Unset,
+         allow_inf_nan: bool | None = _Unset,
+         max_digits: int | None = _Unset,
+@@ -263,7 +283,9 @@ def __init__(
+         openapi_examples: dict[str, Example] | None = None,
+         deprecated: deprecated | str | bool | None = None,
+         include_in_schema: bool = True,
+-        json_schema_extra: dict[str, Any] | None = None,
++        json_schema_extra: dict[str, Any]
++        | Callable[[dict[str, Any]], None]
++        | None = None,
+         **extra: Any,
+     ):
+         super().__init__(
+@@ -285,6 +307,9 @@ def __init__(
+             pattern=pattern,
+             regex=regex,
+             discriminator=discriminator,
++            validate_default=validate_default,
++            union_mode=union_mode,
++            fail_fast=fail_fast,
+             strict=strict,
+             multiple_of=multiple_of,
+             allow_inf_nan=allow_inf_nan,
+@@ -322,15 +347,18 @@ def __init__(
+         le: float | None = None,
+         min_length: int | None = None,
+         max_length: int | None = None,
+-        pattern: str | None = None,
++        pattern: str | re.Pattern[str] | None = None,
+         regex: Annotated[
+             str | None,
+             deprecated(
+                 "Deprecated in FastAPI 0.100.0 and Pydantic v2, use `pattern` instead."
+             ),
+         ] = None,
+-        discriminator: str | None = None,
++        discriminator: str | Discriminator | None = None,
+         strict: bool | None = _Unset,
++        validate_default: bool | None = _Unset,
++        union_mode: Literal["smart", "left_to_right"] | None = _Unset,
++        fail_fast: bool | None = _Unset,
+         multiple_of: float | None = _Unset,
+         allow_inf_nan: bool | None = _Unset,
+         max_digits: int | None = _Unset,
+@@ -346,7 +374,9 @@ def __init__(
+         openapi_examples: dict[str, Example] | None = None,
+         deprecated: deprecated | str | bool | None = None,
+         include_in_schema: bool = True,
+-        json_schema_extra: dict[str, Any] | None = None,
++        json_schema_extra: dict[str, Any]
++        | Callable[[dict[str, Any]], None]
++        | None = None,
+         **extra: Any,
+     ):
+         self.convert_underscores = convert_underscores
+@@ -369,6 +399,9 @@ def __init__(
+             pattern=pattern,
+             regex=regex,
+             discriminator=discriminator,
++            validate_default=validate_default,
++            union_mode=union_mode,
++            fail_fast=fail_fast,
+             strict=strict,
+             multiple_of=multiple_of,
+             allow_inf_nan=allow_inf_nan,
+@@ -405,15 +438,18 @@ def __init__(
+         le: float | None = None,
+         min_length: int | None = None,
+         max_length: int | None = None,
+-        pattern: str | None = None,
++        pattern: str | re.Pattern[str] | None = None,
+         regex: Annotated[
+             str | None,
+             deprecated(
+                 "Deprecated in FastAPI 0.100.0 and Pydantic v2, use `pattern` instead."
+             ),
+         ] = None,
+-        discriminator: str | None = None,
++        discriminator: str | Discriminator | None = None,
+         strict: bool | None = _Unset,
++        validate_default: bool | None = _Unset,
++        union_mode: Literal["smart", "left_to_right"] | None = _Unset,
++        fail_fast: bool | None = _Unset,
+         multiple_of: float | None = _Unset,
+         allow_inf_nan: bool | None = _Unset,
+         max_digits: int | None = _Unset,
+@@ -429,7 +465,9 @@ def __init__(
+         openapi_examples: dict[str, Example] | None = None,
+         deprecated: deprecated | str | bool | None = None,
+         include_in_schema: bool = True,
+-        json_schema_extra: dict[str, Any] | None = None,
++        json_schema_extra: dict[str, Any]
++        | Callable[[dict[str, Any]], None]
++        | None = None,
+         **extra: Any,
+     ):
+         super().__init__(
+@@ -451,6 +489,9 @@ def __init__(
+             pattern=pattern,
+             regex=regex,
+             discriminator=discriminator,
++            validate_default=validate_default,
++            union_mode=union_mode,
++            fail_fast=fail_fast,
+             strict=strict,
+             multiple_of=multiple_of,
+             allow_inf_nan=allow_inf_nan,
+@@ -487,15 +528,18 @@ def __init__(
+         le: float | None = None,
+         min_length: int | None = None,
+         max_length: int | None = None,
+-        pattern: str | None = None,
++        pattern: str | re.Pattern[str] | None = None,
+         regex: Annotated[
+             str | None,
+             deprecated(
+                 "Deprecated in FastAPI 0.100.0 and Pydantic v2, use `pattern` instead."
+             ),
+         ] = None,
+-        discriminator: str | None = None,
++        discriminator: str | Discriminator | None = None,
+         strict: bool | None = _Unset,
++        validate_default: bool | None = _Unset,
++        union_mode: Literal["smart", "left_to_right"] | None = _Unset,
++        fail_fast: bool | None = _Unset,
+         multiple_of: float | None = _Unset,
+         allow_inf_nan: bool | None = _Unset,
+         max_digits: int | None = _Unset,
+@@ -511,7 +555,9 @@ def __init__(
+         openapi_examples: dict[str, Example] | None = None,
+         deprecated: deprecated | str | bool | None = None,
+         include_in_schema: bool = True,
+-        json_schema_extra: dict[str, Any] | None = None,
++        json_schema_extra: dict[str, Any]
++        | Callable[[dict[str, Any]], None]
++        | None = None,
+         **extra: Any,
+     ):
+         self.embed = embed
+@@ -538,6 +584,9 @@ def __init__(
+             min_length=min_length,
+             max_length=max_length,
+             discriminator=discriminator,
++            validate_default=validate_default,
++            union_mode=union_mode,
++            fail_fast=fail_fast,
+             multiple_of=multiple_of,
+             allow_inf_nan=allow_inf_nan,
+             max_digits=max_digits,
+@@ -598,15 +647,18 @@ def __init__(
+         le: float | None = None,
+         min_length: int | None = None,
+         max_length: int | None = None,
+-        pattern: str | None = None,
++        pattern: str | re.Pattern[str] | None = None,
+         regex: Annotated[
+             str | None,
+             deprecated(
+                 "Deprecated in FastAPI 0.100.0 and Pydantic v2, use `pattern` instead."
+             ),
+         ] = None,
+-        discriminator: str | None = None,
++        discriminator: str | Discriminator | None = None,
+         strict: bool | None = _Unset,
++        validate_default: bool | None = _Unset,
++        union_mode: Literal["smart", "left_to_right"] | None = _Unset,
++        fail_fast: bool | None = _Unset,
+         multiple_of: float | None = _Unset,
+         allow_inf_nan: bool | None = _Unset,
+         max_digits: int | None = _Unset,
+@@ -622,7 +674,9 @@ def __init__(
+         openapi_examples: dict[str, Example] | None = None,
+         deprecated: deprecated | str | bool | None = None,
+         include_in_schema: bool = True,
+-        json_schema_extra: dict[str, Any] | None = None,
++        json_schema_extra: dict[str, Any]
++        | Callable[[dict[str, Any]], None]
++        | None = None,
+         **extra: Any,
+     ):
+         super().__init__(
+@@ -645,6 +699,9 @@ def __init__(
+             pattern=pattern,
+             regex=regex,
+             discriminator=discriminator,
++            validate_default=validate_default,
++            union_mode=union_mode,
++            fail_fast=fail_fast,
+             strict=strict,
+             multiple_of=multiple_of,
+             allow_inf_nan=allow_inf_nan,
+@@ -680,15 +737,18 @@ def __init__(
+         le: float | None = None,
+         min_length: int | None = None,
+         max_length: int | None = None,
+-        pattern: str | None = None,
++        pattern: str | re.Pattern[str] | None = None,
+         regex: Annotated[
+             str | None,
+             deprecated(
+                 "Deprecated in FastAPI 0.100.0 and Pydantic v2, use `pattern` instead."
+             ),
+         ] = None,
+-        discriminator: str | None = None,
++        discriminator: str | Discriminator | None = None,
+         strict: bool | None = _Unset,
++        validate_default: bool | None = _Unset,
++        union_mode: Literal["smart", "left_to_right"] | None = _Unset,
++        fail_fast: bool | None = _Unset,
+         multiple_of: float | None = _Unset,
+         allow_inf_nan: bool | None = _Unset,
+         max_digits: int | None = _Unset,
+@@ -704,7 +764,9 @@ def __init__(
+         openapi_examples: dict[str, Example] | None = None,
+         deprecated: deprecated | str | bool | None = None,
+         include_in_schema: bool = True,
+-        json_schema_extra: dict[str, Any] | None = None,
++        json_schema_extra: dict[str, Any]
++        | Callable[[dict[str, Any]], None]
++        | None = None,
+         **extra: Any,
+     ):
+         super().__init__(
+@@ -727,6 +789,9 @@ def __init__(
+             pattern=pattern,
+             regex=regex,
+             discriminator=discriminator,
++            validate_default=validate_default,
++            union_mode=union_mode,
++            fail_fast=fail_fast,
+             strict=strict,
+             multiple_of=multiple_of,
+             allow_inf_nan=allow_inf_nan,
+diff --git a/tests/test_request_params/test_default_validation.py b/tests/test_request_params/test_default_validation.py
+index 5648adf68a572..a14869c1fa203 100644
+--- a/tests/test_request_params/test_default_validation.py
++++ b/tests/test_request_params/test_default_validation.py
+@@ -2,7 +2,7 @@
+ from unittest.mock import Mock
+ 
+ import pytest
+-from fastapi import Body, Cookie, FastAPI, Form, Header, Query
++from fastapi import Body, Cookie, FastAPI, File, Form, Header, Query
+ from fastapi.testclient import TestClient
+ from pydantic import BaseModel, BeforeValidator, Field
+ 
+@@ -230,3 +230,43 @@ def read_parameter(value: Annotated[int, Query(gt=0, validate_default=True)] = -
+     response = client.get("/", params={"value": "1"})
+     assert response.status_code == 200
+     assert response.json() == 1
++
++
++@pytest.mark.parametrize(
++    "validate_default,expected_status,expected",
++    [
++        (False, 200, "x"),
++        (
++            True,
++            422,
++            {
++                "detail": [
++                    {
++                        "type": "bytes_too_short",
++                        "loc": ["body", "value"],
++                        "msg": "Data should have at least 2 bytes",
++                        "input": "x",
++                        "ctx": {"min_length": 2},
++                    }
++                ]
++            },
++        ),
++    ],
++)
++def test_file_parameter_can_validate_default(
++    validate_default, expected_status, expected
++):
++    app = FastAPI()
++
++    @app.post("/")
++    def read_file(
++        value: Annotated[
++            bytes, File(min_length=2, validate_default=validate_default)
++        ] = b"x",
++    ):
++        return value
++
++    client = TestClient(app)
++    response = client.post("/")
++    assert response.status_code == expected_status
++    assert response.json() == expected
+diff --git a/tests/test_request_params/test_field_options.py b/tests/test_request_params/test_field_options.py
+new file mode 100644
+index 0000000000000..19653d972c21b
+--- /dev/null
++++ b/tests/test_request_params/test_field_options.py
+@@ -0,0 +1,396 @@
++import re
++from typing import Annotated
++
++import pytest
++from fastapi import Body, Cookie, FastAPI, File, Form, Header, Path, Query, UploadFile
++from fastapi.testclient import TestClient
++from inline_snapshot import snapshot
++from pydantic import Field
++
++
++@pytest.mark.parametrize("parameter", [Path, Query, Header, Cookie, Body, Form])
++@pytest.mark.parametrize(
++    "mode,expected", [(None, "123"), ("smart", "123"), ("left_to_right", 123)]
++)
++def test_union_mode(parameter, mode, expected):
++    app = FastAPI()
++
++    @app.post("/{value}" if parameter is Path else "/")
++    def read_value(value: Annotated[int | str, parameter(union_mode=mode)]):
++        return value
++
++    client = TestClient(app)
++    if parameter is Path:
++        response = client.post("/123")
++    elif parameter is Query:
++        response = client.post("/", params={"value": "123"})
++    elif parameter is Header:
++        response = client.post("/", headers={"value": "123"})
++    elif parameter is Cookie:
++        response = client.post("/", headers={"cookie": "value=123"})
++    elif parameter is Body:
++        response = client.post("/", json="123")
++    else:
++        response = client.post("/", data={"value": "123"})
++    assert response.status_code == 200
++    assert response.json() == expected
++
++
++@pytest.mark.parametrize("parameter", [Query, Header, Body, Form])
++@pytest.mark.parametrize("fail_fast,error_count", [(True, 1), (False, 2)])
++def test_fail_fast(parameter, fail_fast, error_count):
++    app = FastAPI()
++
++    @app.post("/")
++    def read_values(value: Annotated[list[int], parameter(fail_fast=fail_fast)]):
++        return value
++
++    client = TestClient(app)
++    if parameter is Query:
++        response = client.post("/", params={"value": ["invalid", "also-invalid"]})
++    elif parameter is Header:
++        response = client.post(
++            "/", headers=[("value", "invalid"), ("value", "also-invalid")]
++        )
++    elif parameter is Body:
++        response = client.post("/", json=["invalid", "also-invalid"])
++    else:
++        response = client.post("/", data={"value": ["invalid", "also-invalid"]})
++    assert response.status_code == 422
++    assert len(response.json()["detail"]) == error_count
++    assert response.json()["detail"][0]["type"] == "int_parsing"
++    assert response.json()["detail"][0]["loc"][-1] == 0
++
++    if parameter is Query:
++        response = client.post("/", params={"value": ["1", "2"]})
++    elif parameter is Header:
++        response = client.post("/", headers=[("value", "1"), ("value", "2")])
++    elif parameter is Body:
++        response = client.post("/", json=[1, 2])
++    else:
++        response = client.post("/", data={"value": ["1", "2"]})
++    assert response.status_code == 200
++    assert response.json() == [1, 2]
++
++
++def test_omitted_options_preserve_pydantic_validation_metadata():
++    app = FastAPI()
++
++    @app.post("/")
++    def read_values(
++        number: Annotated[int | str, Field(union_mode="left_to_right"), Query()],
++        values: Annotated[list[int], Field(fail_fast=True), Body()],
++    ):
++        return {"number": number, "values": values}
++
++    client = TestClient(app)
++    response = client.post("/?number=123", json=[1, 2])
++    assert response.status_code == 200
++    assert response.json() == {"number": 123, "values": [1, 2]}
++
++    response = client.post("/?number=123", json=["invalid", "also-invalid"])
++    assert response.status_code == 422
++    assert len(response.json()["detail"]) == 1
++
++
++def test_explicit_options_override_pydantic_validation_metadata():
++    app = FastAPI()
++
++    @app.post("/")
++    def read_values(
++        number: Annotated[
++            int | str, Field(union_mode="left_to_right"), Query(union_mode="smart")
++        ],
++        values: Annotated[list[int], Field(fail_fast=True), Body(fail_fast=False)],
++    ):
++        return {"number": number, "values": values}
++
++    client = TestClient(app)
++    response = client.post("/?number=123", json=[1, 2])
++    assert response.status_code == 200
++    assert response.json() == {"number": "123", "values": [1, 2]}
++
++    response = client.post("/?number=123", json=["invalid", "also-invalid"])
++    assert response.status_code == 422
++    assert [error["loc"] for error in response.json()["detail"]] == [
++        ["body", 0],
++        ["body", 1],
++    ]
++
++
++@pytest.mark.parametrize("parameter", [Path, Query, Header, Cookie, Body, Form])
++@pytest.mark.parametrize("value,expected_status", [("ABC", 200), ("xyz", 422)])
++def test_compiled_pattern(parameter, value, expected_status):
++    app = FastAPI()
++
++    @app.post("/{value}" if parameter is Path else "/")
++    def read_value(
++        value: Annotated[str, parameter(pattern=re.compile("^abc$", re.IGNORECASE))],
++    ):
++        return value
++
++    client = TestClient(app)
++    if parameter is Path:
++        response = client.post(f"/{value}")
++    elif parameter is Query:
++        response = client.post("/", params={"value": value})
++    elif parameter is Header:
++        response = client.post("/", headers={"value": value})
++    elif parameter is Cookie:
++        response = client.post("/", headers={"cookie": f"value={value}"})
++    elif parameter is Body:
++        response = client.post("/", json=value)
++    else:
++        response = client.post("/", data={"value": value})
++    assert response.status_code == expected_status
++    if expected_status == 200:
++        assert response.json() == value
++    else:
++        assert response.json()["detail"][0]["type"] == "string_pattern_mismatch"
++
++
++@pytest.mark.parametrize("fail_fast,error_count", [(True, 1), (False, 2)])
++def test_file_list_fail_fast(fail_fast, error_count):
++    app = FastAPI()
++
++    @app.post("/")
++    def upload(files: Annotated[list[UploadFile], File(fail_fast=fail_fast)]):
++        return [file.filename for file in files]
++
++    client = TestClient(app)
++    response = client.post(
++        "/",
++        files=[("files", (None, "not-a-file")), ("files", (None, "also-not-a-file"))],
++    )
++    assert response.status_code == 422
++    assert len(response.json()["detail"]) == error_count
++    assert response.json()["detail"][0]["loc"] == ["body", "files", 0]
++
++    response = client.post("/", files={"files": ("example.txt", b"hello")})
++    assert response.status_code == 200
++    assert response.json() == ["example.txt"]
++
++
++app = FastAPI()
++
++
++def customize_schema(schema):
++    schema["x-custom"] = "preserved"
++
++
++@app.get("/query")
++def read_query(
++    value: Annotated[int | str, Query(union_mode="left_to_right")],
++    items: Annotated[list[int], Query(fail_fast=True)],
++    count: Annotated[int, Query(validate_default=True)] = 1,
++    label: Annotated[
++        str,
++        Query(
++            pattern=re.compile("^abc$", re.IGNORECASE),
++            json_schema_extra=customize_schema,
++        ),
++    ] = "ABC",
++):
++    return {"value": value, "items": items, "count": count, "label": label}
++
++
++@app.post("/body")
++def read_body(
++    items: Annotated[list[int], Body(fail_fast=True)],
++    number: Annotated[int | str, Body(union_mode="left_to_right")],
++    count: Annotated[
++        int, Body(validate_default=True, json_schema_extra=customize_schema)
++    ] = 1,
++):
++    return {"items": items, "number": number, "count": count}
++
++
++client = TestClient(app)
++
++
++def test_query_options():
++    response = client.get("/query", params={"value": "123", "items": ["1", "2"]})
++    assert response.status_code == 200
++    assert response.json() == {
++        "value": 123,
++        "items": [1, 2],
++        "count": 1,
++        "label": "ABC",
++    }
++
++
++def test_body_options():
++    response = client.post("/body", json={"items": [1, 2], "number": "123"})
++    assert response.status_code == 200
++    assert response.json() == {
++        "items": [1, 2],
++        "number": 123,
++        "count": 1,
++    }
++
++
++def test_openapi_schema():
++    response = client.get("/openapi.json")
++    assert response.status_code == 200
++    assert response.json() == snapshot(
++        {
++            "openapi": "3.1.0",
++            "info": {"title": "FastAPI", "version": "0.1.0"},
++            "paths": {
++                "/query": {
++                    "get": {
++                        "summary": "Read Query",
++                        "operationId": "read_query_query_get",
++                        "parameters": [
++                            {
++                                "name": "value",
++                                "in": "query",
++                                "required": True,
++                                "schema": {
++                                    "anyOf": [{"type": "integer"}, {"type": "string"}],
++                                    "title": "Value",
++                                },
++                            },
++                            {
++                                "name": "items",
++                                "in": "query",
++                                "required": True,
++                                "schema": {
++                                    "type": "array",
++                                    "items": {"type": "integer"},
++                                    "title": "Items",
++                                },
++                            },
++                            {
++                                "name": "count",
++                                "in": "query",
++                                "required": False,
++                                "schema": {
++                                    "type": "integer",
++                                    "default": 1,
++                                    "title": "Count",
++                                },
++                            },
++                            {
++                                "name": "label",
++                                "in": "query",
++                                "required": False,
++                                "schema": {
++                                    "type": "string",
++                                    "pattern": "^abc$",
++                                    "x-custom": "preserved",
++                                    "default": "ABC",
++                                    "title": "Label",
++                                },
++                            },
++                        ],
++                        "responses": {
++                            "200": {
++                                "description": "Successful Response",
++                                "content": {"application/json": {"schema": {}}},
++                            },
++                            "422": {
++                                "description": "Validation Error",
++                                "content": {
++                                    "application/json": {
++                                        "schema": {
++                                            "$ref": "#/components/schemas/HTTPValidationError"
++                                        }
++                                    }
++                                },
++                            },
++                        },
++                    }
++                },
++                "/body": {
++                    "post": {
++                        "summary": "Read Body",
++                        "operationId": "read_body_body_post",
++                        "requestBody": {
++                            "content": {
++                                "application/json": {
++                                    "schema": {
++                                        "$ref": "#/components/schemas/Body_read_body_body_post"
++                                    }
++                                }
++                            },
++                            "required": True,
++                        },
++                        "responses": {
++                            "200": {
++                                "description": "Successful Response",
++                                "content": {"application/json": {"schema": {}}},
++                            },
++                            "422": {
++                                "description": "Validation Error",
++                                "content": {
++                                    "application/json": {
++                                        "schema": {
++                                            "$ref": "#/components/schemas/HTTPValidationError"
++                                        }
++                                    }
++                                },
++                            },
++                        },
++                    }
++                },
++            },
++            "components": {
++                "schemas": {
++                    "Body_read_body_body_post": {
++                        "properties": {
++                            "items": {
++                                "items": {"type": "integer"},
++                                "type": "array",
++                                "title": "Items",
++                            },
++                            "number": {
++                                "anyOf": [{"type": "integer"}, {"type": "string"}],
++                                "title": "Number",
++                            },
++                            "count": {
++                                "type": "integer",
++                                "title": "Count",
++                                "default": 1,
++                                "x-custom": "preserved",
++                            },
++                        },
++                        "type": "object",
++                        "required": ["items", "number"],
++                        "title": "Body_read_body_body_post",
++                    },
++                    "HTTPValidationError": {
++                        "properties": {
++                            "detail": {
++                                "items": {
++                                    "$ref": "#/components/schemas/ValidationError"
++                                },
++                                "type": "array",
++                                "title": "Detail",
++                            }
++                        },
++                        "type": "object",
++                        "title": "HTTPValidationError",
++                    },
++                    "ValidationError": {
++                        "properties": {
++                            "loc": {
++                                "items": {
++                                    "anyOf": [{"type": "string"}, {"type": "integer"}]
++                                },
++                                "type": "array",
++                                "title": "Location",
++                            },
++                            "msg": {"type": "string", "title": "Message"},
++                            "type": {"type": "string", "title": "Error Type"},
++                            "input": {"title": "Input"},
++                            "ctx": {"type": "object", "title": "Context"},
++                        },
++                        "type": "object",
++                        "required": ["loc", "msg", "type"],
++                        "title": "ValidationError",
++                    },
++                }
++            },
++        }
++    )
+diff --git a/tests/test_union_body_discriminator_annotated.py b/tests/test_union_body_discriminator_annotated.py
+index 7e64ea75b4878..65cac9312559c 100644
+--- a/tests/test_union_body_discriminator_annotated.py
++++ b/tests/test_union_body_discriminator_annotated.py
+@@ -41,6 +41,15 @@ async def create_pet_assignment(pet: Pet = Body()):
+     async def create_pet_annotated(pet: Annotated[Pet, Body()]):
+         return pet
+ 
++    @app.post("/pet/discriminator")
++    async def create_pet_discriminator(
++        pet: Annotated[
++            Annotated[Cat, Tag("cat")] | Annotated[Dog, Tag("dog")],
++            Body(discriminator=Discriminator(get_pet_type)),
++        ],
++    ):
++        return pet
++
+     client = TestClient(app)
+     return client
+ 
+@@ -57,6 +66,16 @@ def test_union_body_discriminator_annotated(client: TestClient) -> None:
+     assert response.json() == {"pet_type": "dog", "barks": 3.5}
+ 
+ 
++@pytest.mark.parametrize(
++    "pet",
++    [{"pet_type": "cat", "meows": 5}, {"pet_type": "dog", "barks": 3.5}],
++)
++def test_union_body_discriminator_parameter(client: TestClient, pet) -> None:
++    response = client.post("/pet/discriminator", json=pet)
++    assert response.status_code == 200
++    assert response.json() == pet
++
++
+ def test_openapi_schema(client: TestClient) -> None:
+     response = client.get("/openapi.json")
+     assert response.status_code == 200, response.text
+@@ -137,6 +156,42 @@ def test_openapi_schema(client: TestClient) -> None:
+                         },
+                     }
+                 },
++                "/pet/discriminator": {
++                    "post": {
++                        "summary": "Create Pet Discriminator",
++                        "operationId": "create_pet_discriminator_pet_discriminator_post",
++                        "requestBody": {
++                            "content": {
++                                "application/json": {
++                                    "schema": {
++                                        "oneOf": [
++                                            {"$ref": "#/components/schemas/Cat"},
++                                            {"$ref": "#/components/schemas/Dog"},
++                                        ],
++                                        "title": "Pet",
++                                    }
++                                }
++                            },
++                            "required": True,
++                        },
++                        "responses": {
++                            "200": {
++                                "description": "Successful Response",
++                                "content": {"application/json": {"schema": {}}},
++                            },
++                            "422": {
++                                "description": "Validation Error",
++                                "content": {
++                                    "application/json": {
++                                        "schema": {
++                                            "$ref": "#/components/schemas/HTTPValidationError"
++                                        }
++                                    }
++                                },
++                            },
++                        },
++                    }
++                },
+             },
+             "components": {
+                 "schemas": {
+diff --git a/tests/test_union_form_normalization.py b/tests/test_union_form_normalization.py
+index f2451422696f7..4c4ee0934bd20 100644
+--- a/tests/test_union_form_normalization.py
++++ b/tests/test_union_form_normalization.py
+@@ -316,7 +316,8 @@ def read_form(
+ @pytest.mark.parametrize(
+     "mode,expected_model", [("smart", "DetailedForm"), ("left_to_right", "SimpleForm")]
+ )
+-def test_pydantic_selects_union_branch(mode, expected_model):
++@pytest.mark.parametrize("path", ["/field", "/form"])
++def test_pydantic_selects_union_branch(mode, expected_model, path):
+     app = FastAPI()
+ 
+     class SimpleForm(BaseModel):
+@@ -326,14 +327,20 @@ class DetailedForm(BaseModel):
+         value: str
+         count: int
+ 
+-    @app.post("/")
+-    def read_form(
++    @app.post("/field")
++    def read_field(
+         data: Annotated[SimpleForm | DetailedForm, Field(union_mode=mode), Form()],
+     ):
+         return type(data).__name__
+ 
++    @app.post("/form")
++    def read_form(
++        data: Annotated[SimpleForm | DetailedForm, Form(union_mode=mode)],
++    ):
++        return type(data).__name__
++
+     client = TestClient(app)
+-    response = client.post("/", data={"value": "hello", "count": "2"})
++    response = client.post(path, data={"value": "hello", "count": "2"})
+     assert response.status_code == 200
+     assert response.json() == expected_model
+ 

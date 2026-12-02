@@ -1,0 +1,30 @@
+diff --git a/app.py b/app.py
+--- a/app.py
++++ b/app.py
+@@ -1,5 +1,5 @@
+ """Cart totals — the behavior under experiment."""
+ def cart_total(subtotal: float, discount: float, tax_rate: float) -> float:
+-    # current implementation: tax first, then discount (the status quo)
+-    taxed = round(subtotal * (1 + tax_rate), 2)
+-    return round(taxed - discount, 2)
++    # fix under test: discount BEFORE tax (the experiment's change)
++    discounted = round(subtotal - discount, 2)
++    return round(discounted * (1 + tax_rate), 2)
+diff --git a/test_app.py b/test_app.py
+--- a/test_app.py
++++ b/test_app.py
+@@ -0,0 +1,14 @@
++    # fix under test: discount BEFORE tax (the experiment's change)
++    discounted = round(subtotal - discount, 2)
++    return round(discounted * (1 + tax_rate), 2)
++"""Experiment test: pins the discount-before-tax ordering."""
++from app import cart_total
++
++def test_discount_before_tax():
++    # 88.00 is ONLY correct if the discount is applied before tax;
++    # the tax-first status quo returns 90.00 for these inputs.
++    assert cart_total(subtotal=100.00, discount=20.00, tax_rate=0.10) == 88.00
++
++def test_ordering_distinguishes():
++    result = cart_total(100.00, 20.00, 0.10)
++    assert result == 88.00 and result != 90.00

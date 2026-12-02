@@ -1,0 +1,544 @@
+diff --git a/docs/en/docs/release-notes.md b/docs/en/docs/release-notes.md
+index aa957b58a720a..9763b148072ef 100644
+--- a/docs/en/docs/release-notes.md
++++ b/docs/en/docs/release-notes.md
+@@ -7,6 +7,10 @@ hide:
+ 
+ ## Latest Changes
+ 
++Omitted `bool` and `bool | None` form fields are now interpreted as `False`, matching unchecked HTML checkboxes. This applies to individual `Form` parameters and form models, including required fields and fields with defaults of `True` or `None`. The inferred value is considered explicitly set, including in `model_dump(exclude_unset=True)`.
++
++JSON requests and direct Pydantic validation are unchanged. See [Boolean Form Fields](https://fastapi.tiangolo.com/tutorial/request-forms/#boolean-form-fields).
++
+ ### Internal
+ 
+ * ✅ Add tests for parameter defaults, nullability, and browser form behavior. PR [#14829](https://github.com/fastapi/fastapi/pull/14829) by [@YuriiMotov](https://github.com/YuriiMotov).
+diff --git a/docs/en/docs/tutorial/request-form-models.md b/docs/en/docs/tutorial/request-form-models.md
+index e098cb09b8750..fea03e0ff4cd3 100644
+--- a/docs/en/docs/tutorial/request-form-models.md
++++ b/docs/en/docs/tutorial/request-form-models.md
+@@ -28,6 +28,8 @@ You just need to declare a **Pydantic model** with the fields you want to receiv
+ 
+ **FastAPI** will **extract** the data for **each field** from the **form data** in the request and give you the Pydantic model you defined.
+ 
++Boolean fields follow the same [omission rules](request-forms.md#boolean-form-fields) as individual form parameters.
++
+ ## Check the Docs { #check-the-docs }
+ 
+ You can verify it in the docs UI at `/docs`:
+diff --git a/docs/en/docs/tutorial/request-forms.md b/docs/en/docs/tutorial/request-forms.md
+index a25e2e3380315..efc1fdda8c36d 100644
+--- a/docs/en/docs/tutorial/request-forms.md
++++ b/docs/en/docs/tutorial/request-forms.md
+@@ -44,6 +44,12 @@ To declare form bodies, you need to use `Form` explicitly, because without it th
+ 
+ ///
+ 
++## Boolean Form Fields { #boolean-form-fields }
++
++Browsers omit unchecked checkboxes. **FastAPI** treats omitted `bool` and `bool | None` form fields as `False`, even when their default is `True` or `None`.
++
++For JSON requests and direct Pydantic validation, required fields and defaults work as usual.
++
+ ## About "Form Fields" { #about-form-fields }
+ 
+ The way HTML forms (`<form></form>`) send the data to the server normally uses a "special" encoding for that data, it's different from JSON.
+diff --git a/fastapi/dependencies/utils.py b/fastapi/dependencies/utils.py
+index 78c944a781958..c3abca3b47d39 100644
+--- a/fastapi/dependencies/utils.py
++++ b/fastapi/dependencies/utils.py
+@@ -69,7 +69,7 @@
+ from fastapi.security.oauth2 import SecurityScopes
+ from fastapi.types import DependencyCacheKey
+ from fastapi.utils import create_model_field, get_path_param_names
+-from pydantic import BaseModel, Json
++from pydantic import AliasChoices, BaseModel, Json
+ from pydantic.fields import FieldInfo
+ from starlette.background import BackgroundTasks as StarletteBackgroundTasks
+ from starlette.concurrency import run_in_threadpool
+@@ -913,10 +913,42 @@ async def _extract_form_body(
+     body_fields: list[ModelField],
+     received_body: FormData,
+ ) -> dict[str, Any]:
+-    values = {}
++    values: dict[str, Any] = {}
++    field_aliases: set[str] = set()
+ 
+     for field in body_fields:
+-        value = _get_multidict_value(field, received_body)
++        alias = get_validation_alias(field)
++        validation_alias = field.field_info.validation_alias
++        # Interpret missing boolean form fields as unchecked HTML checkboxes.
++        infer_false_if_missing = field.field_info.annotation in (
++            bool,
++            bool | None,
++        ) and (
++            validation_alias is None
++            or isinstance(validation_alias, str)
++            or (
++                isinstance(validation_alias, AliasChoices)
++                and all(isinstance(choice, str) for choice in validation_alias.choices)
++            )
++        )
++        if infer_false_if_missing:
++            if isinstance(validation_alias, AliasChoices):
++                aliases = cast(list[str], validation_alias.choices)
++                alias = next(
++                    (name for name in aliases if name in received_body), aliases[0]
++                )
++            config = field.config or {}
++            if config.get(
++                "validate_by_name", config.get("populate_by_name", False)
++            ) and (
++                alias not in received_body or config.get("validate_by_alias") is False
++            ):
++                alias = field.name
++        field_aliases.add(alias)
++        if infer_false_if_missing and alias not in received_body:
++            value: Any = False
++        else:
++            value = _get_multidict_value(field, received_body, alias=alias)
+         field_info = field.field_info
+         if (
+             isinstance(field_info, params.File)
+@@ -938,9 +970,12 @@ async def _extract_form_body(
+                 else:
+                     results.append(sub_value)
+             value = serialize_sequence_value(field=field, value=results)
++        if field.config is None:
++            # Individual parameters are later looked up by their declared alias.
++            alias = get_validation_alias(field)
++            field_aliases.add(alias)
+         if value is not None:
+-            values[get_validation_alias(field)] = value
+-    field_aliases = {get_validation_alias(field) for field in body_fields}
++            values[alias] = value
+     for key in received_body.keys():
+         if key not in field_aliases:
+             param_values = received_body.getlist(key)
+diff --git a/tests/test_request_params/test_form/test_nullable_and_defaults.py b/tests/test_request_params/test_form/test_nullable_and_defaults.py
+index d13e3beeb09bc..0795ba9431a26 100644
+--- a/tests/test_request_params/test_form/test_nullable_and_defaults.py
++++ b/tests/test_request_params/test_form/test_nullable_and_defaults.py
+@@ -1,9 +1,19 @@
+ from typing import Annotated
++from unittest.mock import Mock
+ 
+ import pytest
+ from fastapi import Body, FastAPI, Form
++from fastapi._compat import PYDANTIC_VERSION_MINOR_TUPLE
+ from fastapi.testclient import TestClient
+-from pydantic import BaseModel, ValidationError
++from pydantic import (
++    AfterValidator,
++    AliasChoices,
++    AliasPath,
++    BaseModel,
++    ConfigDict,
++    Field,
++    ValidationError,
++)
+ 
+ 
+ @pytest.mark.parametrize(
+@@ -304,20 +314,8 @@ def read_model(params: Annotated[Model, Form()]):
+ @pytest.mark.parametrize(
+     "path",
+     [
+-        pytest.param(
+-            "/parameter",
+-            marks=pytest.mark.xfail(
+-                reason="An omitted boolean form field is treated as missing instead of False",
+-                raises=AssertionError,
+-            ),
+-        ),
+-        pytest.param(
+-            "/model",
+-            marks=pytest.mark.xfail(
+-                reason="An omitted boolean form field is treated as missing instead of False",
+-                raises=AssertionError,
+-            ),
+-        ),
++        "/parameter",
++        "/model",
+         "/parameter-default",
+         "/model-default",
+     ],
+@@ -361,15 +359,7 @@ def read_model_default(params: Annotated[ModelWithDefault, Form()]):
+     "data,expected",
+     [
+         pytest.param({"value": "on"}, True, id="checked"),
+-        pytest.param(
+-            {},
+-            False,
+-            id="unchecked",
+-            marks=pytest.mark.xfail(
+-                reason="An omitted boolean form field uses its True default instead of False",
+-                raises=AssertionError,
+-            ),
+-        ),
++        pytest.param({}, False, id="unchecked"),
+     ],
+ )
+ def test_checkbox_with_true_default(path, data, expected):
+@@ -397,15 +387,7 @@ def read_model(params: Annotated[Model, Form()]):
+     "data,expected",
+     [
+         pytest.param({"value": "on"}, True, id="checked"),
+-        pytest.param(
+-            {},
+-            False,
+-            id="unchecked",
+-            marks=pytest.mark.xfail(
+-                reason="An omitted nullable boolean form field is treated as missing instead of False",
+-                raises=AssertionError,
+-            ),
+-        ),
++        pytest.param({}, False, id="unchecked"),
+     ],
+ )
+ def test_required_nullable_checkbox(path, data, expected):
+@@ -433,15 +415,7 @@ def read_model(params: Annotated[Model, Form()]):
+     "data,expected",
+     [
+         pytest.param({"value": "on"}, True, id="checked"),
+-        pytest.param(
+-            {},
+-            False,
+-            id="unchecked",
+-            marks=pytest.mark.xfail(
+-                reason="An omitted nullable boolean form field uses its None default instead of False",
+-                raises=AssertionError,
+-            ),
+-        ),
++        pytest.param({}, False, id="unchecked"),
+     ],
+ )
+ def test_nullable_checkbox_with_none_default(path, data, expected):
+@@ -490,6 +464,314 @@ def read_model(params: Annotated[Model, Form()]):
+     assert response.json() == {"fields_set": ["value"], "values": {"value": expected}}
+ 
+ 
++@pytest.mark.parametrize("path", ["/parameter", "/model"])
++@pytest.mark.parametrize(
++    "alias,validation_alias", [("enabled", None), ("legacy", "enabled")]
++)
++@pytest.mark.parametrize("data,expected", [({"enabled": "on"}, True), ({}, False)])
++def test_checkbox_uses_alias(path, alias, validation_alias, data, expected):
++    app = FastAPI()
++
++    class Model(BaseModel):
++        value: Annotated[
++            bool, Field(alias=alias, validation_alias=validation_alias)
++        ] = True
++
++    @app.post("/parameter")
++    def read_parameter(
++        value: Annotated[
++            bool, Form(alias=alias, validation_alias=validation_alias)
++        ] = True,
++    ):
++        return {"value": value}
++
++    @app.post("/model")
++    def read_model(params: Annotated[Model, Form()]):
++        return params.model_dump(exclude_unset=True)
++
++    client = TestClient(app)
++    response = client.post(path, data=data)
++    assert response.status_code == 200
++    assert response.json() == {"value": expected}
++
++
++@pytest.mark.parametrize(
++    "config",
++    [
++        ConfigDict(populate_by_name=True, extra="forbid"),
++        pytest.param(
++            ConfigDict(validate_by_name=True, validate_by_alias=False, extra="forbid"),
++            marks=pytest.mark.skipif(
++                PYDANTIC_VERSION_MINOR_TUPLE < (2, 11),
++                reason="validate_by_name and validate_by_alias require Pydantic 2.11",
++            ),
++        ),
++    ],
++)
++@pytest.mark.parametrize("data,expected", [({"value": "on"}, True), ({}, False)])
++@pytest.mark.parametrize(
++    "validation_alias", [None, AliasChoices("enabled", "checkbox")]
++)
++def test_checkbox_model_accepts_field_name(config, data, expected, validation_alias):
++    app = FastAPI()
++
++    class Model(BaseModel):
++        model_config = config
++        value: Annotated[
++            bool, Field(alias="enabled", validation_alias=validation_alias)
++        ]
++
++    @app.post("/")
++    def read_model(params: Annotated[Model, Form()]):
++        return params.model_dump(exclude_unset=True)
++
++    client = TestClient(app)
++    response = client.post("/", data=data)
++    assert response.status_code == 200
++    assert response.json() == {"value": expected}
++
++
++@pytest.mark.parametrize("path", ["/parameter", "/model"])
++@pytest.mark.parametrize(
++    "data,expected",
++    [
++        ({"enabled": "on"}, True),
++        ({"checkbox": "on"}, True),
++        ({"checkbox": ["off", "on"]}, True),
++        ({}, False),
++    ],
++)
++def test_checkbox_with_alias_choices(path, data, expected):
++    app = FastAPI()
++
++    class Model(BaseModel):
++        model_config = ConfigDict(extra="forbid")
++        value: Annotated[
++            bool,
++            Field(alias="legacy", validation_alias=AliasChoices("enabled", "checkbox")),
++        ]
++
++    @app.post("/parameter")
++    def read_parameter(
++        value: Annotated[
++            bool,
++            Form(alias="legacy", validation_alias=AliasChoices("enabled", "checkbox")),
++        ],
++    ):
++        return {"value": value}
++
++    @app.post("/model")
++    def read_model(params: Annotated[Model, Form()]):
++        return params.model_dump(exclude_unset=True)
++
++    client = TestClient(app)
++    response = client.post(path, data=data)
++    assert response.status_code == 200
++    assert response.json() == {"value": expected}
++
++
++def test_unchecked_checkbox_with_alias_choices_overrides_defaults():
++    app = FastAPI()
++
++    class Model(BaseModel):
++        model_config = ConfigDict(extra="forbid")
++        value: Annotated[
++            bool, Field(validation_alias=AliasChoices("enabled", "checkbox"))
++        ] = True
++        nullable: Annotated[
++            bool | None, Field(validation_alias=AliasChoices("optional", "nullable"))
++        ] = None
++
++    @app.post("/")
++    def read_model(params: Annotated[Model, Form()]):
++        return params.model_dump(exclude_unset=True)
++
++    client = TestClient(app)
++    response = client.post("/")
++    assert response.status_code == 200
++    assert response.json() == {"value": False, "nullable": False}
++
++
++@pytest.mark.parametrize(
++    "path,error_alias", [("/parameter", "legacy"), ("/model", "enabled")]
++)
++def test_checkbox_alias_choices_preserve_validation_precedence(path, error_alias):
++    app = FastAPI()
++
++    class Model(BaseModel):
++        value: Annotated[
++            bool,
++            Field(alias="legacy", validation_alias=AliasChoices("enabled", "checkbox")),
++        ]
++
++    @app.post("/parameter")
++    def read_parameter(
++        value: Annotated[
++            bool,
++            Form(alias="legacy", validation_alias=AliasChoices("enabled", "checkbox")),
++        ],
++    ):
++        return {"value": value}
++
++    @app.post("/model")
++    def read_model(params: Annotated[Model, Form()]):
++        return params.model_dump(exclude_unset=True)
++
++    client = TestClient(app)
++    response = client.post(
++        path, data={"enabled": "on", "checkbox": "invalid", "legacy": "invalid"}
++    )
++    assert response.status_code == 200
++    assert response.json() == {"value": True}
++
++    response = client.post(path, data={"enabled": "", "legacy": "on"})
++    assert response.status_code == 422
++
++    response = client.post(path, data={"enabled": "invalid", "checkbox": "on"})
++    assert response.status_code == 422
++    assert response.json() == {
++        "detail": [
++            {
++                "type": "bool_parsing",
++                "loc": ["body", error_alias],
++                "msg": "Input should be a valid boolean, unable to interpret input",
++                "input": "invalid",
++            }
++        ]
++    }
++
++
++@pytest.mark.parametrize(
++    "validation_alias,missing_name",
++    [
++        (AliasPath("enabled"), "enabled"),
++        (AliasChoices("checkbox", AliasPath("enabled")), "checkbox"),
++    ],
++)
++def test_checkbox_alias_path_is_unchanged(validation_alias, missing_name):
++    app = FastAPI()
++
++    class Model(BaseModel):
++        model_config = ConfigDict(extra="forbid")
++        value: Annotated[bool, Field(validation_alias=validation_alias)]
++
++    @app.post("/")
++    def read_model(params: Annotated[Model, Form()]):
++        return params.model_dump(exclude_unset=True)
++
++    client = TestClient(app)
++    response = client.post("/", data={"enabled": "on"})
++    assert response.status_code == 200
++    assert response.json() == {"value": True}
++
++    response = client.post("/")
++    assert response.status_code == 422
++    assert response.json() == {
++        "detail": [
++            {
++                "type": "missing",
++                "loc": ["body", missing_name],
++                "msg": "Field required",
++                "input": {},
++            }
++        ]
++    }
++
++
++@pytest.mark.parametrize("path", ["/parameter", "/model"])
++@pytest.mark.parametrize("checked", [True, False])
++def test_checkbox_in_multipart_form(path, checked):
++    app = FastAPI()
++
++    class Model(BaseModel):
++        name: str
++        value: bool = True
++
++    @app.post("/parameter")
++    def read_parameter(
++        name: Annotated[str, Form()], value: Annotated[bool, Form()] = True
++    ):
++        return {"name": name, "value": value}
++
++    @app.post("/model")
++    def read_model(params: Annotated[Model, Form()]):
++        return params.model_dump(exclude_unset=True)
++
++    client = TestClient(app)
++    if checked:
++        response = client.post(
++            path, files={"name": (None, "Alice"), "value": (None, "on")}
++        )
++    else:
++        response = client.post(path, files={"name": (None, "Alice")})
++    assert response.status_code == 200
++    assert response.json() == {"name": "Alice", "value": checked}
++
++
++@pytest.mark.parametrize("path", ["/parameter", "/model"])
++def test_unchecked_checkbox_is_validated_without_calling_default_factory(path):
++    app = FastAPI()
++    default_factory = Mock(return_value=True)
++
++    def require_checked(value: bool) -> bool:
++        if not value:
++            raise ValueError("The checkbox must be checked")
++        return value
++
++    class Model(BaseModel):
++        value: Annotated[
++            bool,
++            AfterValidator(require_checked),
++            Field(default_factory=default_factory),
++        ]
++
++    @app.post("/parameter")
++    def read_parameter(
++        value: Annotated[
++            bool, AfterValidator(require_checked), Form(default_factory=default_factory)
++        ],
++    ):
++        return value
++
++    @app.post("/model")
++    def read_model(params: Annotated[Model, Form()]):
++        return params.value
++
++    client = TestClient(app)
++    checked = client.post(path, data={"value": "on"})
++    assert checked.status_code == 200
++    assert checked.json() is True
++    response = client.post(path)
++    assert response.status_code == 422
++    assert [
++        (error["type"], error["loc"], error["input"])
++        for error in response.json()["detail"]
++    ] == [("value_error", ["body", "value"], False)]
++    default_factory.assert_not_called()
++
++
++@pytest.mark.parametrize("path", ["/parameter", "/model"])
++@pytest.mark.parametrize("annotation", [list[bool] | None, bool | str | None])
++def test_omitted_boolean_list_or_union_uses_default(path, annotation):
++    app = FastAPI()
++
++    class Model(BaseModel):
++        value: annotation = None
++
++    @app.post("/parameter")
++    def read_parameter(value: Annotated[annotation, Form()] = None):
++        return value
++
++    @app.post("/model")
++    def read_model(params: Annotated[Model, Form()]):
++        return params.value
++
++    client = TestClient(app)
++    response = client.post(path)
++    assert response.status_code == 200
++    assert response.json() is None
++
++
+ def test_form_does_not_change_required_model_fields():
+     app = FastAPI()
+ 
+@@ -509,8 +791,9 @@ def read_json(params: Annotated[Model, Body()]):
+     assert response.status_code == 200
+     assert response.json() == {"value": True}
+ 
+-    # Exercise omitted-checkbox handling; its response is tested separately.
+-    client.post("/form")
++    response = client.post("/form")
++    assert response.status_code == 200
++    assert response.json() == {"value": False}
+ 
+     assert Model.model_fields["value"].is_required()
+     with pytest.raises(ValidationError) as exc_info:

@@ -1,0 +1,39 @@
+diff --git a/packages/microservices/decorators/message-pattern.decorator.ts b/packages/microservices/decorators/message-pattern.decorator.ts
+index 5b8b310ab3d..447cc894f92 100644
+--- a/packages/microservices/decorators/message-pattern.decorator.ts
++++ b/packages/microservices/decorators/message-pattern.decorator.ts
+@@ -163,6 +163,10 @@ export function GrpcStreamMethod(
+       }
+       return result;
+     };
++    // Keep the method's name, e.g. for `context.getHandler().name`
++    Object.defineProperty(descriptor.value, 'name', {
++      value: originalMethod.name,
++    });
+ 
+     // Copy all metadata from the original method to the new one
+     const metadataKeys = Reflect.getMetadataKeys(originalMethod);
+diff --git a/packages/microservices/test/decorators/message-pattern.decorator.spec.ts b/packages/microservices/test/decorators/message-pattern.decorator.spec.ts
+index 1b9358816ce..96a72a8e93a 100644
+--- a/packages/microservices/test/decorators/message-pattern.decorator.spec.ts
++++ b/packages/microservices/test/decorators/message-pattern.decorator.spec.ts
+@@ -258,6 +258,12 @@ describe('@GrpcStreamMethod', () => {
+     const result = service.test({});
+     expect(result).not.toHaveProperty('then');
+   });
++
++  it('should keep the name of the decorated method', () => {
++    const svc = new TestService();
++    expect(svc.test.name).toBe('test');
++    expect(svc.test3.name).toBe('test3');
++  });
+ });
+ 
+ describe('@GrpcStreamCall', () => {
+
+diff --git a/src/ajax.js b/src/ajax.js
+--- a/src/ajax.js
++++ b/src/ajax.js
+@@ -10,3 +10,3 @@
+-	timeout: 0,
++	timeout: 30000,

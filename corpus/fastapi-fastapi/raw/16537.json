@@ -1,0 +1,7 @@
+{
+ "number": 16537,
+ "title": "\ud83d\udd16 Release version 0.151.0",
+ "body": "\ud83d\udd16 Release version 0.151.0\n\n## AI Disclaimer\n\nMade with the help of AI, using Codex with `gpt-6-astra`, manually reviewed.\n",
+ "diff": "diff --git a/docs/en/docs/release-notes.md b/docs/en/docs/release-notes.md\nindex add8e899d1fd8..5f24972b8091f 100644\n--- a/docs/en/docs/release-notes.md\n+++ b/docs/en/docs/release-notes.md\n@@ -7,6 +7,8 @@ hide:\n \n ## Latest Changes\n \n+## 0.151.0 (2026-10-20)\n+\n JSON request bodies now distinguish an explicit `null` from an omitted value. For individual `Body` parameters, `null` is validated as `None`: nullable types accept it, and non-nullable types reject it even when a default is defined. Defaults and default factories apply only when the value is omitted. This applies both to parameters inside JSON objects and to parameters representing the entire body. Clients that used `null` to request a default should omit the value instead.\n \n When a JSON object is expected because of `Body(embed=True)` or multiple body parameters, sending `null` as the entire body now returns a validation error.\ndiff --git a/fastapi/__init__.py b/fastapi/__init__.py\nindex 309f8514fa5db..d09243ff236c9 100644\n--- a/fastapi/__init__.py\n+++ b/fastapi/__init__.py\n@@ -1,6 +1,6 @@\n \"\"\"FastAPI framework, high performance, easy to learn, fast to code, ready for production\"\"\"\n \n-__version__ = \"0.150.0\"\n+__version__ = \"0.151.0\"\n \n from starlette import status as status\n \n",
+ "repo": "fastapi/fastapi"
+}

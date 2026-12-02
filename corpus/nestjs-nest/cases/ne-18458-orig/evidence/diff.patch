@@ -1,0 +1,211 @@
+diff --git a/integration/graceful-shutdown/e2e/node.spec.ts b/integration/graceful-shutdown/e2e/node.spec.ts
+index 0ab4525fb5c..1d55454802f 100644
+--- a/integration/graceful-shutdown/e2e/node.spec.ts
++++ b/integration/graceful-shutdown/e2e/node.spec.ts
+@@ -179,4 +179,29 @@ describe('Graceful Shutdown (Node)', () => {
+     releaseShutdownHook();
+     await closePromise;
+   });
++
++  it('should close the kept-alive connection of a request in flight once it is answered', async () => {
++    app = await NestFactory.create(AppModule, new NodeAdapter(), {
++      logger: false,
++    });
++    await app.listen(0, '127.0.0.1');
++    const server = app.getHttpServer();
++    // close() would wait this long for the connection to idle out
++    server.keepAliveTimeout = 60_000;
++    const { port } = server.address() as net.AddressInfo;
++    const agent = new http.Agent({ keepAlive: true });
++
++    try {
++      const response = requestSlow(port, agent);
++      await new Promise(r => setTimeout(r, 100));
++      const closePromise = app.close();
++
++      const res = await response;
++      expect(res.statusCode).toBe(200);
++      expect(res.headers.connection).toBe('close');
++      await closePromise;
++    } finally {
++      agent.destroy();
++    }
++  });
+ });
+diff --git a/packages/platform-node/adapters/node-adapter.ts b/packages/platform-node/adapters/node-adapter.ts
+index 29852fdb75c..a9dc3a9f780 100644
+--- a/packages/platform-node/adapters/node-adapter.ts
++++ b/packages/platform-node/adapters/node-adapter.ts
+@@ -54,6 +54,7 @@ import {
+   NodeRequest,
+   NodeResponse,
+   ROUTE_ERROR_HANDLER,
++  SHUTTING_DOWN,
+   toBytes,
+ } from './node-request.js';
+ import { getMediaTypeVersion } from './utils/get-media-type-version.util.js';
+@@ -139,6 +140,7 @@ export class NodeAdapter extends AbstractHttpAdapter<
+   private readonly registeredPrefixes = new Set<string>();
+   private readonly views = new ViewRenderer();
+   private isShuttingDown = false;
++  private return503OnClosing = false;
+   private onRequestHook?: (
+     req: NodeRequest,
+     res: NodeResponse,
+@@ -465,11 +467,11 @@ export class NodeAdapter extends AbstractHttpAdapter<
+   }
+ 
+   public beforeClose() {
+-    this.isShuttingDown = true;
++    this.markShuttingDown();
+   }
+ 
+   public close() {
+-    this.isShuttingDown = true;
++    this.markShuttingDown();
+     this.closeOpenConnections();
+ 
+     if (!this.httpServer) {
+@@ -583,6 +585,7 @@ export class NodeAdapter extends AbstractHttpAdapter<
+         res,
+       );
+ 
++    this.return503OnClosing = !!options?.return503OnClosing;
+     // The first layer of the router: NestApplication calls initHttpServer()
+     // before any middleware is registered, so requests are turned away while
+     // the shutdown hooks run (beforeClose()) before Nest middleware runs
+@@ -867,6 +870,16 @@ export class NodeAdapter extends AbstractHttpAdapter<
+     return stripEndSlash(addLeadingSlash(prefix));
+   }
+ 
++  // From now on, responses close their connection (see
++  // NodeResponse.writeHead()), unless return503OnClosing is to answer the
++  // requests that reuse it
++  private markShuttingDown() {
++    this.isShuttingDown = true;
++    if (this.httpServer && !this.return503OnClosing) {
++      (this.httpServer as any)[SHUTTING_DOWN] = true;
++    }
++  }
++
+   private trackOpenConnections() {
+     this.httpServer.on('connection', (socket: Duplex) => {
+       this.openConnections.add(socket);
+diff --git a/packages/platform-node/adapters/node-request.ts b/packages/platform-node/adapters/node-request.ts
+index b5194ce8a14..8bc94202828 100644
+--- a/packages/platform-node/adapters/node-request.ts
++++ b/packages/platform-node/adapters/node-request.ts
+@@ -1,7 +1,13 @@
+ import { serialize as serializeCookie } from 'cookie';
+ import { sign as signCookie } from 'cookie-signature';
+ import encodeUrl from 'encodeurl';
+-import { IncomingMessage, ServerResponse, STATUS_CODES } from 'http';
++import {
++  IncomingMessage,
++  type OutgoingHttpHeader,
++  type OutgoingHttpHeaders,
++  ServerResponse,
++  STATUS_CODES,
++} from 'http';
+ import { parse as parseQueryString } from 'fast-querystring';
+ import { contentType as lookupContentType } from 'mime-types';
+ import onFinished from 'on-finished';
+@@ -26,6 +32,15 @@ const LOCALS = Symbol('locals');
+  */
+ export const ROUTE_ERROR_HANDLER = Symbol('nestjs.node.routeErrorHandler');
+ 
++/**
++ * Set to `true` by the `NodeAdapter` on its HTTP server once the application
++ * shuts down: from then on, responses close their connection (see
++ * {@link NodeResponse.writeHead}).
++ *
++ * @internal
++ */
++export const SHUTTING_DOWN = Symbol('nestjs.node.shuttingDown');
++
+ /**
+  * What `req.app` returns: middleware written for Express reads settings from
+  * it (`express-rate-limit` checks `req.app.get('trust proxy')`). There are no
+@@ -278,6 +293,24 @@ export class NodeResponse<
+     this[LOCALS] = value;
+   }
+ 
++  /**
++   * Writes the status line and the headers, as `ServerResponse` does. Once
++   * the application shuts down, with `Connection: close`: a kept-alive
++   * connection would otherwise idle until `keepAliveTimeout`, which closing
++   * the server waits for, and the client would reuse a connection about to
++   * be closed.
++   */
++  writeHead(
++    statusCode: number,
++    reasonOrHeaders?: string | OutgoingHttpHeaders | OutgoingHttpHeader[],
++    headers?: OutgoingHttpHeaders | OutgoingHttpHeader[],
++  ): this {
++    if ((this.socket as { server?: any } | null)?.server?.[SHUTTING_DOWN]) {
++      this.shouldKeepAlive = false;
++    }
++    return super.writeHead(statusCode, reasonOrHeaders as string, headers);
++  }
++
+   /**
+    * Sets the status code. Chainable.
+    */
+diff --git a/packages/platform-node/test/adapters/node-adapter.spec.ts b/packages/platform-node/test/adapters/node-adapter.spec.ts
+index e458051ca53..0daf6195b67 100644
+--- a/packages/platform-node/test/adapters/node-adapter.spec.ts
++++ b/packages/platform-node/test/adapters/node-adapter.spec.ts
+@@ -2770,6 +2770,53 @@ describe('NodeAdapter', () => {
+         expect(res.text).toBe('ok');
+       });
+     });
++
++    describe('kept-alive connections while shutting down', () => {
++      it('should close the connection of a response sent once shutting down', async () => {
++        const port = await startServer();
++        adapter.get('/', (req: NodeRequest, res: NodeResponse) =>
++          adapter.reply(res, 'ok'),
++        );
++        const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
++
++        try {
++          const before = await request(port, { agent });
++          adapter.beforeClose();
++          const during = await request(port, { agent });
++
++          expect(before.headers.connection).toBe('keep-alive');
++          expect(during.status).toBe(200);
++          expect(during.text).toBe('ok');
++          expect(during.headers.connection).toBe('close');
++        } finally {
++          agent.destroy();
++        }
++      });
++
++      it('should close once the requests in flight are answered, without waiting for their connections to time out', async () => {
++        const port = await startServer();
++        // Far longer than the test may take
++        adapter.getHttpServer().keepAliveTimeout = 60_000;
++        let pending!: (res: NodeResponse) => void;
++        const received = new Promise<NodeResponse>(
++          resolve => (pending = resolve),
++        );
++        adapter.get('/', (req: NodeRequest, res: NodeResponse) => pending(res));
++        const agent = new http.Agent({ keepAlive: true });
++
++        try {
++          const response = request(port, { agent });
++          const res = await received;
++          const closing = adapter.close();
++          res.end('done');
++
++          expect((await response).headers.connection).toBe('close');
++          await closing;
++        } finally {
++          agent.destroy();
++        }
++      });
++    });
+   });
+ 
+   describe('listen / close', () => {

@@ -1,0 +1,184 @@
+diff --git a/integration/file-upload/e2e/fastify.spec.ts b/integration/file-upload/e2e/fastify.spec.ts
+index 754a7afc148..4cafad99e77 100644
+--- a/integration/file-upload/e2e/fastify.spec.ts
++++ b/integration/file-upload/e2e/fastify.spec.ts
+@@ -31,7 +31,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'fs';
+ import { Agent } from 'http';
+ import type { AddressInfo } from 'net';
+ import { connect } from 'net';
+-import { throwError, timeout } from 'rxjs';
++import { catchError, throwError, timeout } from 'rxjs';
+ import { tmpdir } from 'os';
+ import { join } from 'path';
+ import request from 'supertest';
+@@ -51,6 +51,20 @@ class TimeoutInterceptor implements NestInterceptor {
+   }
+ }
+ 
++/** Records errors raised while parsing or handling `/stalled-stream`. */
++const stalledStreamErrors: string[] = [];
++
++class RecordErrorInterceptor implements NestInterceptor {
++  intercept(_context: ExecutionContext, next: CallHandler) {
++    return next.handle().pipe(
++      catchError(err => {
++        stalledStreamErrors.push(err.message);
++        return throwError(() => err);
++      }),
++    );
++  }
++}
++
+ /** How the handler of `/slow-stream` finished reading its upload. */
+ const slowStreamOutcomes: string[] = [];
+ 
+@@ -134,6 +148,12 @@ class FastifyUploadController {
+   echo(@UploadedFile() file: any) {
+     return new StreamableFile(file.stream, { type: file.mimetype });
+   }
++
++  @Post('stalled-stream')
++  @UseInterceptors(RecordErrorInterceptor, FileStreamInterceptor('upload'))
++  stalledStream() {
++    return {};
++  }
+ }
+ 
+ @Module({ controllers: [FastifyUploadController] })
+@@ -345,6 +365,33 @@ describe('File upload (Fastify)', () => {
+       await vi.waitFor(() => expect(stored()).toEqual([]));
+     });
+ 
++    it('should fail a streamed upload when the client leaves a form the parser never finishes', async () => {
++      stalledStreamErrors.length = 0;
++      const { port } = app.getHttpServer().address() as AddressInfo;
++      const socket = connect(port, '127.0.0.1');
++      await once(socket, 'connect');
++      const boundary = '----nestboundary';
++      // Part headers with no empty line after them: @fastify/busboy stalls
++      // waiting for the header block to end.
++      const body =
++        `--${boundary}\r\n` +
++        'Content-Disposition: form-data; name="x"\r\n' +
++        `--${boundary}--\r\n`;
++      socket.write(
++        'POST /stalled-stream HTTP/1.1\r\nHost: 127.0.0.1\r\n' +
++          `Content-Type: multipart/form-data; boundary=${boundary}\r\n` +
++          `Content-Length: ${Buffer.byteLength(body)}\r\n\r\n` +
++          body,
++      );
++      await new Promise(resolve => setTimeout(resolve, 50));
++      socket.destroy();
++      await vi.waitFor(() =>
++        expect(stalledStreamErrors).toEqual([
++          'Multipart: Unexpected end of form',
++        ]),
++      );
++    });
++
+     const upload = (i: number) => ({
+       filename: `f${i}.bin`,
+       contentType: 'application/octet-stream',
+diff --git a/packages/platform-fastify/multipart/multipart/multipart.parser.ts b/packages/platform-fastify/multipart/multipart/multipart.parser.ts
+index bb7a056b57a..e3247f00b3c 100644
+--- a/packages/platform-fastify/multipart/multipart/multipart.parser.ts
++++ b/packages/platform-fastify/multipart/multipart/multipart.parser.ts
+@@ -718,6 +718,7 @@ export async function processStream(
+ 
+   const body = Object.create(null);
+   setOnRequest(req, 'body', body);
++  const disconnection = rejectWhenDisconnected(req.raw);
+ 
+   try {
+     const limits = resolveLimits(req, options);
+@@ -725,10 +726,12 @@ export async function processStream(
+     const iterator = req
+       .parts(toBusboyConfig(limits, options))
+       [Symbol.asyncIterator]();
++    const nextPart = () =>
++      Promise.race([iterator.next(), disconnection.disconnected]);
+     for (
+-      let result = await iterator.next();
++      let result = await nextPart();
+       !result.done;
+-      result = await iterator.next()
++      result = await nextPart()
+     ) {
+       const part = result.value;
+       if (part.type === 'field') {
+@@ -776,6 +779,8 @@ export async function processStream(
+   } catch (err) {
+     await drainRequest(req.raw);
+     throw transformException(err);
++  } finally {
++    disconnection.stop();
+   }
+   return undefined;
+ }
+diff --git a/packages/platform-fastify/test/multipart/interceptors/file-stream.interceptor.spec.ts b/packages/platform-fastify/test/multipart/interceptors/file-stream.interceptor.spec.ts
+index 539395f50b5..060278247fb 100644
+--- a/packages/platform-fastify/test/multipart/interceptors/file-stream.interceptor.spec.ts
++++ b/packages/platform-fastify/test/multipart/interceptors/file-stream.interceptor.spec.ts
+@@ -179,6 +179,62 @@ describe('FileStreamInterceptor', () => {
+     );
+   });
+ 
++  describe('when the parser never finishes the form', () => {
++    it('should fail once the client disconnects', async () => {
++      const target = new (FileStreamInterceptor('upload'))();
++      const req = createFakeRequest([]);
++      const socket = new EventEmitter();
++      req.raw.socket = socket;
++      req.parts = () =>
++        (async function* () {
++          yield {
++            type: 'field',
++            fieldname: 'note',
++            value: 'before',
++            mimetype: 'text/plain',
++            encoding: '7bit',
++            fieldnameTruncated: false,
++            valueTruncated: false,
++          };
++          // A part whose headers never end: busboy never emits it.
++          await new Promise(() => undefined);
++        })();
++
++      const result = target.intercept(
++        createContext(req, createReply()),
++        handler,
++      );
++      await new Promise(resolve => setImmediate(resolve));
++
++      socket.emit('close');
++      await expect(result).rejects.toEqual(
++        new BadRequestException('Multipart: Unexpected end of form'),
++      );
++      expect(socket.listenerCount('close')).toBe(0);
++    });
++
++    it('should stop watching the connection once the file stream is handed over', async () => {
++      const target = new (FileStreamInterceptor('upload'))();
++      const req = createFakeRequest([file('upload')]);
++      const socket = new EventEmitter();
++      req.raw.socket = socket;
++
++      await target.intercept(createContext(req, createReply()), handler);
++      expect(socket.listenerCount('close')).toBe(0);
++      req.file.stream.resume();
++    });
++
++    it('should stop watching the connection when the form has no matching file', async () => {
++      const target = new (FileStreamInterceptor('upload'))();
++      const req = createFakeRequest([field('note', 'only-text')]);
++      const socket = new EventEmitter();
++      req.raw.socket = socket;
++
++      await target.intercept(createContext(req, createReply()), handler);
++      expect(socket.listenerCount('close')).toBe(0);
++    });
++  });
++
+   describe('when the handler leaves the stream unread', () => {
+     it('should discard the rest of the body before responding', async () => {
+       const target = new (FileStreamInterceptor('upload'))();

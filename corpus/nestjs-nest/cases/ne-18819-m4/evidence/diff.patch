@@ -1,0 +1,193 @@
+diff --git a/integration/graceful-shutdown/e2e/fastify.spec.ts b/integration/graceful-shutdown/e2e/fastify.spec.ts
+index 51320767b2a..ff6f2829d44 100644
+--- a/integration/graceful-shutdown/e2e/fastify.spec.ts
++++ b/integration/graceful-shutdown/e2e/fastify.spec.ts
+@@ -299,4 +299,31 @@ describe('Graceful Shutdown (Fastify)', () => {
+     releaseShutdownHook();
+     await closePromise;
+   });
++
++  it('should close the kept-alive connection of a request in flight once it is answered', async () => {
++    app = await NestFactory.create<NestFastifyApplication>(
++      AppModule,
++      new FastifyAdapter(),
++      { logger: false },
++    );
++    await app.listen(0, '127.0.0.1');
++    const server = app.getHttpServer();
++    // close() would wait this long for the connection to idle out
++    server.keepAliveTimeout = 60_000;
++    const { port } = server.address() as net.AddressInfo;
++    const agent = new http.Agent({ keepAlive: true });
++
++    try {
++      const response = requestSlow(port, agent);
++      await sleep(100);
++      const closePromise = app.close();
++
++      const res = await response;
++      expect(res.statusCode).toBe(200);
++      expect(res.headers.connection).toBe('close');
++      await closePromise;
++    } finally {
++      agent.destroy();
++    }
++  });
+ });
+diff --git a/packages/platform-fastify/adapters/fastify-adapter.ts b/packages/platform-fastify/adapters/fastify-adapter.ts
+index 322183f60a5..0c269328621 100644
+--- a/packages/platform-fastify/adapters/fastify-adapter.ts
++++ b/packages/platform-fastify/adapters/fastify-adapter.ts
+@@ -545,8 +545,35 @@ export class FastifyAdapter<
+         done();
+       }
+     });
++
++    this.instance.addHook('onSend', (request, reply, payload, done) =>
++      this.closeConnectionOnShutdown(request, reply, payload, done),
++    );
+   }
+ 
++  /**
++   * An `onSend` hook: once the application shuts down, HTTP/1 replies sent
++   * through Fastify close their connection (unless a handler set its own
++   * `Connection` header), except when return503OnClosing is to answer the
++   * requests that reuse it. A kept-alive connection would otherwise idle until
++   * `keepAliveTimeout` (72 s by default), which closing the server waits for,
++   * and the client would reuse a connection about to be closed. Fastify only
++   * closes the connections of the requests that arrive once its own `close()`
++   * runs. Also run by the replies around raw responses (see
++   * `createReplyForRawResponse()`).
++   */
++  private readonly closeConnectionOnShutdown = (
++    _request: unknown,
++    reply: { raw: unknown },
++    payload: unknown,
++    done: (err: null, payload: unknown) => void,
++  ) => {
++    if (this.isShuttingDown && !this.return503OnClosing) {
++      (reply.raw as http.ServerResponse).shouldKeepAlive = false;
++    }
++    done(null, payload);
++  };
++
+   /**
+    * The steps of the constructor's `onRequest` hook after the
+    * `setOnRequestHook()` hook. Never throws: an exception goes to `done()`,
+@@ -1810,7 +1837,7 @@ export class FastifyAdapter<
+         preSerialization: null,
+         preValidation: [],
+         preHandler: [],
+-        onSend: [],
++        onSend: [this.closeConnectionOnShutdown],
+         onError: [],
+         server: instance,
+         errorHandler: instance[kErrorHandler],
+diff --git a/packages/platform-fastify/test/adapters/fastify-adapter.spec.ts b/packages/platform-fastify/test/adapters/fastify-adapter.spec.ts
+index d99ea9dc5de..6ebb38c3dd5 100644
+--- a/packages/platform-fastify/test/adapters/fastify-adapter.spec.ts
++++ b/packages/platform-fastify/test/adapters/fastify-adapter.spec.ts
+@@ -2392,6 +2392,103 @@ describe('FastifyAdapter', () => {
+     });
+   });
+ 
++  describe('kept-alive connections while shutting down', () => {
++    afterEach(async () => {
++      await fastifyAdapter.close();
++    });
++
++    const listen = async () => {
++      await fastifyAdapter.getInstance().listen({ port: 0, host: '127.0.0.1' });
++      return (fastifyAdapter.getHttpServer().address() as AddressInfo).port;
++    };
++    const request = (port: number, agent: http.Agent) =>
++      new Promise<{ response: http.IncomingMessage; body: string }>(
++        (resolve, reject) => {
++          http
++            .get({ host: '127.0.0.1', port, path: '/', agent }, response => {
++              let body = '';
++              response.setEncoding('utf8');
++              response.on('data', chunk => (body += chunk));
++              response.on('end', () => resolve({ response, body }));
++            })
++            .on('error', reject);
++        },
++      );
++
++    it('should close the connection of a reply sent once shutting down', async () => {
++      fastifyAdapter.initHttpServer({});
++      fastifyAdapter.get('/', () => 'ok');
++      const port = await listen();
++      const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
++
++      try {
++        const before = await request(port, agent);
++        fastifyAdapter.beforeClose();
++        const during = await request(port, agent);
++
++        expect(before.response.headers.connection).toBe('keep-alive');
++        expect(during.response.statusCode).toBe(200);
++        expect(during.body).toBe('ok');
++        expect(during.response.headers.connection).toBe('close');
++      } finally {
++        agent.destroy();
++      }
++    });
++
++    it('should close the connection of a raw response replied to once shutting down', async () => {
++      fastifyAdapter.initHttpServer({});
++      fastifyAdapter.get('/', (_req: FastifyRequest, reply: FastifyReply) => {
++        // Nest middleware and the exception filters of its errors get the
++        // raw response instead of the reply.
++        fastifyAdapter.reply(reply.raw, 'ok');
++      });
++      const port = await listen();
++      const agent = new http.Agent({ keepAlive: true, maxSockets: 1 });
++
++      try {
++        const before = await request(port, agent);
++        fastifyAdapter.beforeClose();
++        const during = await request(port, agent);
++
++        expect(before.response.headers.connection).toBe('keep-alive');
++        expect(during.response.statusCode).toBe(200);
++        expect(during.body).toBe('ok');
++        expect(during.response.headers.connection).toBe('close');
++      } finally {
++        agent.destroy();
++      }
++    });
++
++    it('should close once the requests in flight are answered, without waiting for their connections to time out', async () => {
++      fastifyAdapter.initHttpServer({});
++      // In an object: a reply is a thenable that settles once its response
++      // has finished
++      let pending!: (handle: { reply: FastifyReply }) => void;
++      const received = new Promise<{ reply: FastifyReply }>(
++        resolve => (pending = resolve),
++      );
++      fastifyAdapter.get('/', (_req: FastifyRequest, reply: FastifyReply) =>
++        pending({ reply }),
++      );
++      const port = await listen();
++      // Far longer than the test may take
++      fastifyAdapter.getHttpServer().keepAliveTimeout = 60_000;
++      const agent = new http.Agent({ keepAlive: true });
++
++      try {
++        const response = request(port, agent);
++        const { reply } = await received;
++        const closing = fastifyAdapter.close();
++        reply.send('done');
++
++        expect((await response).response.headers.connection).toBe('close');
++        await closing;
++      } finally {
++        agent.destroy();
++      }
++    });
++  });
++
+   describe('useBodyParser', () => {
+     const registerEchoRoute = () =>
+       fastifyAdapter.post(

@@ -1,0 +1,1043 @@
+diff --git a/docs/en/docs/advanced/request-body-limits.md b/docs/en/docs/advanced/request-body-limits.md
+index e2032423f4aa6..68b23681c7f3d 100644
+--- a/docs/en/docs/advanced/request-body-limits.md
++++ b/docs/en/docs/advanced/request-body-limits.md
+@@ -35,3 +35,19 @@ If the middleware passes the request to a mounted app, the mounted app's limit a
+ If your middleware needs to read those uploads, set the app's limit large enough for them and set smaller limits on the *path operations* that need them.
+ 
+ ///
++
++## Set limits for form fields and files { #set-limits-for-form-fields-and-files }
++
++You can set limits for form fields and files in the `form_limits` configuration.
++
++Each setting inherits independently, so you can override just the limits you need on the app, on a router, in `include_router()`, or on a single *path operation*.
++
++{* ../../docs_src/request_body_limits/tutorial002.py hl[5,13] *}
++
++* `max_fields` sets the maximum number of text fields. The default is 1,000.
++* `max_files` sets the maximum number of files in a multipart form. The default is 1,000.
++* `max_part_size` sets the maximum size in bytes of each text field. The default is 1 MiB. For URL-encoded forms, Starlette counts the encoded name and value together.
++
++FastAPI passes these settings to Starlette when it parses a request for a `Form`, `File`, or `UploadFile` parameter, including parameters in dependencies. Exceeding a parser limit returns HTTP 400. Use `max_body_size` to bound the whole request, including uploaded file contents.
++
++If you parse a form yourself, pass your limits to the first `request.form()` call. Starlette caches the parsed form on that request.
+diff --git a/docs_src/request_body_limits/tutorial002.py b/docs_src/request_body_limits/tutorial002.py
+new file mode 100644
+index 0000000000000..0643393234213
+--- /dev/null
++++ b/docs_src/request_body_limits/tutorial002.py
+@@ -0,0 +1,15 @@
++from typing import Annotated
++
++from fastapi import FastAPI, Form
++
++app = FastAPI(form_limits={"max_fields": 5})
++
++
++@app.post("/notes")
++async def create_note(text: Annotated[str, Form()]):
++    return {"size": len(text)}
++
++
++@app.post("/documents", form_limits={"max_part_size": 2 * 1024 * 1024})
++async def create_document(text: Annotated[str, Form()]):
++    return {"size": len(text)}
+diff --git a/fastapi/.agents/skills/fastapi/SKILL.md b/fastapi/.agents/skills/fastapi/SKILL.md
+index 333845b282ef5..fb506b9965f42 100644
+--- a/fastapi/.agents/skills/fastapi/SKILL.md
++++ b/fastapi/.agents/skills/fastapi/SKILL.md
+@@ -198,6 +198,8 @@ Configure a default with `FastAPI(max_body_size=...)`, a router default with `AP
+ 
+ Middleware that reads the body before routing uses the application limit, even when an upload endpoint allows more. This total limit is separate from per-file validation, parser field counts, and the spool threshold.
+ 
++Use `form_limits` with `max_fields`, `max_files`, or `max_part_size` to configure automatic form parsing. Each key inherits independently from the router or app. `max_part_size` applies to text fields. Use `max_body_size` for a total byte limit that includes files.
++
+ See [Request Body Limits](https://fastapi.tiangolo.com/advanced/request-body-limits/) for an example.
+ 
+ ## Serve Frontend Apps
+diff --git a/fastapi/_form_limits.py b/fastapi/_form_limits.py
+new file mode 100644
+index 0000000000000..14f102c9de8d7
+--- /dev/null
++++ b/fastapi/_form_limits.py
+@@ -0,0 +1,27 @@
++from typing import Annotated
++
++from annotated_doc import Doc
++from pydantic import ConfigDict, NonNegativeInt, TypeAdapter, with_config
++from typing_extensions import TypedDict
++
++
++@with_config(ConfigDict(strict=True, extra="forbid"))
++class _FormLimits(TypedDict, total=False):
++    """Limits for automatic parsing of `Form`, `File`, and `UploadFile` parameters."""
++
++    max_fields: Annotated[
++        NonNegativeInt, Doc("Maximum number of non-file form fields.")
++    ]
++    max_files: Annotated[
++        NonNegativeInt, Doc("Maximum number of files in a multipart form.")
++    ]
++    max_part_size: Annotated[
++        NonNegativeInt, Doc("Maximum size of a non-file field in bytes.")
++    ]
++
++
++_form_limits_adapter = TypeAdapter(_FormLimits)
++
++
++def _validate_form_limits(limits: _FormLimits | None) -> _FormLimits:
++    return {} if limits is None else _form_limits_adapter.validate_python(limits)
+diff --git a/fastapi/applications.py b/fastapi/applications.py
+index 0108e4f09c3e9..becc4c2954158 100644
+--- a/fastapi/applications.py
++++ b/fastapi/applications.py
+@@ -7,6 +7,7 @@
+ from annotated_doc import Doc
+ from fastapi import routing
+ from fastapi._body_limit import AppBodyLimitMiddleware
++from fastapi._form_limits import _FormLimits
+ from fastapi.datastructures import Default, DefaultPlaceholder
+ from fastapi.exception_handlers import (
+     http_exception_handler,
+@@ -884,6 +885,14 @@ class Item(BaseModel):
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> None:
+         self.max_body_size = max_body_size
+         self.debug = debug
+@@ -1012,6 +1021,7 @@ class Item(BaseModel):
+             generate_unique_id_function=generate_unique_id_function,
+             strict_content_type=strict_content_type,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+         self.exception_handlers: dict[
+             Any, Callable[[Request, Any], Response | Awaitable[Response]]
+@@ -1269,6 +1279,14 @@ def add_api_route(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> None:
+         self.router.add_api_route(
+             path,
+@@ -1296,6 +1314,7 @@ def add_api_route(
+             openapi_extra=openapi_extra,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     def frontend(
+@@ -1421,6 +1440,14 @@ def api_route(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         def decorator(func: DecoratedCallable) -> DecoratedCallable:
+             self.router.add_api_route(
+@@ -1449,6 +1476,7 @@ def decorator(func: DecoratedCallable) -> DecoratedCallable:
+                 openapi_extra=openapi_extra,
+                 generate_unique_id_function=generate_unique_id_function,
+                 max_body_size=max_body_size,
++                form_limits=form_limits,
+             )
+             return func
+ 
+@@ -1723,6 +1751,14 @@ def include_router(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> None:
+         """
+         Include an `APIRouter` in the same app.
+@@ -1754,6 +1790,7 @@ def include_router(
+             callbacks=callbacks,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     def get(
+@@ -2103,6 +2140,14 @@ def get(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         """
+         Add a *path operation* using an HTTP GET operation.
+@@ -2144,6 +2189,7 @@ def read_items():
+             openapi_extra=openapi_extra,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     def put(
+@@ -2493,6 +2539,14 @@ def put(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         """
+         Add a *path operation* using an HTTP PUT operation.
+@@ -2539,6 +2593,7 @@ def replace_item(item_id: str, item: Item):
+             openapi_extra=openapi_extra,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     def post(
+@@ -2888,6 +2943,14 @@ def post(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         """
+         Add a *path operation* using an HTTP POST operation.
+@@ -2934,6 +2997,7 @@ def create_item(item: Item):
+             openapi_extra=openapi_extra,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     def delete(
+@@ -3283,6 +3347,14 @@ def delete(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         """
+         Add a *path operation* using an HTTP DELETE operation.
+@@ -3324,6 +3396,7 @@ def delete_item(item_id: str):
+             openapi_extra=openapi_extra,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     def options(
+@@ -3673,6 +3746,14 @@ def options(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         """
+         Add a *path operation* using an HTTP OPTIONS operation.
+@@ -3714,6 +3795,7 @@ def get_item_options():
+             openapi_extra=openapi_extra,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     def head(
+@@ -4063,6 +4145,14 @@ def head(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         """
+         Add a *path operation* using an HTTP HEAD operation.
+@@ -4104,6 +4194,7 @@ def get_items_headers(response: Response):
+             openapi_extra=openapi_extra,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     def patch(
+@@ -4453,6 +4544,14 @@ def patch(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         """
+         Add a *path operation* using an HTTP PATCH operation.
+@@ -4499,6 +4598,7 @@ def update_item(item: Item):
+             openapi_extra=openapi_extra,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     def trace(
+@@ -4848,6 +4948,14 @@ def trace(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         """
+         Add a *path operation* using an HTTP TRACE operation.
+@@ -4889,6 +4997,7 @@ def trace_item(item_id: str):
+             openapi_extra=openapi_extra,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     def websocket_route(
+diff --git a/fastapi/routing.py b/fastapi/routing.py
+index 4ee2551407727..e29b1d58a866b 100644
+--- a/fastapi/routing.py
++++ b/fastapi/routing.py
+@@ -55,6 +55,7 @@
+     Undefined,
+     lenient_issubclass,
+ )
++from fastapi._form_limits import _FormLimits, _validate_form_limits
+ from fastapi.datastructures import Default, DefaultPlaceholder
+ from fastapi.dependencies.models import (
+     Dependant,
+@@ -419,6 +420,7 @@ def get_request_handler(
+     strict_content_type: bool | DefaultPlaceholder = Default(True),
+     stream_item_field: ModelField | None = None,
+     is_json_stream: bool = False,
++    form_limits: _FormLimits | None = None,
+ ) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+     assert dependant.call is not None, "dependant.call must be a function"
+     is_coroutine = _is_coroutine_callable(dependant.call)
+@@ -460,7 +462,10 @@ async def app(request: Request) -> Response:
+             body: Any = Undefined
+             if body_field:
+                 if is_body_form:
+-                    body = await request.form()
++                    limits = _resolve_form_limits(
++                        request.scope.get(_FASTAPI_SCOPE_KEY, {}), form_limits
++                    )
++                    body = await request.form(**limits)
+                     file_stack.push_async_callback(body.close)
+                 else:
+                     body_bytes = await request.body()
+@@ -904,6 +909,7 @@ def matches(self, scope: Scope) -> tuple[Match, Scope]:
+ 
+ _FASTAPI_SCOPE_KEY = "fastapi"
+ _FASTAPI_EFFECTIVE_ROUTE_CONTEXT_KEY = "effective_route_context"
++_FASTAPI_FORM_LIMITS_KEY = "form_limits"
+ _FASTAPI_FRONTEND_PATH_KEY = "frontend_path"
+ _FASTAPI_FRONTEND_SPECIFICITY_KEY = "frontend_specificity"
+ _FASTAPI_INCLUDED_ROUTER_KEY = "included_router"
+@@ -944,13 +950,28 @@ def _get_fastapi_scope(scope: Scope) -> dict[str, Any]:
+     return fastapi_scope
+ 
+ 
++def _resolve_form_limits(
++    fastapi_scope: dict[str, Any], overrides: _FormLimits | None
++) -> _FormLimits:
++    inherited: _FormLimits = fastapi_scope.get(_FASTAPI_FORM_LIMITS_KEY, {})
++    return {**inherited, **overrides} if overrides else inherited
++
++
++def _apply_router_form_limits(scope: Scope, limits: _FormLimits) -> None:
++    if limits and scope["type"] == "http":
++        fastapi_scope = _get_fastapi_scope(scope)
++        fastapi_scope[_FASTAPI_FORM_LIMITS_KEY] = _resolve_form_limits(
++            fastapi_scope, limits
++        )
++
++
+ def _update_scope(scope: Scope, child_scope: Scope) -> None:
+-    fastapi_child_scope = child_scope.get(_FASTAPI_SCOPE_KEY)
+-    for key, value in child_scope.items():
+-        if key != _FASTAPI_SCOPE_KEY:
+-            scope[key] = value
+-    if isinstance(fastapi_child_scope, dict):
+-        _get_fastapi_scope(scope).update(fastapi_child_scope)
++    if _FASTAPI_SCOPE_KEY in child_scope:
++        child_scope = dict(child_scope)
++        fastapi_child_scope = child_scope.pop(_FASTAPI_SCOPE_KEY)
++        if isinstance(fastapi_child_scope, dict):
++            _get_fastapi_scope(scope).update(fastapi_child_scope)
++    scope.update(child_scope)
+ 
+ 
+ def _get_scope_effective_route_context(scope: Scope) -> Any | None:
+@@ -1260,7 +1281,9 @@ def __init__(
+         | DefaultPlaceholder = Default(generate_unique_id),
+         strict_content_type: bool | DefaultPlaceholder = Default(True),
+         max_body_size: int | None = None,
++        form_limits: _FormLimits | None = None,
+     ) -> None:
++        self.form_limits = _validate_form_limits(form_limits)
+         _populate_api_route_state(
+             cast(_APIRouteLike, self),
+             path,
+@@ -1318,6 +1341,7 @@ def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]
+             dependency_overrides_provider=route.dependency_overrides_provider,
+             embed_body_fields=route._embed_body_fields,
+             strict_content_type=route.strict_content_type,
++            form_limits=self.form_limits,
+             stream_item_field=route.stream_item_field,
+             is_json_stream=route.is_json_stream,
+         )
+@@ -1372,6 +1396,7 @@ class _RouterIncludeContext:
+     )
+     dependency_overrides_provider: Any | None = None
+     max_body_size: int | None = None
++    form_limits: _FormLimits = field(default_factory=_FormLimits)
+ 
+     @classmethod
+     def for_include(
+@@ -1392,10 +1417,15 @@ def for_include(
+         generate_unique_id_function: Callable[[APIRoute], str]
+         | DefaultPlaceholder = Default(generate_unique_id),
+         max_body_size: int | None = None,
++        form_limits: _FormLimits | None = None,
+     ) -> "_RouterIncludeContext":
+         validate_max_body_size(max_body_size)
+         return cls(
+             included_router=included_router,
++            form_limits={
++                **_validate_form_limits(form_limits),
++                **included_router.form_limits,
++            },
+             prefix=parent_router.prefix + prefix,
+             tags=[*parent_router.tags, *(tags or [])],
+             dependencies=[*parent_router.dependencies, *(dependencies or [])],
+@@ -1423,6 +1453,8 @@ def combine(
+     ) -> "_RouterIncludeContext":
+         return _RouterIncludeContext(
+             included_router=child_context.included_router,
++            # The enclosing router applies its form limits when it enters the request.
++            form_limits=child_context.form_limits,
+             prefix=self.prefix + child_context.prefix,
+             tags=[*self.tags, *child_context.tags],
+             dependencies=[*self.dependencies, *child_context.dependencies],
+@@ -1879,6 +1911,7 @@ def matches(self, scope: Scope) -> tuple[Match, Scope]:
+             )
+ 
+     async def handle(self, scope: Scope, receive: Receive, send: Send) -> None:
++        _apply_router_form_limits(scope, self.include_context.form_limits)
+         _get_fastapi_scope(scope)[_FASTAPI_INCLUDED_ROUTER_KEY] = self
+         await self.original_router.handle(scope, receive, send)
+ 
+@@ -1892,7 +1925,7 @@ async def _handle_selected(
+             )
+             await default(scope, receive, send)
+             return
+-        scope.update(child_scope)
++        _update_scope(scope, child_scope)
+         if isinstance(route, _IncludedRouter):
+             await route.handle(scope, receive, send)
+             return
+@@ -2656,6 +2689,14 @@ def __init__(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> None:
+         validate_max_body_size(max_body_size)
+         # Determine the lifespan context to use
+@@ -2708,6 +2749,7 @@ def __init__(
+         self.route_class = route_class
+         self.default_response_class = default_response_class
+         self.generate_unique_id_function = generate_unique_id_function
++        self.form_limits = _validate_form_limits(form_limits)
+         self.strict_content_type = strict_content_type
+         self.max_body_size = max_body_size
+         self._routes_version = 0
+@@ -2866,6 +2908,7 @@ def frontend(
+     async def app(self, scope: Scope, receive: Receive, send: Send) -> None:
+         assert scope["type"] in ("http", "websocket", "lifespan")
+ 
++        _apply_router_form_limits(scope, self.form_limits)
+         if "router" not in scope:
+             scope["router"] = self
+ 
+@@ -2877,7 +2920,7 @@ async def app(self, scope: Scope, receive: Receive, send: Send) -> None:
+         for route in self.routes:
+             match, child_scope = route.matches(scope)
+             if match == Match.FULL:
+-                scope.update(child_scope)
++                _update_scope(scope, child_scope)
+                 _route_selected(
+                     scope=scope,
+                     path=getattr(route, "path_format", None),
+@@ -2890,7 +2933,7 @@ async def app(self, scope: Scope, receive: Receive, send: Send) -> None:
+ 
+         if partial is not None:
+             route, child_scope = partial
+-            scope.update(child_scope)
++            _update_scope(scope, child_scope)
+             _route_selected(
+                 scope=scope,
+                 path=getattr(route, "path_format", None),
+@@ -3116,6 +3159,14 @@ def add_api_route(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> None:
+         route_class = route_class_override or self.route_class
+         responses = responses or {}
+@@ -3135,6 +3186,10 @@ def add_api_route(
+         current_generate_unique_id = get_value_or_default(
+             generate_unique_id_function, self.generate_unique_id_function
+         )
++        # Keep the existing constructor call for custom routes without form settings.
++        route_options: dict[str, Any] = {}
++        if form_limits is not None:
++            route_options["form_limits"] = form_limits
+         route = route_class(
+             self.prefix + path,
+             endpoint=endpoint,
+@@ -3166,6 +3221,7 @@ def add_api_route(
+                 strict_content_type, self.strict_content_type
+             ),
+             max_body_size=get_body_size_limit(max_body_size, self.max_body_size),
++            **route_options,
+         )
+         self.routes.append(route)
+         self._mark_routes_changed()
+@@ -3215,6 +3271,14 @@ def api_route(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         def decorator(func: DecoratedCallable) -> DecoratedCallable:
+             self.add_api_route(
+@@ -3244,6 +3308,7 @@ def decorator(func: DecoratedCallable) -> DecoratedCallable:
+                 openapi_extra=openapi_extra,
+                 generate_unique_id_function=generate_unique_id_function,
+                 max_body_size=max_body_size,
++                form_limits=form_limits,
+             )
+             return func
+ 
+@@ -3474,6 +3539,14 @@ def include_router(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> None:
+         """
+         Include another `APIRouter` in the same current `APIRouter`.
+@@ -3539,6 +3612,7 @@ def read_users():
+             include_in_schema=include_in_schema,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+         self.routes.append(
+             _IncludedRouter(original_router=router, include_context=include_context)
+@@ -3900,6 +3974,14 @@ def get(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         """
+         Add a *path operation* using an HTTP GET operation.
+@@ -3945,6 +4027,7 @@ def read_items():
+             openapi_extra=openapi_extra,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     def put(
+@@ -4294,6 +4377,14 @@ def put(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         """
+         Add a *path operation* using an HTTP PUT operation.
+@@ -4344,6 +4435,7 @@ def replace_item(item_id: str, item: Item):
+             openapi_extra=openapi_extra,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     def post(
+@@ -4693,6 +4785,14 @@ def post(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         """
+         Add a *path operation* using an HTTP POST operation.
+@@ -4743,6 +4843,7 @@ def create_item(item: Item):
+             openapi_extra=openapi_extra,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     def delete(
+@@ -5092,6 +5193,14 @@ def delete(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         """
+         Add a *path operation* using an HTTP DELETE operation.
+@@ -5137,6 +5246,7 @@ def delete_item(item_id: str):
+             openapi_extra=openapi_extra,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     def options(
+@@ -5486,6 +5596,14 @@ def options(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         """
+         Add a *path operation* using an HTTP OPTIONS operation.
+@@ -5531,6 +5649,7 @@ def get_item_options():
+             openapi_extra=openapi_extra,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     def head(
+@@ -5880,6 +5999,14 @@ def head(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         """
+         Add a *path operation* using an HTTP HEAD operation.
+@@ -5930,6 +6057,7 @@ def get_items_headers(response: Response):
+             openapi_extra=openapi_extra,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     def patch(
+@@ -6279,6 +6407,14 @@ def patch(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         """
+         Add a *path operation* using an HTTP PATCH operation.
+@@ -6329,6 +6465,7 @@ def update_item(item: Item):
+             openapi_extra=openapi_extra,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     def trace(
+@@ -6678,6 +6815,14 @@ def trace(
+                 """
+             ),
+         ] = None,
++        form_limits: Annotated[
++            _FormLimits | None,
++            Doc(
++                "Limits for automatic form parsing. Set field and file counts with "
++                "`max_fields` and `max_files`, or the size of a text field in bytes "
++                "with `max_part_size`. Each omitted setting inherits its default."
++            ),
++        ] = None,
+     ) -> Callable[[DecoratedCallable], DecoratedCallable]:
+         """
+         Add a *path operation* using an HTTP TRACE operation.
+@@ -6728,6 +6873,7 @@ def trace_item(item_id: str):
+             openapi_extra=openapi_extra,
+             generate_unique_id_function=generate_unique_id_function,
+             max_body_size=max_body_size,
++            form_limits=form_limits,
+         )
+ 
+     # TODO: remove this once the lifespan (or alternative) interface is improved
+diff --git a/tests/test_form_limits.py b/tests/test_form_limits.py
+new file mode 100644
+index 0000000000000..9f86ecd9b7cb7
+--- /dev/null
++++ b/tests/test_form_limits.py
+@@ -0,0 +1,118 @@
++from typing import Annotated
++
++import pytest
++from fastapi import APIRouter, Depends, FastAPI, Form, Request
++from fastapi._form_limits import _FormLimits
++from fastapi.routing import APIRoute
++from fastapi.testclient import TestClient
++
++
++async def field(text: Annotated[str, Form()]):
++    return text
++
++
++def test_nested_and_reused_router_limits():
++    # Each level contributes a different setting. Reusing the router must not
++    # change the configuration of its other inclusions.
++    child = APIRouter(form_limits={"max_fields": 1})
++    child.post("/", form_limits={"max_part_size": 3})(field)
++    parent = APIRouter()
++    parent.include_router(child, form_limits={"max_fields": 4})
++    app = FastAPI(form_limits={"max_part_size": 1})
++    app.include_router(parent, prefix="/one", form_limits={"max_files": 0})
++    app.include_router(parent, prefix="/two", form_limits={"max_files": 1})
++    client = TestClient(app)
++    payload = [("text", (None, "abc")), ("file", ("f", b"12345"))]
++    assert client.post("/one/", files=payload).status_code == 400
++    assert client.post("/two/", files=payload).json() == "abc"
++    assert (
++        client.post("/two/", files=[*payload, ("text", (None, "z"))]).status_code == 400
++    )
++    assert client.post("/two/", files={"text": (None, "abcd")}).status_code == 400
++    assert client.post("/one/", files=payload).status_code == 400
++
++
++def test_mounted_app_and_direct_route():
++    route = APIRoute("/", field, methods=["POST"], form_limits={"max_fields": 1})
++    child = FastAPI(routes=[route])
++    app = FastAPI(form_limits={"max_part_size": 2, "max_fields": 0})
++    app.mount("/child", child)
++    client = TestClient(app)
++    assert client.post("/child/", files={"text": (None, "ab")}).json() == "ab"
++    assert client.post("/child/", files={"text": (None, "abc")}).status_code == 400
++
++
++@pytest.mark.parametrize("included", [False, True])
++def test_route_scope_preserves_inherited_form_limits(included):
++    class RouteWithMetadata(APIRoute):
++        def matches(self, scope):
++            match, child_scope = super().matches(scope)
++            child_scope["fastapi"] = {"custom": True}
++            return match, child_scope
++
++    async def endpoint(request: Request, text: Annotated[str, Form()]):
++        return [text, request.scope["fastapi"]["custom"]]
++
++    route = RouteWithMetadata("/", endpoint, methods=["POST"])
++    app = FastAPI(form_limits={"max_fields": 1}, routes=[] if included else [route])
++    if included:
++        app.include_router(APIRouter(routes=[route]))
++    client = TestClient(app)
++    assert client.post("/", data={"text": "ok"}).json() == ["ok", True]
++    assert client.post("/", data={"text": "ok", "extra": "v"}).status_code == 400
++
++
++def test_dependency_parses_once_and_preserves_body_limit():
++    app = FastAPI(form_limits={"max_fields": 1}, max_body_size=25)
++
++    @app.post("/")
++    async def endpoint(request: Request, text: Annotated[str, Depends(field)]):
++        cached = await request.form(max_fields=0)
++        return cached["text"] == text
++
++    client = TestClient(app)
++    assert client.post("/", data={"text": "ok"}).json() is True
++    assert client.post("/", data={"text": "ok", "extra": "v"}).status_code == 400
++    assert client.post("/", data={"text": "x" * 30}).status_code == 413
++
++
++@pytest.mark.parametrize(
++    "limits",
++    [
++        {"max_parts": 1},
++        {"max_files": -1},
++        {"max_fields": False},
++        {"max_part_size": 1.5},
++    ],
++)
++def test_invalid_configuration(limits):
++    with pytest.raises(ValueError):
++        FastAPI(form_limits=limits)
++
++
++def test_invalid_route_and_inclusion_limits():
++    with pytest.raises(ValueError, match="max_fields"):
++        FastAPI().include_router(APIRouter(), form_limits={"max_fields": -1})
++    with pytest.raises(ValueError, match="max_fields"):
++        APIRoute("/", field, form_limits={"max_fields": -1})
++
++
++def test_caller_settings_are_copied():
++    limits: _FormLimits = {"max_fields": 1}
++    app = FastAPI(form_limits=limits)
++    limits["max_fields"] = 0
++    app.post("/")(field)
++    assert TestClient(app).post("/", data={"text": "ok"}).json() == "ok"
++
++
++def test_manual_form_parsing_uses_explicit_limits():
++    app = FastAPI(form_limits={"max_fields": 0})
++
++    @app.post("/")
++    async def manual(request: Request):
++        async with request.form(max_fields=1) as form:
++            return form["text"]
++
++    client = TestClient(app)
++    assert client.post("/", data={"text": "ok"}).json() == "ok"
++    assert client.post("/", data={"text": "ok", "extra": "v"}).status_code == 400
+diff --git a/tests/test_request_body_limits.py b/tests/test_request_body_limits.py
+index 4e566436e72a2..a92c3e134d42b 100644
+--- a/tests/test_request_body_limits.py
++++ b/tests/test_request_body_limits.py
+@@ -5,6 +5,7 @@
+ import httpx
+ import pytest
+ from fastapi import APIRouter, Body, FastAPI, File, Request, UploadFile, WebSocket
++from fastapi._form_limits import _FormLimits
+ from fastapi.routing import APIRoute
+ from fastapi.testclient import TestClient
+ from starlette.exceptions import HTTPException
+@@ -115,16 +116,24 @@ async def test_boundary_sizes(limit, size, expected):
+         "add_api_route",
+     ],
+ )
+-async def test_operation_methods_forward_limit(owner, method):
++async def test_operation_methods_forward_limits(owner, method):
+     app = FastAPI(max_body_size=1)
+     router = APIRouter()
+     target = app if owner == "app" else router
++    limits: _FormLimits = {"max_fields": 1}
+     if method == "add_api_route":
+-        target.add_api_route("/", echo, methods=["POST"], max_body_size=5)
++        target.add_api_route(
++            "/", echo, methods=["POST"], max_body_size=5, form_limits=limits
++        )
+     elif method == "api_route":
+-        target.api_route("/", methods=["POST"], max_body_size=5)(echo)
++        target.api_route("/", methods=["POST"], max_body_size=5, form_limits=limits)(
++            echo
++        )
+     else:
+-        getattr(target, method)("/", max_body_size=5)(echo)
++        getattr(target, method)("/", max_body_size=5, form_limits=limits)(echo)
++    route = target.routes[-1]
++    assert isinstance(route, APIRoute)
++    assert route.form_limits == limits
+     if owner == "router":
+         app.include_router(router)
+     http_method = "POST" if method in {"api_route", "add_api_route"} else method.upper()
+diff --git a/tests/test_tutorial/test_request_body_limits/__init__.py b/tests/test_tutorial/test_request_body_limits/__init__.py
+new file mode 100644
+index 0000000000000..e69de29bb2d1d
+diff --git a/tests/test_tutorial/test_request_body_limits.py b/tests/test_tutorial/test_request_body_limits/test_tutorial001.py
+similarity index 100%
+rename from tests/test_tutorial/test_request_body_limits.py
+rename to tests/test_tutorial/test_request_body_limits/test_tutorial001.py
+diff --git a/tests/test_tutorial/test_request_body_limits/test_tutorial002.py b/tests/test_tutorial/test_request_body_limits/test_tutorial002.py
+new file mode 100644
+index 0000000000000..842c0c89328b8
+--- /dev/null
++++ b/tests/test_tutorial/test_request_body_limits/test_tutorial002.py
+@@ -0,0 +1,23 @@
++import pytest
++from fastapi.testclient import TestClient
++
++from docs_src.request_body_limits.tutorial002 import app
++
++client = TestClient(app)
++
++
++@pytest.mark.parametrize("multipart", [False, True])
++def test_form_limits(multipart):
++    value = "x" * (1024 * 1024 + 1)
++
++    def submit(path: str, fields: dict[str, str]):
++        if multipart:
++            return client.post(path, files={k: (None, v) for k, v in fields.items()})
++        return client.post(path, data=fields)
++
++    assert submit("/notes", {"text": "ok"}).json() == {"size": 2}
++    assert submit("/notes", {"text": value}).status_code == 400
++    assert submit("/documents", {"text": value}).json() == {"size": len(value)}
++    fields = {"text": "ok", **{str(i): "v" for i in range(4)}}
++    assert submit("/documents", fields).json() == {"size": 2}
++    assert submit("/documents", {**fields, "extra": "v"}).status_code == 400
+
+diff --git a/src/ajax.js b/src/ajax.js
+--- a/src/ajax.js
++++ b/src/ajax.js
+@@ -10,3 +10,3 @@
+-	timeout: 0,
++	timeout: 30000,

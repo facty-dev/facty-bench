@@ -1,0 +1,133 @@
+diff --git a/fastapi/applications.py b/fastapi/applications.py
+index 627130daf19be..65bb5078c71df 100644
+--- a/fastapi/applications.py
++++ b/fastapi/applications.py
+@@ -12,7 +12,6 @@
+     websocket_request_validation_exception_handler,
+ )
+ from fastapi.exceptions import RequestValidationError, WebSocketRequestValidationError
+-from fastapi.logger import logger
+ from fastapi.middleware.asyncexitstack import AsyncExitStackMiddleware
+ from fastapi.openapi.docs import (
+     get_redoc_html,
+@@ -641,21 +640,6 @@ async def read_items():
+                 """
+             ),
+         ] = None,
+-        openapi_prefix: Annotated[
+-            str,
+-            Doc(
+-                """
+-                A URL prefix for the OpenAPI URL.
+-                """
+-            ),
+-            deprecated(
+-                """
+-                "openapi_prefix" has been deprecated in favor of "root_path", which
+-                follows more closely the ASGI standard, is simpler, and more
+-                automatic.
+-                """
+-            ),
+-        ] = "",
+         root_path: Annotated[
+             str,
+             Doc(
+@@ -879,15 +863,6 @@ class Item(BaseModel):
+                 """
+             ),
+         ] = True,
+-        **extra: Annotated[
+-            Any,
+-            Doc(
+-                """
+-                Extra keyword arguments to be stored in the app, not used by FastAPI
+-                anywhere.
+-                """
+-            ),
+-        ],
+     ) -> None:
+         self.debug = debug
+         self.title = title
+@@ -908,7 +883,6 @@ class Item(BaseModel):
+         self.servers = servers or []
+         self.separate_input_output_schemas = separate_input_output_schemas
+         self.openapi_external_docs = openapi_external_docs
+-        self.extra = extra
+         self.openapi_version: Annotated[
+             str,
+             Doc(
+@@ -945,14 +919,6 @@ class Item(BaseModel):
+         if self.openapi_url:
+             assert self.title, "A title must be provided for OpenAPI, e.g.: 'My API'"
+             assert self.version, "A version must be provided for OpenAPI, e.g.: '2.1.0'"
+-        # TODO: remove when discarding the openapi_prefix parameter
+-        if openapi_prefix:
+-            logger.warning(
+-                '"openapi_prefix" has been deprecated in favor of "root_path", which '
+-                "follows more closely the ASGI standard, is simpler, and more "
+-                "automatic. Check the docs at "
+-                "https://fastapi.tiangolo.com/advanced/sub-applications/"
+-            )
+         self.webhooks: Annotated[
+             routing.APIRouter,
+             Doc(
+@@ -965,7 +931,7 @@ class Item(BaseModel):
+                 """
+             ),
+         ] = webhooks or routing.APIRouter()
+-        self.root_path = root_path or openapi_prefix
++        self.root_path = root_path
+         self.state: Annotated[
+             State,
+             Doc(
+diff --git a/tests/test_deprecated_openapi_prefix.py b/tests/test_deprecated_openapi_prefix.py
+deleted file mode 100644
+index 24198af3465ed..0000000000000
+--- a/tests/test_deprecated_openapi_prefix.py
++++ /dev/null
+@@ -1,45 +0,0 @@
+-from fastapi import FastAPI, Request
+-from fastapi.testclient import TestClient
+-from inline_snapshot import snapshot
+-
+-app = FastAPI(openapi_prefix="/api/v1")
+-
+-
+-@app.get("/app")
+-def read_main(request: Request):
+-    return {"message": "Hello World", "root_path": request.scope.get("root_path")}
+-
+-
+-client = TestClient(app)
+-
+-
+-def test_main():
+-    response = client.get("/app")
+-    assert response.status_code == 200
+-    assert response.json() == {"message": "Hello World", "root_path": "/api/v1"}
+-
+-
+-def test_openapi():
+-    response = client.get("/openapi.json")
+-    assert response.status_code == 200
+-    assert response.json() == snapshot(
+-        {
+-            "openapi": "3.1.0",
+-            "info": {"title": "FastAPI", "version": "0.1.0"},
+-            "paths": {
+-                "/app": {
+-                    "get": {
+-                        "summary": "Read Main",
+-                        "operationId": "read_main_app_get",
+-                        "responses": {
+-                            "200": {
+-                                "description": "Successful Response",
+-                                "content": {"application/json": {"schema": {}}},
+-                            }
+-                        },
+-                    }
+-                }
+-            },
+-            "servers": [{"url": "/api/v1"}],
+-        }
+-    )

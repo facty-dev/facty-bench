@@ -1,0 +1,92 @@
+diff --git a/packages/core/router/legacy-route-converter.ts b/packages/core/router/legacy-route-converter.ts
+index 32ecbc8535f..4898742f2d0 100644
+--- a/packages/core/router/legacy-route-converter.ts
++++ b/packages/core/router/legacy-route-converter.ts
+@@ -64,7 +64,7 @@ export class LegacyRouteConverter {
+     }
+ 
+     // When route includes any wildcard segments in the middle.
+-    if (normalizedRoute.includes('/*/')) {
++    if (normalizedRoute.includes('/*/') || normalizedRoute.includes('/(.*)/')) {
+       const convertedRoute = this.convertMidPathWildcards(route);
+       printWarning(route, convertedRoute);
+       return convertedRoute;
+@@ -88,7 +88,7 @@ export class LegacyRouteConverter {
+ 
+   private static convertMidPathWildcards(route: string): string {
+     return route.replaceAll(
+-      /\/\*(?=\/)/g,
++      /\/(?:\(\.\*\)|\*)(?=\/)/g,
+       (_match, offset) => `/*path${offset}`,
+     );
+   }
+diff --git a/packages/core/test/middleware/utils.spec.ts b/packages/core/test/middleware/utils.spec.ts
+index 093af27b848..4b0ca2a7507 100644
+--- a/packages/core/test/middleware/utils.spec.ts
++++ b/packages/core/test/middleware/utils.spec.ts
+@@ -339,6 +339,20 @@ describe('middleware utils', () => {
+         );
+       });
+     });
++    describe('when route is excluded (legacy mid-path syntax (.*))', () => {
++      it('should return true', () => {
++        const excludedRoutes = mapToExcludeRoute([
++          {
++            path: '/cats/(.*)/avatar',
++            method: RequestMethod.GET,
++          },
++        ]);
++        vi.spyOn(adapter, 'getRequestUrl').mockReturnValue('/cats/3/avatar');
++        expect(isMiddlewareRouteExcluded({}, excludedRoutes, adapter)).toBe(
++          true,
++        );
++      });
++    });
+     describe('when route is not excluded', () => {
+       it('should return false', () => {
+         expect(isMiddlewareRouteExcluded({}, [], adapter)).toBe(false);
+diff --git a/packages/core/test/router/legacy-route-converter.spec.ts b/packages/core/test/router/legacy-route-converter.spec.ts
+index 46616d13cb7..4cd16eb90fb 100644
+--- a/packages/core/test/router/legacy-route-converter.spec.ts
++++ b/packages/core/test/router/legacy-route-converter.spec.ts
+@@ -46,6 +46,12 @@ describe('LegacyRouteConverter', () => {
+           LegacyRouteConverter.tryConvert('/a/*/b/(.*)', { logs: false }),
+         ).toBe('/a/*path2/b/{*path}');
+       });
++
++      it('should convert trailing (.*) when an earlier (.*) is present', () => {
++        expect(
++          LegacyRouteConverter.tryConvert('/a/(.*)/b/(.*)', { logs: false }),
++        ).toBe('/a/*path2/b/{*path}');
++      });
+     });
+ 
+     describe('* wildcard', () => {
+@@ -71,6 +77,12 @@ describe('LegacyRouteConverter', () => {
+         ).toBe('/a/*path2/b/{*path}');
+       });
+ 
++      it('should convert the trailing * when an earlier (.*) is present', () => {
++        expect(
++          LegacyRouteConverter.tryConvert('/a/(.*)/b/*', { logs: false }),
++        ).toBe('/a/*path2/b/{*path}');
++      });
++
+       it('should convert a trailing * with no leading static segment', () => {
+         expect(LegacyRouteConverter.tryConvert('/*/*', { logs: false })).toBe(
+           '/*path0/{*path}',
+@@ -125,6 +137,14 @@ describe('LegacyRouteConverter', () => {
+         LegacyRouteConverter.tryConvert('/a/*/b', { logs: true });
+         expect(warnSpy).toHaveBeenCalled();
+       });
++
++      it('should convert mid-path (.*) segments to named params', () => {
++        expect(
++          LegacyRouteConverter.tryConvert('/files/(.*)/download', {
++            logs: false,
++          }),
++        ).toBe('/files/*path6/download');
++      });
+     });
+ 
+     describe('no-op routes', () => {

@@ -1,0 +1,272 @@
+diff --git a/packages/core/nest-application-context.ts b/packages/core/nest-application-context.ts
+index 66b5f01c438..4358adae05d 100644
+--- a/packages/core/nest-application-context.ts
++++ b/packages/core/nest-application-context.ts
+@@ -73,7 +73,13 @@ export class NestApplicationContext<
+     private readonly scope = new Array<Type<any>>(),
+   ) {
+     super();
+-    this.injector = new Injector();
++    // Like `ModuleRef`, decorate what `resolve()` creates with the container's
++    // instrument, so request-scoped and transient providers are instrumented too.
++    this.injector = new Injector({
++      preview: false,
++      instanceDecorator:
++        container.contextOptions?.instrument?.instanceDecorator,
++    });
+     this.moduleCompiler = container.getModuleCompiler();
+ 
+     if (this.appOptions.preview) {
+diff --git a/packages/core/test/nest-application-context.spec.ts b/packages/core/test/nest-application-context.spec.ts
+index 706a0438903..6f94cbc1c17 100644
+--- a/packages/core/test/nest-application-context.spec.ts
++++ b/packages/core/test/nest-application-context.spec.ts
+@@ -687,6 +687,37 @@ describe('NestApplicationContext', () => {
+     });
+   });
+ 
++  describe('instrument', () => {
++    it("should decorate providers created by resolve() with the container's instrument", async () => {
++      @Injectable({ scope: Scope.REQUEST })
++      class RequestService {}
++
++      const decorated = new WeakSet<object>();
++      const nestContainer = new NestContainer(undefined, {
++        instrument: {
++          instanceDecorator: (instance: unknown) => {
++            decorated.add(instance as object);
++            return instance;
++          },
++        },
++      });
++      const { moduleRef } = (await nestContainer.addModule(class T {}, []))!;
++      nestContainer.addProvider(RequestService, moduleRef.token);
++      await new InstanceLoader(
++        nestContainer,
++        new Injector(),
++        new GraphInspector(nestContainer),
++      ).createInstancesOfDependencies(nestContainer.getModules());
++
++      const applicationContext = new NestApplicationContext(nestContainer);
++      applicationContext.selectContextModule();
++
++      const instance = await applicationContext.resolve(RequestService);
++      expect(instance).toBeInstanceOf(RequestService);
++      expect(decorated.has(instance)).toBe(true);
++    });
++  });
++
+   describe('get', () => {
+     describe('when scope = DEFAULT', () => {
+       it('should get value with function injection key', async () => {
+diff --git a/packages/testing/test/testing-module-builder.spec.ts b/packages/testing/test/testing-module-builder.spec.ts
+index 2c0a5c4b9a5..03389b1ee52 100644
+--- a/packages/testing/test/testing-module-builder.spec.ts
++++ b/packages/testing/test/testing-module-builder.spec.ts
+@@ -144,6 +144,81 @@ describe('TestingModuleBuilder', () => {
+     });
+   });
+ 
++  describe('instrument', () => {
++    function createInstrument() {
++      const decorated = new WeakSet<object>();
++      return {
++        decorated,
++        instrument: {
++          instanceDecorator: (instance: unknown) => {
++            if (typeof instance === 'object' && instance !== null) {
++              decorated.add(instance);
++            }
++            return instance;
++          },
++        },
++      };
++    }
++
++    it('should decorate providers with the instanceDecorator', async () => {
++      @Injectable()
++      class Service {}
++
++      const { decorated, instrument } = createInstrument();
++      const module = await Test.createTestingModule(
++        { providers: [Service] },
++        { instrument },
++      ).compile();
++
++      expect(decorated.has(module.get(Service))).toBe(true);
++    });
++
++    it('should decorate overridden providers', async () => {
++      @Injectable()
++      class Service {}
++      @Injectable()
++      class FakeService {}
++
++      const { decorated, instrument } = createInstrument();
++      const module = await Test.createTestingModule(
++        { providers: [Service] },
++        { instrument },
++      )
++        .overrideProvider(Service)
++        .useClass(FakeService)
++        .compile();
++
++      const service = module.get(Service);
++      expect(service).toBeInstanceOf(FakeService);
++      expect(decorated.has(service)).toBe(true);
++    });
++
++    it('should decorate request-scoped providers when they are resolved', async () => {
++      @Injectable({ scope: Scope.REQUEST })
++      class RequestService {}
++
++      const { decorated, instrument } = createInstrument();
++      const module = await Test.createTestingModule(
++        { providers: [RequestService] },
++        { instrument },
++      ).compile();
++
++      expect(decorated.has(await module.resolve(RequestService))).toBe(true);
++    });
++
++    it('should not decorate anything without the option', async () => {
++      @Injectable()
++      class Service {}
++
++      const { decorated } = createInstrument();
++      const module = await Test.createTestingModule({
++        providers: [Service],
++      }).compile();
++
++      expect(decorated.has(module.get(Service))).toBe(false);
++    });
++  });
++
+   describe('compile', () => {
+     it('should return a TestingModule instance', async () => {
+       @ModuleDecorator({})
+diff --git a/packages/testing/test/testing-module.spec.ts b/packages/testing/test/testing-module.spec.ts
+index a9a2b35d17a..eb52e4fb934 100644
+--- a/packages/testing/test/testing-module.spec.ts
++++ b/packages/testing/test/testing-module.spec.ts
+@@ -92,6 +92,53 @@ describe('TestingModule', () => {
+     });
+   });
+ 
++  describe('instrument', () => {
++    const instrument = { instanceDecorator: (instance: unknown) => instance };
++
++    async function compileWithInstrument() {
++      @ModuleDecorator({})
++      class TestAppModule {}
++
++      return Test.createTestingModule(
++        { imports: [TestAppModule] },
++        { instrument },
++      ).compile();
++    }
++
++    it("should pass the module's instrument to the application", async () => {
++      const module = await compileWithInstrument();
++
++      const app: any = module.createNestApplication(createMockAdapter() as any);
++
++      expect(app.appOptions.instrument).toBe(instrument);
++    });
++
++    it("should keep the application's own instrument", async () => {
++      const module = await compileWithInstrument();
++      const own = { instanceDecorator: (instance: unknown) => instance };
++
++      const app: any = module.createNestApplication(
++        createMockAdapter() as any,
++        { instrument: own },
++      );
++
++      expect(app.appOptions.instrument).toBe(own);
++    });
++
++    it("should pass the module's instrument to a microservice, without changing its options", async () => {
++      await tryLoadPackage('@nestjs/microservices', () => ({
++        NestMicroservice: MockNestMicroservice,
++      }));
++      const module = await compileWithInstrument();
++      const options = { transport: 0 };
++
++      const microservice: any = module.createNestMicroservice(options);
++
++      expect(microservice.options).toEqual({ transport: 0, instrument });
++      expect(options).toEqual({ transport: 0 });
++    });
++  });
++
+   describe('createNestApplication', () => {
+     it('should create a NestApplication and return a Proxy when given an adapter', async () => {
+       @ModuleDecorator({})
+diff --git a/packages/testing/testing-module.builder.ts b/packages/testing/testing-module.builder.ts
+index 1d1186d40d3..2df514b6366 100644
+--- a/packages/testing/testing-module.builder.ts
++++ b/packages/testing/testing-module.builder.ts
+@@ -35,7 +35,7 @@ import {
+  */
+ export type TestingModuleOptions = Pick<
+   NestApplicationContextOptions,
+-  'moduleIdGeneratorAlgorithm'
++  'moduleIdGeneratorAlgorithm' | 'instrument'
+ >;
+ 
+ /**
+@@ -198,6 +198,8 @@ export class TestingModuleBuilder {
+     const injector = new TestingInjector({
+       preview: options?.preview ?? false,
+       snapshot: options?.snapshot ?? false,
++      instanceDecorator:
++        this.container.contextOptions?.instrument?.instanceDecorator,
+     });
+     const instanceLoader = new TestingInstanceLoader(
+       this.container,
+diff --git a/packages/testing/testing-module.ts b/packages/testing/testing-module.ts
+index 5d4d5f9680c..b63c20a88b7 100644
+--- a/packages/testing/testing-module.ts
++++ b/packages/testing/testing-module.ts
+@@ -87,9 +87,10 @@ export class TestingModule extends NestApplicationContext {
+       | undefined,
+     options?: NestApplicationOptions,
+   ): T {
+-    const [httpAdapter, appOptions] = this.isHttpServer(serverOrOptions)
++    const [httpAdapter, ownOptions] = this.isHttpServer(serverOrOptions)
+       ? [serverOrOptions, options]
+       : [this.createHttpAdapter(), serverOrOptions];
++    const appOptions = this.withModuleInstrument(ownOptions);
+ 
+     this.applyLogger(appOptions);
+     this.container.setHttpAdapter(httpAdapter);
+@@ -114,12 +115,27 @@ export class TestingModule extends NestApplicationContext {
+     this.applyLogger(options);
+     return new NestMicroservice(
+       this.container,
+-      options,
++      this.withModuleInstrument(options),
+       this.graphInspector,
+       this.applicationConfig,
+     );
+   }
+ 
++  /**
++   * The `instrument` passed to `Test.createTestingModule()` has already decorated
++   * the module's providers; applications and microservices created from the
++   * module use it too, unless their own options set one.
++   */
++  private withModuleInstrument<
++    T extends NestApplicationContextOptions | undefined,
++  >(options: T): T {
++    const instrument = this.container.contextOptions?.instrument;
++    if (!instrument || options?.instrument) {
++      return options;
++    }
++    return { ...options, instrument } as T;
++  }
++
+   private createHttpAdapter<T = any>(httpServer?: T): AbstractHttpAdapter {
+     const { ExpressAdapter } = loadPackageCached(
+       '@nestjs/platform-express',

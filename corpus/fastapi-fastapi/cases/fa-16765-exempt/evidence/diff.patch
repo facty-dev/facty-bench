@@ -1,0 +1,306 @@
+diff --git a/docs/tr/docs/advanced/advanced-dependencies.md b/docs/tr/docs/advanced/advanced-dependencies.md
+index 7203e46fd9635..afb4b65e9abd3 100644
+--- a/docs/tr/docs/advanced/advanced-dependencies.md
++++ b/docs/tr/docs/advanced/advanced-dependencies.md
+@@ -64,6 +64,93 @@ Buradaki her şeyi anladıysanız, security için kullanılan bu yardımcı ara
+ 
+ ///
+ 
++## Dependency Eşzamanlılığını Sınırlama { #limit-dependency-concurrency }
++
++Bazı durumlarda, bir dependency'yi aynı anda kaç request'in kullanabileceğini sınırlamak isteyebilirsiniz.
++
++Örneğin, veritabanınızda kullanılabilir bağlantı sayısı sınırlı olabilir. Yeni request'lerin session oluşturmadan önce, başka bir request'in kendi session'ıyla işini bitirmesini beklemesini sağlayabilirsiniz.
++
++Bunu `Depends()` içindeki `max_concurrency` ile yapabilirsiniz.
++
++[SQL veritabanları rehberindeki](../tutorial/sql-databases.md) `SessionDep` alias'ını güncelleyelim:
++
++```Python
++SessionDep = Annotated[Session, Depends(get_session, max_concurrency=5)]
++```
++
++Artık bu dependency aracılığıyla aynı anda en fazla **beş request** açık bir veritabanı session'ına sahip olabilir.
++
++Başka bir request'in session'a ihtiyacı olursa, bu session'lardan biri kapanana kadar bekler.
++
++Beklerken **bir worker thread'i meşgul etmez**, böylece bu thread'ler başka kodları çalıştırabilir.
++
++Değer pozitif bir tam sayı olmalıdır. Varsayılan değer `None`'dır; bu, FastAPI'nin dependency'nin aynı anda kaç kez çalışabileceğini sınırlamadığı anlamına gelir.
++
++### Limiti Route'lar Arasında Paylaşma { #share-the-limit-between-routes }
++
++Bu örnekteki tüm route'lar aynı `SessionDep` alias'ını kullandığından, beş session'lık limiti paylaşır.
++
++Bir limiti paylaşmak için, örneğin buradaki gibi bir `Annotated` alias'ında, **aynı `Depends()` objesini** yeniden kullanın.
++
++Her route için yeni bir `Depends(get_session, max_concurrency=5)` yazarsanız, her birinin kendine ait beş session'lık limiti olur. Hepsi aynı `get_session` function'ını kullansa da bu durum değişmez.
++
++Aynı `SessionDep` başka bir uygulamada yeniden kullanıldığında da, her iki uygulama aynı event loop içinde çalıştığı sürece limit paylaşılır. Buna mount edilmiş uygulamalar da dahildir.
++
++Örneğin, iki uygulama aynı veritabanı bağlantı havuzu için bu `SessionDep`'i kullanıyorsa, bu dependency aracılığıyla toplamda en fazla beş açık session'a sahip olabilir.
++
++Uygulamalar ayrı havuzlar kullanıyor ve bağımsız limitlere ihtiyaç duyuyorsa, her uygulama için ayrı bir `Depends()` objesi oluşturun.
++
++### Yeni Bir Session'a İzin Vermeden Önce Mevcut Session'ı Kapatma { #close-the-session-before-allowing-another-one }
++
++Bu örnekte `get_session`, `yield` kullanır. Çıkış kodu session'ı kapatmayı bitirene kadar session limit kapsamında sayılır.
++
++Bu çıkış kodunun ne zaman çalışacağını dependency'nin `scope` değeri belirler:
++
++* Varsayılan olan `scope="request"` ile, response gönderildikten sonra çalışır.
++* `scope="function"` ile, *path operation function* bittikten sonra, response gönderilmeden önce çalışır.
++
++[Erken çıkış ve scope](../tutorial/dependencies/dependencies-with-yield.md#early-exit-and-scope) hakkında daha fazla bilgi edinebilirsiniz.
++
++`yield` kullanmayan bir dependency'de çağrı, yalnızca function bitene kadar limit kapsamında sayılır.
++
++WebSocket handler içinde `yield` kullanan bir dependency kullanırsanız, handler sonlanana ve dependency'nin çıkış kodu tamamlanana kadar limit kapsamında sayılır.
++
++/// note | Not
++
++[Önbelleğe alınmış bir dependency değerini](../tutorial/dependencies/sub-dependencies.md#using-the-same-dependency-multiple-times) yeniden kullanmak, limit kapsamında tekrar sayılmaz. Farklı tanımlar bu değeri paylaşıyorsa, yalnızca dependency'yi çağıran tanımın limiti kapsamında sayılır.
++
++///
++
++### Uygulamanız İçin Bir Limit Seçme { #choose-a-limit-for-your-application }
++
++Bu session'ların kullanabileceği veritabanı bağlantısı sayısına uygun bir limit seçin.
++
++Uygulamanızın başka bölümleri de bu bağlantıları kullanıyorsa, onlar için de pay bırakın. FastAPI, veritabanı bağlantı havuzunuzun boyutunu bilmez.
++
++Her worker process'in kendi limiti vardır. Örneğin, bu dependency'yi kullanan iki worker process toplamda en fazla on açık session'a sahip olabilir.
++
++/// note | Teknik Detaylar
++
++Limitler her event loop için de ayrıdır. Farklı event loop'larda çalışan uygulamalar, aynı `Depends()` objesini yeniden kullansalar bile limiti paylaşmaz.
++
++///
++
++### Birden Fazla Kaynağa İhtiyaç Duyan Dependency'ler { #dependencies-that-need-more-than-one-resource }
++
++FastAPI, bir dependency'nin limitini uygulamadan önce onun alt-dependency'lerini çalıştırır.
++
++Bu nedenle, veritabanı session'larını sınırlamak için `max_concurrency` değerini session'ın oluşturulduğu `Depends(get_session, ...)` üzerinde ayarlayın.
++
++Bir request, yalnızca request sonunda kapatılacak bir session'ı elinde tutarken başka bir session'a ihtiyaç duyarsa kilitlenebilir.
++
++Örneğin, paylaşılan bir `Depends(get_session, max_concurrency=1, use_cache=False)` objesinin aynı request içinde iki kez kullanıldığını düşünün.
++
++İlk çağrı bir session oluşturur. İkinci çağrı bunun kapanmasını bekler. Ancak request bitene kadar ilk session kapanamaz ve request de ikinci çağrıyı beklemektedir.
++
++İki request de kilitlenebilir: Biri bir session'ı elinde tutup başka bir kaynağı beklerken, diğeri o kaynağı elinde tutup bir session bekliyor olabilir.
++
++Request'leriniz birden fazla kaynağa ihtiyaç duyuyorsa, kaynakları aynı sırayla edinin. FastAPI her limiti ayrı ayrı uygular; bir request'in ihtiyaç duyacağı tüm kaynakları önceden ayırmaz.
++
+ ## `yield`, `HTTPException`, `except` ve Background Tasks ile Dependency'ler { #dependencies-with-yield-httpexception-except-and-background-tasks }
+ 
+ /// warning | Uyarı
+diff --git a/docs/tr/docs/python-types.md b/docs/tr/docs/python-types.md
+index 8258210406d93..f873a656ffad9 100644
+--- a/docs/tr/docs/python-types.md
++++ b/docs/tr/docs/python-types.md
+@@ -238,7 +238,7 @@ Bu, `item`'ın `int` veya `str` olabileceği anlamına gelir.
+ 
+ Bir değerin `str` gibi bir tipi olabileceğini ama aynı zamanda `None` da olabileceğini bildirebilirsiniz.
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python hl_lines="1"
+ {!> ../../docs_src/python_types/tutorial009.py!}
+@@ -246,7 +246,7 @@ Bir değerin `str` gibi bir tipi olabileceğini ama aynı zamanda `None` da olab
+ 
+ ////
+ 
+-Sadece `str` yerine `str | None` kullanmak, aslında değer `None` olabilecekken her zaman `str` olduğunu varsaydığınız hataları editörün yakalamanıza yardımcı olur.
++Sadece `str` yerine `str | None` kullanmak, aslında değer `None` olabilecekken her zaman `str` olduğunu varsaydığınız hataları yakalamanıza editörün yardımcı olmasını sağlar.
+ 
+ ### Tip olarak sınıflar { #classes-as-types }
+ 
+@@ -270,7 +270,7 @@ Bunun "`one_person`, `Person` sınıfının bir **instance**'ıdır" anlamına g
+ 
+ ## Pydantic modelleri { #pydantic-models }
+ 
+-[Pydantic](https://pydantic.dev/docs/) is a Python kütüphanesidir.
++[Pydantic](https://pydantic.dev/docs/), veri doğrulamak için kullanılan bir Python kütüphanesidir.
+ 
+ Verinin "shape"'ini attribute'lara sahip sınıflar olarak tanımlarsınız.
+ 
+@@ -296,7 +296,7 @@ Bunların pratikte nasıl çalıştığını [Eğitim - Kullanım Kılavuzu](tut
+ 
+ ## Metadata Annotations ile Type Hints { #type-hints-with-metadata-annotations }
+ 
+-Python'da ayrıca, `Annotated` kullanarak bu type hints içine **ek <dfn title="Veri hakkında veri; bu durumda tip hakkında bilgi, örneğin bir açıklama.">üstveri</dfn>** koymayı sağlayan bir özellik de vardır.
++Python'da ayrıca, `Annotated` kullanarak bu type hints içine **ek <dfn title="Veri hakkında veri; bu durumda tip hakkında bilgi, örneğin bir açıklama.">metadata</dfn>** koymayı sağlayan bir özellik de vardır.
+ 
+ `Annotated`'ı `typing` içinden import edebilirsiniz.
+ 
+@@ -306,7 +306,7 @@ Python'un kendisi bu `Annotated` ile bir şey yapmaz. Editörler ve diğer araç
+ 
+ Ama **FastAPI**'ye uygulamanızın nasıl davranmasını istediğinize dair ek metadata sağlamak için `Annotated` içindeki bu alanı kullanabilirsiniz.
+ 
+-Hatırlanması gereken önemli nokta: `Annotated`'a verdiğiniz **ilk *type parameter***, **gerçek tip**tir. Geri kalanı ise diğer araçlar için metadatadır.
++Hatırlanması gereken önemli nokta: `Annotated`'a verdiğiniz **ilk *type parameter***, **gerçek tip**tir. Geri kalanı ise diğer araçlar için metadata'dır.
+ 
+ Şimdilik, sadece `Annotated`'ın var olduğunu ve bunun standart Python olduğunu bilmeniz yeterli. 😎
+ 
+@@ -331,7 +331,7 @@ Ayrıca kodunuzun pek çok başka Python aracı ve kütüphanesiyle çok uyumlu
+ 
+ ...ve **FastAPI** aynı bildirimleri şunlar için de kullanır:
+ 
+-* **Gereksinimleri tanımlamak**: request path parameters, query parameters, headers, bodies, bağımlılıklar (dependencies), vb.
++* **Gereksinimleri tanımlamak**: request path parametreleri, query parametreleri, header'lar, body'ler, bağımlılıklar (dependencies), vb.
+ * **Veriyi dönüştürmek**: request'ten gerekli tipe.
+ * **Veriyi doğrulamak**: her request'ten gelen veriyi:
+     * Veri geçersiz olduğunda client'a dönen **otomatik hatalar** üretmek.
+diff --git a/docs/tr/docs/tutorial/dependencies/classes-as-dependencies.md b/docs/tr/docs/tutorial/dependencies/classes-as-dependencies.md
+index e03a4eb2512a8..4e54c37ee4b69 100644
+--- a/docs/tr/docs/tutorial/dependencies/classes-as-dependencies.md
++++ b/docs/tr/docs/tutorial/dependencies/classes-as-dependencies.md
+@@ -101,7 +101,7 @@ Artık bu class'ı kullanarak dependency'nizi tanımlayabilirsiniz.
+ 
+ Yukarıdaki kodda `CommonQueryParams`'ı iki kez yazdığımıza dikkat edin:
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+@@ -109,7 +109,7 @@ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ Annotated Olmadan
++//// tab | Python Annotated Olmadan
+ 
+ /// tip | İpucu
+ 
+@@ -137,7 +137,7 @@ FastAPI tanımlanan parametreleri buradan çıkarır ve aslında çağıracağı
+ 
+ Bu durumda, şuradaki ilk `CommonQueryParams`:
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, ...
+@@ -145,7 +145,7 @@ commons: Annotated[CommonQueryParams, ...
+ 
+ ////
+ 
+-//// tab | Python 3.10+ Annotated Olmadan
++//// tab | Python Annotated Olmadan
+ 
+ /// tip | İpucu
+ 
+@@ -163,7 +163,7 @@ commons: CommonQueryParams ...
+ 
+ Hatta şunu bile yazabilirsiniz:
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[Any, Depends(CommonQueryParams)]
+@@ -171,7 +171,7 @@ commons: Annotated[Any, Depends(CommonQueryParams)]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ Annotated Olmadan
++//// tab | Python Annotated Olmadan
+ 
+ /// tip | İpucu
+ 
+@@ -197,7 +197,7 @@ Ancak type'ı belirtmeniz önerilir; böylece editor'ünüz `commons` parametres
+ 
+ Ama burada bir miktar kod tekrarımız olduğunu görüyorsunuz; `CommonQueryParams`'ı iki kez yazıyoruz:
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+@@ -205,7 +205,7 @@ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ Annotated Olmadan
++//// tab | Python Annotated Olmadan
+ 
+ /// tip | İpucu
+ 
+@@ -225,7 +225,7 @@ Bu özel durumlarda şunu yapabilirsiniz:
+ 
+ Şunu yazmak yerine:
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+@@ -233,7 +233,7 @@ commons: Annotated[CommonQueryParams, Depends(CommonQueryParams)]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ Annotated Olmadan
++//// tab | Python Annotated Olmadan
+ 
+ /// tip | İpucu
+ 
+@@ -249,7 +249,7 @@ commons: CommonQueryParams = Depends(CommonQueryParams)
+ 
+ ...şunu yazarsınız:
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python
+ commons: Annotated[CommonQueryParams, Depends()]
+@@ -257,7 +257,7 @@ commons: Annotated[CommonQueryParams, Depends()]
+ 
+ ////
+ 
+-//// tab | Python 3.10+ Annotated Olmadan
++//// tab | Python Annotated Olmadan
+ 
+ /// tip | İpucu
+ 
+diff --git a/docs/tr/docs/tutorial/dependencies/sub-dependencies.md b/docs/tr/docs/tutorial/dependencies/sub-dependencies.md
+index 9c8f994f403d3..26740bbe6f215 100644
+--- a/docs/tr/docs/tutorial/dependencies/sub-dependencies.md
++++ b/docs/tr/docs/tutorial/dependencies/sub-dependencies.md
+@@ -62,7 +62,7 @@ Dönen değeri bir <dfn title="Hesaplanan/üretilen değerleri saklayıp, tekrar
+ 
+ Daha ileri bir senaryoda, "cached" değeri kullanmak yerine aynı request içinde her adımda (muhtemelen birden fazla kez) bağımlılığın çağrılması gerektiğini biliyorsanız, `Depends` kullanırken `use_cache=False` parametresini ayarlayabilirsiniz:
+ 
+-//// tab | Python 3.10+
++//// tab | Python
+ 
+ ```Python hl_lines="2"
+ async def needy_dependency(
+@@ -73,7 +73,7 @@ async def needy_dependency(
+ 
+ ////
+ 
+-//// tab | Python 3.10+ Annotated olmayan
++//// tab | Python Annotated olmayan
+ 
+ /// tip | İpucu
+ 
+diff --git a/docs/tr/docs/tutorial/path-params.md b/docs/tr/docs/tutorial/path-params.md
+index d261374bffa8e..3887ccac7ddfd 100644
+--- a/docs/tr/docs/tutorial/path-params.md
++++ b/docs/tr/docs/tutorial/path-params.md
+@@ -134,9 +134,9 @@ Bir *path operation*'ınız *path parameter* alıyorsa ama olası geçerli *path
+ 
+ ### Bir `Enum` Sınıfı Oluşturalım { #create-an-enum-class }
+ 
+-`Enum`'u import edin ve `str` ile `Enum`'dan miras alan bir alt sınıf oluşturun.
++`StrEnum`'u import edin ve ondan miras alan bir alt sınıf oluşturun.
+ 
+-`str`'den miras aldığınızda API dokümanları değerlerin `string` tipinde olması gerektiğini anlayabilir ve doğru şekilde render edebilir.
++`StrEnum` üyeleri aynı zamanda string olduğu için API dokümanları değerlerin `string` tipinde olması gerektiğini bilir ve bunları doğru şekilde render eder.
+ 
+ Sonra, kullanılabilir geçerli değerler olacak sabit değerli class attribute'ları oluşturun:
+ 

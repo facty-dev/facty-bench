@@ -1,0 +1,1372 @@
+diff --git a/fastapi/param_functions.py b/fastapi/param_functions.py
+index 68478aedc1031..708e0ed1f98cf 100644
+--- a/fastapi/param_functions.py
++++ b/fastapi/param_functions.py
+@@ -46,7 +46,7 @@ def Path(  # noqa: N802
+             is a Python reserved keyword or similar.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     alias_priority: Annotated[
+         int | None,
+         Doc(
+@@ -63,7 +63,7 @@ def Path(  # noqa: N802
+             allowed by the alias or set of aliases defined.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     serialization_alias: Annotated[
+         str | None,
+         Doc(
+@@ -73,7 +73,7 @@ def Path(  # noqa: N802
+             fields will be ignored at serialization time.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     title: Annotated[
+         str | None,
+         Doc(
+@@ -84,7 +84,7 @@ def Path(  # noqa: N802
+             [FastAPI docs for Path Parameters and Numeric Validations](https://fastapi.tiangolo.com/tutorial/path-params-numeric-validations/#declare-metadata)
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     description: Annotated[
+         str | None,
+         Doc(
+@@ -92,7 +92,7 @@ def Path(  # noqa: N802
+             Human-readable description.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     gt: Annotated[
+         float | None,
+         Doc(
+@@ -182,7 +182,7 @@ def Path(  # noqa: N802
+             Field name or Pydantic `Discriminator` for selecting a tagged union member.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     strict: Annotated[
+         bool | None,
+         Doc(
+@@ -261,7 +261,7 @@ def Path(  # noqa: N802
+             [FastAPI docs for Declare Request Example Data](https://fastapi.tiangolo.com/tutorial/schema-extra-example/)
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     example: Annotated[
+         Any | None,
+         deprecated(
+@@ -295,7 +295,7 @@ def Path(  # noqa: N802
+             It will affect the generated OpenAPI (e.g. visible at `/docs`).
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     include_in_schema: Annotated[
+         bool,
+         Doc(
+@@ -314,7 +314,7 @@ def Path(  # noqa: N802
+             Additional JSON Schema properties, or a callable that modifies the schema.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+ ) -> Any:
+     """
+     Declare a path parameter for a *path operation*.
+@@ -410,7 +410,7 @@ def Query(  # noqa: N802
+             [FastAPI docs about Query parameters](https://fastapi.tiangolo.com/tutorial/query-params-str-validations/#alias-parameters)
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     alias_priority: Annotated[
+         int | None,
+         Doc(
+@@ -427,7 +427,7 @@ def Query(  # noqa: N802
+             allowed by the alias or set of aliases defined.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     serialization_alias: Annotated[
+         str | None,
+         Doc(
+@@ -437,7 +437,7 @@ def Query(  # noqa: N802
+             fields will be ignored at serialization time.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     title: Annotated[
+         str | None,
+         Doc(
+@@ -448,7 +448,7 @@ def Query(  # noqa: N802
+             [FastAPI docs about Query parameters](https://fastapi.tiangolo.com/tutorial/query-params-str-validations/#declare-more-metadata)
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     description: Annotated[
+         str | None,
+         Doc(
+@@ -459,7 +459,7 @@ def Query(  # noqa: N802
+             [FastAPI docs about Query parameters](https://fastapi.tiangolo.com/tutorial/query-params-str-validations/#declare-more-metadata)
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     gt: Annotated[
+         float | None,
+         Doc(
+@@ -558,7 +558,7 @@ def Query(  # noqa: N802
+             Field name or Pydantic `Discriminator` for selecting a tagged union member.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     strict: Annotated[
+         bool | None,
+         Doc(
+@@ -635,7 +635,7 @@ def Query(  # noqa: N802
+             [FastAPI docs for Declare Request Example Data](https://fastapi.tiangolo.com/tutorial/schema-extra-example/)
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     example: Annotated[
+         Any | None,
+         deprecated(
+@@ -672,7 +672,7 @@ def Query(  # noqa: N802
+             [FastAPI docs about Query parameters](https://fastapi.tiangolo.com/tutorial/query-params-str-validations/#deprecating-parameters)
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     include_in_schema: Annotated[
+         bool,
+         Doc(
+@@ -694,7 +694,7 @@ def Query(  # noqa: N802
+             Additional JSON Schema properties, or a callable that modifies the schema.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+ ) -> Any:
+     return params.Query(
+         default=default,
+@@ -763,7 +763,7 @@ def Header(  # noqa: N802
+             is a Python reserved keyword or similar.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     alias_priority: Annotated[
+         int | None,
+         Doc(
+@@ -780,7 +780,7 @@ def Header(  # noqa: N802
+             allowed by the alias or set of aliases defined.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     serialization_alias: Annotated[
+         str | None,
+         Doc(
+@@ -790,7 +790,7 @@ def Header(  # noqa: N802
+             fields will be ignored at serialization time.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     convert_underscores: Annotated[
+         bool,
+         Doc(
+@@ -809,7 +809,7 @@ def Header(  # noqa: N802
+             Human-readable title.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     description: Annotated[
+         str | None,
+         Doc(
+@@ -817,7 +817,7 @@ def Header(  # noqa: N802
+             Human-readable description.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     gt: Annotated[
+         float | None,
+         Doc(
+@@ -895,7 +895,7 @@ def Header(  # noqa: N802
+             Field name or Pydantic `Discriminator` for selecting a tagged union member.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     strict: Annotated[
+         bool | None,
+         Doc(
+@@ -972,7 +972,7 @@ def Header(  # noqa: N802
+             [FastAPI docs for Declare Request Example Data](https://fastapi.tiangolo.com/tutorial/schema-extra-example/)
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     example: Annotated[
+         Any | None,
+         deprecated(
+@@ -1006,7 +1006,7 @@ def Header(  # noqa: N802
+             It will affect the generated OpenAPI (e.g. visible at `/docs`).
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     include_in_schema: Annotated[
+         bool,
+         Doc(
+@@ -1025,7 +1025,7 @@ def Header(  # noqa: N802
+             Additional JSON Schema properties, or a callable that modifies the schema.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+ ) -> Any:
+     return params.Header(
+         default=default,
+@@ -1095,7 +1095,7 @@ def Cookie(  # noqa: N802
+             is a Python reserved keyword or similar.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     alias_priority: Annotated[
+         int | None,
+         Doc(
+@@ -1112,7 +1112,7 @@ def Cookie(  # noqa: N802
+             allowed by the alias or set of aliases defined.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     serialization_alias: Annotated[
+         str | None,
+         Doc(
+@@ -1122,7 +1122,7 @@ def Cookie(  # noqa: N802
+             fields will be ignored at serialization time.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     title: Annotated[
+         str | None,
+         Doc(
+@@ -1130,7 +1130,7 @@ def Cookie(  # noqa: N802
+             Human-readable title.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     description: Annotated[
+         str | None,
+         Doc(
+@@ -1138,7 +1138,7 @@ def Cookie(  # noqa: N802
+             Human-readable description.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     gt: Annotated[
+         float | None,
+         Doc(
+@@ -1216,7 +1216,7 @@ def Cookie(  # noqa: N802
+             Field name or Pydantic `Discriminator` for selecting a tagged union member.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     strict: Annotated[
+         bool | None,
+         Doc(
+@@ -1293,7 +1293,7 @@ def Cookie(  # noqa: N802
+             [FastAPI docs for Declare Request Example Data](https://fastapi.tiangolo.com/tutorial/schema-extra-example/)
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     example: Annotated[
+         Any | None,
+         deprecated(
+@@ -1327,7 +1327,7 @@ def Cookie(  # noqa: N802
+             It will affect the generated OpenAPI (e.g. visible at `/docs`).
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     include_in_schema: Annotated[
+         bool,
+         Doc(
+@@ -1346,7 +1346,7 @@ def Cookie(  # noqa: N802
+             Additional JSON Schema properties, or a callable that modifies the schema.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+ ) -> Any:
+     return params.Cookie(
+         default=default,
+@@ -1438,7 +1438,7 @@ def Body(  # noqa: N802
+             is a Python reserved keyword or similar.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     alias_priority: Annotated[
+         int | None,
+         Doc(
+@@ -1455,7 +1455,7 @@ def Body(  # noqa: N802
+             allowed by the alias or set of aliases defined.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     serialization_alias: Annotated[
+         str | None,
+         Doc(
+@@ -1465,7 +1465,7 @@ def Body(  # noqa: N802
+             fields will be ignored at serialization time.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     title: Annotated[
+         str | None,
+         Doc(
+@@ -1473,7 +1473,7 @@ def Body(  # noqa: N802
+             Human-readable title.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     description: Annotated[
+         str | None,
+         Doc(
+@@ -1481,7 +1481,7 @@ def Body(  # noqa: N802
+             Human-readable description.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     gt: Annotated[
+         float | None,
+         Doc(
+@@ -1559,7 +1559,7 @@ def Body(  # noqa: N802
+             Field name or Pydantic `Discriminator` for selecting a tagged union member.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     strict: Annotated[
+         bool | None,
+         Doc(
+@@ -1636,7 +1636,7 @@ def Body(  # noqa: N802
+             [FastAPI docs for Declare Request Example Data](https://fastapi.tiangolo.com/tutorial/schema-extra-example/)
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     example: Annotated[
+         Any | None,
+         deprecated(
+@@ -1670,7 +1670,7 @@ def Body(  # noqa: N802
+             It will affect the generated OpenAPI (e.g. visible at `/docs`).
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     include_in_schema: Annotated[
+         bool,
+         Doc(
+@@ -1689,7 +1689,7 @@ def Body(  # noqa: N802
+             Additional JSON Schema properties, or a callable that modifies the schema.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+ ) -> Any:
+     return params.Body(
+         default=default,
+@@ -1769,7 +1769,7 @@ def Form(  # noqa: N802
+             is a Python reserved keyword or similar.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     alias_priority: Annotated[
+         int | None,
+         Doc(
+@@ -1786,7 +1786,7 @@ def Form(  # noqa: N802
+             allowed by the alias or set of aliases defined.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     serialization_alias: Annotated[
+         str | None,
+         Doc(
+@@ -1796,7 +1796,7 @@ def Form(  # noqa: N802
+             fields will be ignored at serialization time.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     title: Annotated[
+         str | None,
+         Doc(
+@@ -1804,7 +1804,7 @@ def Form(  # noqa: N802
+             Human-readable title.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     description: Annotated[
+         str | None,
+         Doc(
+@@ -1812,7 +1812,7 @@ def Form(  # noqa: N802
+             Human-readable description.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     gt: Annotated[
+         float | None,
+         Doc(
+@@ -1890,7 +1890,7 @@ def Form(  # noqa: N802
+             Field name or Pydantic `Discriminator` for selecting a tagged union member.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     strict: Annotated[
+         bool | None,
+         Doc(
+@@ -1967,7 +1967,7 @@ def Form(  # noqa: N802
+             [FastAPI docs for Declare Request Example Data](https://fastapi.tiangolo.com/tutorial/schema-extra-example/)
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     example: Annotated[
+         Any | None,
+         deprecated(
+@@ -2001,7 +2001,7 @@ def Form(  # noqa: N802
+             It will affect the generated OpenAPI (e.g. visible at `/docs`).
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     include_in_schema: Annotated[
+         bool,
+         Doc(
+@@ -2020,7 +2020,7 @@ def Form(  # noqa: N802
+             Additional JSON Schema properties, or a callable that modifies the schema.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+ ) -> Any:
+     return params.Form(
+         default=default,
+@@ -2099,7 +2099,7 @@ def File(  # noqa: N802
+             is a Python reserved keyword or similar.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     alias_priority: Annotated[
+         int | None,
+         Doc(
+@@ -2116,7 +2116,7 @@ def File(  # noqa: N802
+             allowed by the alias or set of aliases defined.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     serialization_alias: Annotated[
+         str | None,
+         Doc(
+@@ -2126,7 +2126,7 @@ def File(  # noqa: N802
+             fields will be ignored at serialization time.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     title: Annotated[
+         str | None,
+         Doc(
+@@ -2134,7 +2134,7 @@ def File(  # noqa: N802
+             Human-readable title.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     description: Annotated[
+         str | None,
+         Doc(
+@@ -2142,7 +2142,7 @@ def File(  # noqa: N802
+             Human-readable description.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     gt: Annotated[
+         float | None,
+         Doc(
+@@ -2220,7 +2220,7 @@ def File(  # noqa: N802
+             Field name or Pydantic `Discriminator` for selecting a tagged union member.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     strict: Annotated[
+         bool | None,
+         Doc(
+@@ -2297,7 +2297,7 @@ def File(  # noqa: N802
+             [FastAPI docs for Declare Request Example Data](https://fastapi.tiangolo.com/tutorial/schema-extra-example/)
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     example: Annotated[
+         Any | None,
+         deprecated(
+@@ -2331,7 +2331,7 @@ def File(  # noqa: N802
+             It will affect the generated OpenAPI (e.g. visible at `/docs`).
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+     include_in_schema: Annotated[
+         bool,
+         Doc(
+@@ -2350,7 +2350,7 @@ def File(  # noqa: N802
+             Additional JSON Schema properties, or a callable that modifies the schema.
+             """
+         ),
+-    ] = None,
++    ] = _Unset,
+ ) -> Any:
+     return params.File(
+         default=default,
+diff --git a/fastapi/params.py b/fastapi/params.py
+index f560e9ab36164..f4d841d99813d 100644
+--- a/fastapi/params.py
++++ b/fastapi/params.py
+@@ -33,12 +33,12 @@ def __init__(
+         *,
+         default_factory: Callable[[], Any] | None = _Unset,
+         annotation: Any | None = None,
+-        alias: str | None = None,
++        alias: str | None = _Unset,
+         alias_priority: int | None = _Unset,
+-        validation_alias: str | AliasPath | AliasChoices | None = None,
+-        serialization_alias: str | None = None,
+-        title: str | None = None,
+-        description: str | None = None,
++        validation_alias: str | AliasPath | AliasChoices | None = _Unset,
++        serialization_alias: str | None = _Unset,
++        title: str | None = _Unset,
++        description: str | None = _Unset,
+         gt: float | None = None,
+         ge: float | None = None,
+         lt: float | None = None,
+@@ -52,7 +52,7 @@ def __init__(
+                 "Deprecated in FastAPI 0.100.0 and Pydantic v2, use `pattern` instead."
+             ),
+         ] = None,
+-        discriminator: str | Discriminator | None = None,
++        discriminator: str | Discriminator | None = _Unset,
+         strict: bool | None = _Unset,
+         validate_default: bool | None = _Unset,
+         union_mode: Literal["smart", "left_to_right"] | None = _Unset,
+@@ -61,7 +61,7 @@ def __init__(
+         allow_inf_nan: bool | None = _Unset,
+         max_digits: int | None = _Unset,
+         decimal_places: int | None = _Unset,
+-        examples: list[Any] | None = None,
++        examples: list[Any] | None = _Unset,
+         example: Annotated[
+             Any | None,
+             deprecated(
+@@ -70,11 +70,11 @@ def __init__(
+             ),
+         ] = _Unset,
+         openapi_examples: dict[str, Example] | None = None,
+-        deprecated: deprecated | str | bool | None = None,
++        deprecated: deprecated | str | bool | None = _Unset,
+         include_in_schema: bool = True,
+         json_schema_extra: dict[str, Any]
+         | Callable[[dict[str, Any]], None]
+-        | None = None,
++        | None = _Unset,
+     ):
+         if example is not _Unset:
+             warnings.warn(
+@@ -91,6 +91,7 @@ def __init__(
+             "alias": alias,
+             "title": title,
+             "description": description,
++            "examples": examples,
+             "gt": gt,
+             "ge": ge,
+             "lt": lt,
+@@ -106,8 +107,6 @@ def __init__(
+             "max_digits": max_digits,
+             "decimal_places": decimal_places,
+         }
+-        if examples is not None:
+-            kwargs["examples"] = examples
+         if regex is not None:
+             warnings.warn(
+                 "`regex` has been deprecated, please use `pattern` instead",
+@@ -149,12 +148,12 @@ def __init__(
+         *,
+         default_factory: Callable[[], Any] | None = _Unset,
+         annotation: Any | None = None,
+-        alias: str | None = None,
++        alias: str | None = _Unset,
+         alias_priority: int | None = _Unset,
+-        validation_alias: str | AliasPath | AliasChoices | None = None,
+-        serialization_alias: str | None = None,
+-        title: str | None = None,
+-        description: str | None = None,
++        validation_alias: str | AliasPath | AliasChoices | None = _Unset,
++        serialization_alias: str | None = _Unset,
++        title: str | None = _Unset,
++        description: str | None = _Unset,
+         gt: float | None = None,
+         ge: float | None = None,
+         lt: float | None = None,
+@@ -168,7 +167,7 @@ def __init__(
+                 "Deprecated in FastAPI 0.100.0 and Pydantic v2, use `pattern` instead."
+             ),
+         ] = None,
+-        discriminator: str | Discriminator | None = None,
++        discriminator: str | Discriminator | None = _Unset,
+         strict: bool | None = _Unset,
+         validate_default: bool | None = _Unset,
+         union_mode: Literal["smart", "left_to_right"] | None = _Unset,
+@@ -177,7 +176,7 @@ def __init__(
+         allow_inf_nan: bool | None = _Unset,
+         max_digits: int | None = _Unset,
+         decimal_places: int | None = _Unset,
+-        examples: list[Any] | None = None,
++        examples: list[Any] | None = _Unset,
+         example: Annotated[
+             Any | None,
+             deprecated(
+@@ -186,11 +185,11 @@ def __init__(
+             ),
+         ] = _Unset,
+         openapi_examples: dict[str, Example] | None = None,
+-        deprecated: deprecated | str | bool | None = None,
++        deprecated: deprecated | str | bool | None = _Unset,
+         include_in_schema: bool = True,
+         json_schema_extra: dict[str, Any]
+         | Callable[[dict[str, Any]], None]
+-        | None = None,
++        | None = _Unset,
+     ):
+         assert default is ..., "Path parameters cannot have a default value"
+         self.in_ = self.in_
+@@ -239,12 +238,12 @@ def __init__(
+         *,
+         default_factory: Callable[[], Any] | None = _Unset,
+         annotation: Any | None = None,
+-        alias: str | None = None,
++        alias: str | None = _Unset,
+         alias_priority: int | None = _Unset,
+-        validation_alias: str | AliasPath | AliasChoices | None = None,
+-        serialization_alias: str | None = None,
+-        title: str | None = None,
+-        description: str | None = None,
++        validation_alias: str | AliasPath | AliasChoices | None = _Unset,
++        serialization_alias: str | None = _Unset,
++        title: str | None = _Unset,
++        description: str | None = _Unset,
+         gt: float | None = None,
+         ge: float | None = None,
+         lt: float | None = None,
+@@ -258,7 +257,7 @@ def __init__(
+                 "Deprecated in FastAPI 0.100.0 and Pydantic v2, use `pattern` instead."
+             ),
+         ] = None,
+-        discriminator: str | Discriminator | None = None,
++        discriminator: str | Discriminator | None = _Unset,
+         strict: bool | None = _Unset,
+         validate_default: bool | None = _Unset,
+         union_mode: Literal["smart", "left_to_right"] | None = _Unset,
+@@ -267,7 +266,7 @@ def __init__(
+         allow_inf_nan: bool | None = _Unset,
+         max_digits: int | None = _Unset,
+         decimal_places: int | None = _Unset,
+-        examples: list[Any] | None = None,
++        examples: list[Any] | None = _Unset,
+         example: Annotated[
+             Any | None,
+             deprecated(
+@@ -276,11 +275,11 @@ def __init__(
+             ),
+         ] = _Unset,
+         openapi_examples: dict[str, Example] | None = None,
+-        deprecated: deprecated | str | bool | None = None,
++        deprecated: deprecated | str | bool | None = _Unset,
+         include_in_schema: bool = True,
+         json_schema_extra: dict[str, Any]
+         | Callable[[dict[str, Any]], None]
+-        | None = None,
++        | None = _Unset,
+     ):
+         super().__init__(
+             default=default,
+@@ -327,13 +326,13 @@ def __init__(
+         *,
+         default_factory: Callable[[], Any] | None = _Unset,
+         annotation: Any | None = None,
+-        alias: str | None = None,
++        alias: str | None = _Unset,
+         alias_priority: int | None = _Unset,
+-        validation_alias: str | AliasPath | AliasChoices | None = None,
+-        serialization_alias: str | None = None,
++        validation_alias: str | AliasPath | AliasChoices | None = _Unset,
++        serialization_alias: str | None = _Unset,
+         convert_underscores: bool = True,
+-        title: str | None = None,
+-        description: str | None = None,
++        title: str | None = _Unset,
++        description: str | None = _Unset,
+         gt: float | None = None,
+         ge: float | None = None,
+         lt: float | None = None,
+@@ -347,7 +346,7 @@ def __init__(
+                 "Deprecated in FastAPI 0.100.0 and Pydantic v2, use `pattern` instead."
+             ),
+         ] = None,
+-        discriminator: str | Discriminator | None = None,
++        discriminator: str | Discriminator | None = _Unset,
+         strict: bool | None = _Unset,
+         validate_default: bool | None = _Unset,
+         union_mode: Literal["smart", "left_to_right"] | None = _Unset,
+@@ -356,7 +355,7 @@ def __init__(
+         allow_inf_nan: bool | None = _Unset,
+         max_digits: int | None = _Unset,
+         decimal_places: int | None = _Unset,
+-        examples: list[Any] | None = None,
++        examples: list[Any] | None = _Unset,
+         example: Annotated[
+             Any | None,
+             deprecated(
+@@ -365,11 +364,11 @@ def __init__(
+             ),
+         ] = _Unset,
+         openapi_examples: dict[str, Example] | None = None,
+-        deprecated: deprecated | str | bool | None = None,
++        deprecated: deprecated | str | bool | None = _Unset,
+         include_in_schema: bool = True,
+         json_schema_extra: dict[str, Any]
+         | Callable[[dict[str, Any]], None]
+-        | None = None,
++        | None = _Unset,
+     ):
+         self.convert_underscores = convert_underscores
+         super().__init__(
+@@ -417,12 +416,12 @@ def __init__(
+         *,
+         default_factory: Callable[[], Any] | None = _Unset,
+         annotation: Any | None = None,
+-        alias: str | None = None,
++        alias: str | None = _Unset,
+         alias_priority: int | None = _Unset,
+-        validation_alias: str | AliasPath | AliasChoices | None = None,
+-        serialization_alias: str | None = None,
+-        title: str | None = None,
+-        description: str | None = None,
++        validation_alias: str | AliasPath | AliasChoices | None = _Unset,
++        serialization_alias: str | None = _Unset,
++        title: str | None = _Unset,
++        description: str | None = _Unset,
+         gt: float | None = None,
+         ge: float | None = None,
+         lt: float | None = None,
+@@ -436,7 +435,7 @@ def __init__(
+                 "Deprecated in FastAPI 0.100.0 and Pydantic v2, use `pattern` instead."
+             ),
+         ] = None,
+-        discriminator: str | Discriminator | None = None,
++        discriminator: str | Discriminator | None = _Unset,
+         strict: bool | None = _Unset,
+         validate_default: bool | None = _Unset,
+         union_mode: Literal["smart", "left_to_right"] | None = _Unset,
+@@ -445,7 +444,7 @@ def __init__(
+         allow_inf_nan: bool | None = _Unset,
+         max_digits: int | None = _Unset,
+         decimal_places: int | None = _Unset,
+-        examples: list[Any] | None = None,
++        examples: list[Any] | None = _Unset,
+         example: Annotated[
+             Any | None,
+             deprecated(
+@@ -454,11 +453,11 @@ def __init__(
+             ),
+         ] = _Unset,
+         openapi_examples: dict[str, Example] | None = None,
+-        deprecated: deprecated | str | bool | None = None,
++        deprecated: deprecated | str | bool | None = _Unset,
+         include_in_schema: bool = True,
+         json_schema_extra: dict[str, Any]
+         | Callable[[dict[str, Any]], None]
+-        | None = None,
++        | None = _Unset,
+     ):
+         super().__init__(
+             default=default,
+@@ -505,12 +504,12 @@ def __init__(
+         annotation: Any | None = None,
+         embed: bool | None = None,
+         media_type: str = "application/json",
+-        alias: str | None = None,
++        alias: str | None = _Unset,
+         alias_priority: int | None = _Unset,
+-        validation_alias: str | AliasPath | AliasChoices | None = None,
+-        serialization_alias: str | None = None,
+-        title: str | None = None,
+-        description: str | None = None,
++        validation_alias: str | AliasPath | AliasChoices | None = _Unset,
++        serialization_alias: str | None = _Unset,
++        title: str | None = _Unset,
++        description: str | None = _Unset,
+         gt: float | None = None,
+         ge: float | None = None,
+         lt: float | None = None,
+@@ -524,7 +523,7 @@ def __init__(
+                 "Deprecated in FastAPI 0.100.0 and Pydantic v2, use `pattern` instead."
+             ),
+         ] = None,
+-        discriminator: str | Discriminator | None = None,
++        discriminator: str | Discriminator | None = _Unset,
+         strict: bool | None = _Unset,
+         validate_default: bool | None = _Unset,
+         union_mode: Literal["smart", "left_to_right"] | None = _Unset,
+@@ -533,7 +532,7 @@ def __init__(
+         allow_inf_nan: bool | None = _Unset,
+         max_digits: int | None = _Unset,
+         decimal_places: int | None = _Unset,
+-        examples: list[Any] | None = None,
++        examples: list[Any] | None = _Unset,
+         example: Annotated[
+             Any | None,
+             deprecated(
+@@ -542,11 +541,11 @@ def __init__(
+             ),
+         ] = _Unset,
+         openapi_examples: dict[str, Example] | None = None,
+-        deprecated: deprecated | str | bool | None = None,
++        deprecated: deprecated | str | bool | None = _Unset,
+         include_in_schema: bool = True,
+         json_schema_extra: dict[str, Any]
+         | Callable[[dict[str, Any]], None]
+-        | None = None,
++        | None = _Unset,
+     ):
+         self.embed = embed
+         self.media_type = media_type
+@@ -565,6 +564,7 @@ def __init__(
+             "alias": alias,
+             "title": title,
+             "description": description,
++            "examples": examples,
+             "gt": gt,
+             "ge": ge,
+             "lt": lt,
+@@ -580,8 +580,6 @@ def __init__(
+             "max_digits": max_digits,
+             "decimal_places": decimal_places,
+         }
+-        if examples is not None:
+-            kwargs["examples"] = examples
+         if regex is not None:
+             warnings.warn(
+                 "`regex` has been deprecated, please use `pattern` instead",
+@@ -621,12 +619,12 @@ def __init__(
+         default_factory: Callable[[], Any] | None = _Unset,
+         annotation: Any | None = None,
+         media_type: str = "application/x-www-form-urlencoded",
+-        alias: str | None = None,
++        alias: str | None = _Unset,
+         alias_priority: int | None = _Unset,
+-        validation_alias: str | AliasPath | AliasChoices | None = None,
+-        serialization_alias: str | None = None,
+-        title: str | None = None,
+-        description: str | None = None,
++        validation_alias: str | AliasPath | AliasChoices | None = _Unset,
++        serialization_alias: str | None = _Unset,
++        title: str | None = _Unset,
++        description: str | None = _Unset,
+         gt: float | None = None,
+         ge: float | None = None,
+         lt: float | None = None,
+@@ -640,7 +638,7 @@ def __init__(
+                 "Deprecated in FastAPI 0.100.0 and Pydantic v2, use `pattern` instead."
+             ),
+         ] = None,
+-        discriminator: str | Discriminator | None = None,
++        discriminator: str | Discriminator | None = _Unset,
+         strict: bool | None = _Unset,
+         validate_default: bool | None = _Unset,
+         union_mode: Literal["smart", "left_to_right"] | None = _Unset,
+@@ -649,7 +647,7 @@ def __init__(
+         allow_inf_nan: bool | None = _Unset,
+         max_digits: int | None = _Unset,
+         decimal_places: int | None = _Unset,
+-        examples: list[Any] | None = None,
++        examples: list[Any] | None = _Unset,
+         example: Annotated[
+             Any | None,
+             deprecated(
+@@ -658,11 +656,11 @@ def __init__(
+             ),
+         ] = _Unset,
+         openapi_examples: dict[str, Example] | None = None,
+-        deprecated: deprecated | str | bool | None = None,
++        deprecated: deprecated | str | bool | None = _Unset,
+         include_in_schema: bool = True,
+         json_schema_extra: dict[str, Any]
+         | Callable[[dict[str, Any]], None]
+-        | None = None,
++        | None = _Unset,
+     ):
+         super().__init__(
+             default=default,
+@@ -709,12 +707,12 @@ def __init__(
+         default_factory: Callable[[], Any] | None = _Unset,
+         annotation: Any | None = None,
+         media_type: str = "multipart/form-data",
+-        alias: str | None = None,
++        alias: str | None = _Unset,
+         alias_priority: int | None = _Unset,
+-        validation_alias: str | AliasPath | AliasChoices | None = None,
+-        serialization_alias: str | None = None,
+-        title: str | None = None,
+-        description: str | None = None,
++        validation_alias: str | AliasPath | AliasChoices | None = _Unset,
++        serialization_alias: str | None = _Unset,
++        title: str | None = _Unset,
++        description: str | None = _Unset,
+         gt: float | None = None,
+         ge: float | None = None,
+         lt: float | None = None,
+@@ -728,7 +726,7 @@ def __init__(
+                 "Deprecated in FastAPI 0.100.0 and Pydantic v2, use `pattern` instead."
+             ),
+         ] = None,
+-        discriminator: str | Discriminator | None = None,
++        discriminator: str | Discriminator | None = _Unset,
+         strict: bool | None = _Unset,
+         validate_default: bool | None = _Unset,
+         union_mode: Literal["smart", "left_to_right"] | None = _Unset,
+@@ -737,7 +735,7 @@ def __init__(
+         allow_inf_nan: bool | None = _Unset,
+         max_digits: int | None = _Unset,
+         decimal_places: int | None = _Unset,
+-        examples: list[Any] | None = None,
++        examples: list[Any] | None = _Unset,
+         example: Annotated[
+             Any | None,
+             deprecated(
+@@ -746,11 +744,11 @@ def __init__(
+             ),
+         ] = _Unset,
+         openapi_examples: dict[str, Example] | None = None,
+-        deprecated: deprecated | str | bool | None = None,
++        deprecated: deprecated | str | bool | None = _Unset,
+         include_in_schema: bool = True,
+         json_schema_extra: dict[str, Any]
+         | Callable[[dict[str, Any]], None]
+-        | None = None,
++        | None = _Unset,
+     ):
+         super().__init__(
+             default=default,
+diff --git a/tests/test_request_params/test_field_metadata.py b/tests/test_request_params/test_field_metadata.py
+new file mode 100644
+index 0000000000000..32b3d14da64ee
+--- /dev/null
++++ b/tests/test_request_params/test_field_metadata.py
+@@ -0,0 +1,356 @@
++from typing import Annotated, Literal
++
++import pytest
++from dirty_equals import IsOneOf
++from fastapi import Body, Cookie, FastAPI, File, Form, Header, Path, Query
++from fastapi.testclient import TestClient
++from inline_snapshot import snapshot
++from pydantic import BaseModel, Field
++
++
++@pytest.mark.parametrize("parameter", [Path, Query, Header, Cookie, Body, Form])
++@pytest.mark.parametrize(
++    "metadata",
++    [Field(alias="wire"), Field(alias="unused", validation_alias="wire")],
++)
++def test_field_alias_is_preserved(parameter, metadata):
++    app = FastAPI()
++    field = Body(embed=True) if parameter is Body else parameter()
++
++    @app.post("/{wire}" if parameter is Path else "/")
++    def read_value(value: Annotated[int, metadata, field]):
++        return value
++
++    client = TestClient(app)
++    if parameter is Path:
++        response = client.post("/5")
++    elif parameter is Query:
++        response = client.post("/", params={"wire": "5"})
++    elif parameter is Header:
++        response = client.post("/", headers={"wire": "5"})
++    elif parameter is Cookie:
++        response = client.post("/", headers={"cookie": "wire=5"})
++    elif parameter is Body:
++        response = client.post("/", json={"wire": 5})
++    else:
++        response = client.post("/", data={"wire": "5"})
++    assert response.status_code == 200
++    assert response.json() == 5
++
++
++def test_file_field_alias_is_preserved():
++    app = FastAPI()
++
++    @app.post("/")
++    def read_file(value: Annotated[bytes, Field(alias="upload"), File()]):
++        return value
++
++    client = TestClient(app)
++    response = client.post("/", files={"upload": ("example.txt", b"hello")})
++    assert response.status_code == 200
++    assert response.json() == "hello"
++
++
++def test_field_discriminator_is_preserved():
++    class Cat(BaseModel):
++        kind: Literal["cat"]
++
++    class Dog(BaseModel):
++        kind: Literal["dog"]
++
++    Pet = Annotated[Cat | Dog, Field(discriminator="kind")]
++    app = FastAPI()
++
++    @app.post("/")
++    def read_pet(pet: Annotated[Pet, Body()]):
++        return pet
++
++    client = TestClient(app)
++    response = client.post("/", json={"kind": "cat"})
++    assert response.status_code == 200
++    assert response.json() == {"kind": "cat"}
++
++    response = client.post("/", json={"kind": "unknown"})
++    assert response.status_code == 422
++    assert response.json() == {
++        "detail": [
++            {
++                "type": "union_tag_invalid",
++                "loc": ["body"],
++                "msg": "Input tag 'unknown' found using 'kind' does not match any of the expected tags: 'cat', 'dog'",
++                "input": {"kind": "unknown"},
++                "ctx": {
++                    "discriminator": "'kind'",
++                    "tag": "unknown",
++                    "expected_tags": "'cat', 'dog'",
++                },
++            }
++        ]
++    }
++
++
++Count = Annotated[
++    int,
++    Field(
++        alias="original",
++        title="Original",
++        description="From Field",
++        examples=[1],
++        deprecated=True,
++        json_schema_extra={"x-source": "field", "x-retained": True},
++    ),
++]
++app = FastAPI()
++
++
++@app.get("/query")
++def read_query(
++    preserved: Annotated[Count, Query()],
++    replaced: Annotated[
++        Count,
++        Query(
++            alias="replacement",
++            title="Replacement",
++            description="From Query",
++            examples=[2],
++            deprecated=False,
++            json_schema_extra={"x-source": "query"},
++        ),
++    ],
++    cleared: Annotated[
++        Count,
++        Query(
++            alias=None,
++            title=None,
++            description=None,
++            examples=None,
++            deprecated=None,
++            json_schema_extra=None,
++        ),
++    ],
++):
++    return {"preserved": preserved, "replaced": replaced, "cleared": cleared}
++
++
++@app.post("/body")
++def read_body(
++    preserved: Annotated[Count, Body()],
++    replaced: Annotated[
++        Count,
++        Body(
++            alias="replacement",
++            title="Replacement",
++            description="From Body",
++            examples=[2],
++            deprecated=False,
++            json_schema_extra={"x-source": "body"},
++        ),
++    ],
++    cleared: Annotated[
++        Count,
++        Body(
++            alias=None,
++            title=None,
++            description=None,
++            examples=None,
++            deprecated=None,
++            json_schema_extra=None,
++        ),
++    ],
++):
++    return {"preserved": preserved, "replaced": replaced, "cleared": cleared}
++
++
++client = TestClient(app)
++
++
++def test_query_alias_overrides():
++    response = client.get(
++        "/query", params={"original": "1", "replacement": "2", "cleared": "3"}
++    )
++    assert response.status_code == 200
++    assert response.json() == {"preserved": 1, "replaced": 2, "cleared": 3}
++
++
++def test_body_alias_overrides():
++    response = client.post(
++        "/body", json={"original": 1, "replacement": 2, "cleared": 3}
++    )
++    assert response.status_code == 200
++    assert response.json() == {"preserved": 1, "replaced": 2, "cleared": 3}
++
++
++def test_openapi_schema():
++    response = client.get("/openapi.json")
++    assert response.status_code == 200
++    assert response.json() == snapshot(
++        {
++            "openapi": "3.1.0",
++            "info": {"title": "FastAPI", "version": "0.1.0"},
++            "paths": {
++                "/query": {
++                    "get": {
++                        "summary": "Read Query",
++                        "operationId": "read_query_query_get",
++                        "parameters": [
++                            {
++                                "name": "original",
++                                "in": "query",
++                                "required": True,
++                                "schema": IsOneOf(
++                                    {
++                                        "type": "integer",
++                                        "title": "Original",
++                                        "description": "From Field",
++                                        "deprecated": True,
++                                        "examples": [1],
++                                        "x-source": "field",
++                                        "x-retained": True,
++                                    },
++                                    # Pydantic < 2.10 omits deprecated in this schema.
++                                    {
++                                        "type": "integer",
++                                        "title": "Original",
++                                        "description": "From Field",
++                                        "examples": [1],
++                                        "x-source": "field",
++                                        "x-retained": True,
++                                    },
++                                ),
++                                "description": "From Field",
++                                "deprecated": True,
++                            },
++                            {
++                                "name": "replacement",
++                                "in": "query",
++                                "required": True,
++                                "schema": {
++                                    "type": "integer",
++                                    "title": "Replacement",
++                                    "description": "From Query",
++                                    "examples": [2],
++                                    "x-source": "query",
++                                    "x-retained": True,
++                                },
++                                "description": "From Query",
++                            },
++                            {
++                                "name": "cleared",
++                                "in": "query",
++                                "required": True,
++                                "schema": {"type": "integer", "title": "Cleared"},
++                            },
++                        ],
++                        "responses": {
++                            "200": {
++                                "description": "Successful Response",
++                                "content": {"application/json": {"schema": {}}},
++                            },
++                            "422": {
++                                "description": "Validation Error",
++                                "content": {
++                                    "application/json": {
++                                        "schema": {
++                                            "$ref": "#/components/schemas/HTTPValidationError"
++                                        }
++                                    }
++                                },
++                            },
++                        },
++                    }
++                },
++                "/body": {
++                    "post": {
++                        "summary": "Read Body",
++                        "operationId": "read_body_body_post",
++                        "requestBody": {
++                            "content": {
++                                "application/json": {
++                                    "schema": {
++                                        "$ref": "#/components/schemas/Body_read_body_body_post"
++                                    }
++                                }
++                            },
++                            "required": True,
++                        },
++                        "responses": {
++                            "200": {
++                                "description": "Successful Response",
++                                "content": {"application/json": {"schema": {}}},
++                            },
++                            "422": {
++                                "description": "Validation Error",
++                                "content": {
++                                    "application/json": {
++                                        "schema": {
++                                            "$ref": "#/components/schemas/HTTPValidationError"
++                                        }
++                                    }
++                                },
++                            },
++                        },
++                    }
++                },
++            },
++            "components": {
++                "schemas": {
++                    "Body_read_body_body_post": {
++                        "properties": {
++                            "original": {
++                                "type": "integer",
++                                "title": "Original",
++                                "description": "From Field",
++                                "deprecated": True,
++                                "examples": [1],
++                                "x-retained": True,
++                                "x-source": "field",
++                            },
++                            "replacement": {
++                                "type": "integer",
++                                "title": "Replacement",
++                                "description": "From Body",
++                                "examples": [2],
++                                "x-retained": True,
++                                "x-source": "body",
++                            },
++                            "cleared": {"type": "integer", "title": "Cleared"},
++                        },
++                        "type": "object",
++                        "required": ["original", "replacement", "cleared"],
++                        "title": "Body_read_body_body_post",
++                    },
++                    "HTTPValidationError": {
++                        "properties": {
++                            "detail": {
++                                "items": {
++                                    "$ref": "#/components/schemas/ValidationError"
++                                },
++                                "type": "array",
++                                "title": "Detail",
++                            }
++                        },
++                        "type": "object",
++                        "title": "HTTPValidationError",
++                    },
++                    "ValidationError": {
++                        "properties": {
++                            "loc": {
++                                "items": {
++                                    "anyOf": [{"type": "string"}, {"type": "integer"}]
++                                },
++                                "type": "array",
++                                "title": "Location",
++                            },
++                            "msg": {"type": "string", "title": "Message"},
++                            "type": {"type": "string", "title": "Error Type"},
++                            "input": {"title": "Input"},
++                            "ctx": {"type": "object", "title": "Context"},
++                        },
++                        "type": "object",
++                        "required": ["loc", "msg", "type"],
++                        "title": "ValidationError",
++                    },
++                }
++            },
++        }
++    )

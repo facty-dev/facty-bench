@@ -1,0 +1,174 @@
+diff --git a/packages/microservices/deserializers/kafka-response.deserializer.ts b/packages/microservices/deserializers/kafka-response.deserializer.ts
+index bad3e095efd..d51e7ada1e7 100644
+--- a/packages/microservices/deserializers/kafka-response.deserializer.ts
++++ b/packages/microservices/deserializers/kafka-response.deserializer.ts
+@@ -19,6 +19,11 @@ export class KafkaResponseDeserializer implements Deserializer<
+       };
+     }
+     if (!isUndefined(message.headers[KafkaHeaders.NEST_IS_DISPOSED])) {
++      // A record cannot leave its value out, so the one that only completes
++      // the stream carries a null that is not a response
++      if (!isUndefined(message.headers[KafkaHeaders.NEST_NO_RESPONSE])) {
++        return { id, isDisposed: true };
++      }
+       return {
+         id,
+         response: message.value,
+diff --git a/packages/microservices/enums/kafka-headers.enum.ts b/packages/microservices/enums/kafka-headers.enum.ts
+index 82d5eead2f6..1cd2245801d 100644
+--- a/packages/microservices/enums/kafka-headers.enum.ts
++++ b/packages/microservices/enums/kafka-headers.enum.ts
+@@ -39,4 +39,5 @@ export enum KafkaHeaders {
+   // framework specific headers
+   NEST_ERR = 'kafka_nest-err',
+   NEST_IS_DISPOSED = 'kafka_nest-is-disposed',
++  NEST_NO_RESPONSE = 'kafka_nest-no-response',
+ }
+diff --git a/packages/microservices/server/server-kafka.ts b/packages/microservices/server/server-kafka.ts
+index 98d07fc66d6..328ad6b448d 100644
+--- a/packages/microservices/server/server-kafka.ts
++++ b/packages/microservices/server/server-kafka.ts
+@@ -1,4 +1,5 @@
+ import {
++  defaultIfEmpty,
+   finalize,
+   isObservable,
+   lastValueFrom,
+@@ -348,7 +349,9 @@ export class ServerKafka extends Server<never, KafkaStatus> {
+ 
+         const replayStream$ = new ReplaySubject();
+         await this.combineStreamsAndThrowIfRetriable(response$, replayStream$);
+-        return replayStream$;
++        // Requesters have always received null for a stream that completes
++        // without emitting, so it still replies with an undefined response
++        return replayStream$.pipe(defaultIfEmpty(undefined));
+       },
+       publish,
+     );
+@@ -435,6 +438,11 @@ export class ServerKafka extends Server<never, KafkaStatus> {
+       return;
+     }
+     outgoingMessage.headers![KafkaHeaders.NEST_IS_DISPOSED] = Buffer.alloc(1);
++    // A completion that comes after the replies have been produced is sent on
++    // its own, and its null value must not reach the requester as a response
++    if (!('response' in outgoingResponse) && !outgoingResponse.err) {
++      outgoingMessage.headers![KafkaHeaders.NEST_NO_RESPONSE] = Buffer.alloc(1);
++    }
+   }
+ 
+   public assignErrorHeader(
+diff --git a/packages/microservices/test/deserializers/kafka-response.deserializer.spec.ts b/packages/microservices/test/deserializers/kafka-response.deserializer.spec.ts
+index 8680c267d05..6ef0000593d 100644
+--- a/packages/microservices/test/deserializers/kafka-response.deserializer.spec.ts
++++ b/packages/microservices/test/deserializers/kafka-response.deserializer.spec.ts
+@@ -40,5 +40,21 @@ describe('KafkaResponseDeserializer', () => {
+         expect(packet.response).toEqual(value);
+       });
+     });
++    describe('when is disposed and no response headers are present', () => {
++      it('should return an object with "isDisposed" and without "response"', () => {
++        const packet = instance.deserialize({
++          headers: {
++            [KafkaHeaders.CORRELATION_ID]: id,
++            [KafkaHeaders.NEST_IS_DISPOSED]: true,
++            [KafkaHeaders.NEST_NO_RESPONSE]: true,
++          },
++          value: null,
++        });
++        expect(packet.id).toBe(id);
++        expect(packet.err).toBeUndefined();
++        expect(packet.isDisposed).toBe(true);
++        expect(packet.response).toBeUndefined();
++      });
++    });
+   });
+ });
+diff --git a/packages/microservices/test/server/server-kafka.spec.ts b/packages/microservices/test/server/server-kafka.spec.ts
+index e356fcddd03..d4ce8398e8f 100644
+--- a/packages/microservices/test/server/server-kafka.spec.ts
++++ b/packages/microservices/test/server/server-kafka.spec.ts
+@@ -1,5 +1,5 @@
+ import { Logger } from '@nestjs/common';
+-import { EMPTY, of, throwError } from 'rxjs';
++import { concat, EMPTY, of, Subject, throwError } from 'rxjs';
+ import { NO_MESSAGE_HANDLER } from '../../constants.js';
+ import { KafkaContext } from '../../ctx-host/index.js';
+ import { KafkaHeaders } from '../../enums/index.js';
+@@ -789,6 +789,41 @@ describe('ServerKafka', () => {
+       expect(endHook).not.toHaveBeenCalled();
+     });
+ 
++    it('should mark a completion that comes after the replies as carrying no response', async () => {
++      const completion$ = new Subject<never>();
++      bindHandler(async () => concat(of('first'), completion$), {
++        isEventHandler: false,
++      });
++
++      await server.handleMessage(payload);
++      await flushPublishes();
++      // The stream completes once its reply has already been produced
++      completion$.complete();
++      await flushPublishes();
++
++      expect(producerSend).toHaveBeenCalledTimes(2);
++      const [reply] = producerSend.mock.calls[0][0].messages;
++      const [completion] = producerSend.mock.calls[1][0].messages;
++      expect(reply.value).toBe('first');
++      expect(reply.headers).not.toHaveProperty(KafkaHeaders.NEST_NO_RESPONSE);
++      expect(completion.value).toBeNull();
++      expect(completion.headers).toHaveProperty(KafkaHeaders.NEST_IS_DISPOSED);
++      expect(completion.headers).toHaveProperty(KafkaHeaders.NEST_NO_RESPONSE);
++    });
++
++    it('should still reply null to a stream that completes without emitting', async () => {
++      bindHandler(async () => EMPTY, { isEventHandler: false });
++
++      await server.handleMessage(payload);
++      await flushPublishes();
++
++      expect(producerSend).toHaveBeenCalledOnce();
++      const [reply] = producerSend.mock.calls[0][0].messages;
++      expect(reply.value).toBeNull();
++      expect(reply.headers).toHaveProperty(KafkaHeaders.NEST_IS_DISPOSED);
++      expect(reply.headers).not.toHaveProperty(KafkaHeaders.NEST_NO_RESPONSE);
++    });
++
+     it('should log a failed publish and still run the end hook once', async () => {
+       const error = new Error('broker down');
+       const loggerErrorSpy = vi
+@@ -905,6 +940,35 @@ describe('ServerKafka', () => {
+         context,
+       );
+ 
++      expect(sendSpy).toHaveBeenCalledWith({
++        topic: replyTopic,
++        messages: [
++          {
++            value: null,
++            partition: parseFloat(replyPartition),
++            headers: {
++              [KafkaHeaders.CORRELATION_ID]: Buffer.from(correlationId),
++              [KafkaHeaders.NEST_IS_DISPOSED]: Buffer.alloc(1),
++              [KafkaHeaders.NEST_NO_RESPONSE]: Buffer.alloc(1),
++            },
++          },
++        ],
++      });
++    });
++    it('should send `isDisposed` message with its response', async () => {
++      await server.sendMessage(
++        {
++          id: correlationId,
++          // what a handler that returns nothing replies with
++          response: undefined,
++          isDisposed: true,
++        },
++        replyTopic,
++        replyPartition,
++        correlationId,
++        context,
++      );
++
+       expect(sendSpy).toHaveBeenCalledWith({
+         topic: replyTopic,
+         messages: [

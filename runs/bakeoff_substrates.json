@@ -1,0 +1,196 @@
+[
+ {
+  "arm": "A: TerminusDB (current)",
+  "ok": true,
+  "error": null,
+  "derived_ids": [
+   "d1",
+   "d2",
+   "d3",
+   "d4"
+  ],
+  "derivations": [
+   {
+    "id": "Derivation/01de960a325854fff9c478338e6842f51cb0cce479cf9c1ef118acb782dd2d97",
+    "fact": "d1",
+    "rule": "r-notice-timely",
+    "via": [
+     "f05"
+    ]
+   },
+   {
+    "id": "Derivation/31e621c0f29692a9f3e65e6eeb8e25934bbad6825e4f8bf35ef64e2ff106187f",
+    "fact": "d3",
+    "rule": "r-epli-covered",
+    "via": [
+     "f07",
+     "f08"
+    ]
+   },
+   {
+    "id": "Derivation/70d668ecb15f1f7558edeac1ab54d43df18a9efe4e27a31ffd3b37240fe49caa",
+    "fact": "d2",
+    "rule": "r-procedure-followed",
+    "via": [
+     "f03",
+     "f04"
+    ]
+   },
+   {
+    "id": "Derivation/b432ed2213309420c74bbd74f3381f450605cb23d9035c58f141b2ae3d02bd2d",
+    "fact": "d4",
+    "rule": "r-denial-wrongful",
+    "via": [
+     "d1",
+     "d2",
+     "d3"
+    ]
+   }
+  ],
+  "timings": {
+   "write_facts": 0.4638,
+   "match": 0.065,
+   "write_derivation": 0.1168
+  },
+  "rounds": 2,
+  "wall_s": 0.733,
+  "isolation": "branch per case (case-<id> off main); merge/squash on completion",
+  "inexpressible": [],
+  "adapter_loc": 96,
+  "fidelity": {
+   "derived_ids_match": true,
+   "edges_match": true,
+   "edges": 4
+  }
+ },
+ {
+  "arm": "B: auto-ontology element model (Postgres)",
+  "ok": true,
+  "error": null,
+  "derived_ids": [
+   "d1",
+   "d2",
+   "d3",
+   "d4"
+  ],
+  "derivations": [
+   {
+    "id": "der-r-denial-wrongful-d4",
+    "fact": "d4",
+    "rule": "r-denial-wrongful",
+    "via": [
+     "d1",
+     "d2",
+     "d3"
+    ]
+   },
+   {
+    "id": "der-r-epli-covered-d3",
+    "fact": "d3",
+    "rule": "r-epli-covered",
+    "via": [
+     "f07",
+     "f08"
+    ]
+   },
+   {
+    "id": "der-r-notice-timely-d1",
+    "fact": "d1",
+    "rule": "r-notice-timely",
+    "via": [
+     "f05"
+    ]
+   },
+   {
+    "id": "der-r-procedure-followed-d2",
+    "fact": "d2",
+    "rule": "r-procedure-followed",
+    "via": [
+     "f03",
+     "f04"
+    ]
+   }
+  ],
+  "timings": {
+   "write_facts": 0.0049,
+   "match": 0.0026,
+   "write_derivation": 0.0037
+  },
+  "rounds": 2,
+  "wall_s": 0.031,
+  "isolation": "one schema per case (Postgres has no branches; schema-per-case is the honest equivalent)",
+  "inexpressible": [],
+  "adapter_loc": 130,
+  "fidelity": {
+   "derived_ids_match": true,
+   "edges_match": true,
+   "edges": 4
+  }
+ },
+ {
+  "arm": "D: LadybugDB (embedded, Cypher)",
+  "ok": true,
+  "error": null,
+  "derived_ids": [
+   "d1",
+   "d2",
+   "d3",
+   "d4"
+  ],
+  "derivations": [
+   {
+    "id": "der-r-denial-wrongful-d4",
+    "fact": "d4",
+    "rule": "r-denial-wrongful",
+    "via": [
+     "d1",
+     "d2",
+     "d3"
+    ]
+   },
+   {
+    "id": "der-r-epli-covered-d3",
+    "fact": "d3",
+    "rule": "r-epli-covered",
+    "via": [
+     "f07",
+     "f08"
+    ]
+   },
+   {
+    "id": "der-r-notice-timely-d1",
+    "fact": "d1",
+    "rule": "r-notice-timely",
+    "via": [
+     "f05"
+    ]
+   },
+   {
+    "id": "der-r-procedure-followed-d2",
+    "fact": "d2",
+    "rule": "r-procedure-followed",
+    "via": [
+     "f03",
+     "f04"
+    ]
+   }
+  ],
+  "timings": {
+   "write_facts": 0.0479,
+   "match": 0.0085,
+   "write_derivation": 0.0604
+  },
+  "rounds": 2,
+  "wall_s": 0.162,
+  "isolation": "one database file per case (embedded: no native branches)",
+  "inexpressible": [
+   "in-database branch/merge semantics"
+  ],
+  "adapter_loc": 104,
+  "fidelity": {
+   "derived_ids_match": true,
+   "edges_match": true,
+   "edges": 4
+  }
+ }
+]

@@ -1,0 +1,190 @@
+diff --git a/packages/core/helpers/without-stack-trace.ts b/packages/core/helpers/without-stack-trace.ts
+new file mode 100644
+index 00000000000..dc27fcd6a1f
+--- /dev/null
++++ b/packages/core/helpers/without-stack-trace.ts
+@@ -0,0 +1,21 @@
++/**
++ * Creates an error without capturing a stack trace, for exceptions Nest throws
++ * itself where the stack would only hold framework frames (e.g. the 404 for an
++ * unknown route). Capturing it is most of what creating the error costs.
++ *
++ * Leaves `Error.stackTraceLimit` alone when it is read-only, since assigning
++ * it would throw.
++ */
++export function withoutStackTrace<T>(create: () => T): T {
++  const descriptor = Object.getOwnPropertyDescriptor(Error, 'stackTraceLimit');
++  if (!descriptor?.writable) {
++    return create();
++  }
++  const { stackTraceLimit } = Error;
++  Error.stackTraceLimit = 0;
++  try {
++    return create();
++  } finally {
++    Error.stackTraceLimit = stackTraceLimit;
++  }
++}
+diff --git a/packages/core/router/router-explorer.ts b/packages/core/router/router-explorer.ts
+index b3a5c913d9e..f343ec22f92 100644
+--- a/packages/core/router/router-explorer.ts
++++ b/packages/core/router/router-explorer.ts
+@@ -11,6 +11,7 @@ import {
+   VERSIONED_ROUTE_MAPPED_MESSAGE,
+ } from '../helpers/messages.js';
+ import { RouterMethodFactory } from '../helpers/router-method-factory.js';
++import { withoutStackTrace } from '../helpers/without-stack-trace.js';
+ import { STATIC_CONTEXT } from '../injector/constants.js';
+ import { NestContainer } from '../injector/container.js';
+ import { Injector } from '../injector/injector.js';
+@@ -429,7 +430,9 @@ export class RouterExplorer {
+         }
+         const method = httpAdapterRef.getRequestMethod(req);
+         const url = httpAdapterRef.getRequestUrl(req);
+-        throw new NotFoundException(`Cannot ${method} ${url}`);
++        throw withoutStackTrace(
++          () => new NotFoundException(`Cannot ${method} ${url}`),
++        );
+       }
+       return next();
+     };
+diff --git a/packages/core/router/routes-resolver.ts b/packages/core/router/routes-resolver.ts
+index 4ef5b5f9ffb..8d50b0a7821 100644
+--- a/packages/core/router/routes-resolver.ts
++++ b/packages/core/router/routes-resolver.ts
+@@ -16,6 +16,7 @@ import {
+   CONTROLLER_MAPPING_MESSAGE,
+   VERSIONED_CONTROLLER_MAPPING_MESSAGE,
+ } from '../helpers/messages.js';
++import { withoutStackTrace } from '../helpers/without-stack-trace.js';
+ import { NestContainer } from '../injector/container.js';
+ import { Injector } from '../injector/injector.js';
+ import { InstanceWrapper } from '../injector/instance-wrapper.js';
+@@ -157,7 +158,9 @@ export class RoutesResolver implements Resolver {
+     const callback = <TRequest, TResponse>(req: TRequest, res: TResponse) => {
+       const method = applicationRef.getRequestMethod(req);
+       const url = applicationRef.getRequestUrl(req);
+-      throw new NotFoundException(`Cannot ${method} ${url}`);
++      throw withoutStackTrace(
++        () => new NotFoundException(`Cannot ${method} ${url}`),
++      );
+     };
+     const handler = this.routerExceptionsFilter.create({}, callback, undefined);
+     const proxy = this.routerProxy.createProxy(callback, handler);
+diff --git a/packages/core/test/helpers/without-stack-trace.spec.ts b/packages/core/test/helpers/without-stack-trace.spec.ts
+new file mode 100644
+index 00000000000..2c14aefdb48
+--- /dev/null
++++ b/packages/core/test/helpers/without-stack-trace.spec.ts
+@@ -0,0 +1,51 @@
++import { NotFoundException } from '@nestjs/common';
++import { withoutStackTrace } from '../../helpers/without-stack-trace.js';
++
++describe('withoutStackTrace', () => {
++  it('should create the error without stack frames', () => {
++    const error = withoutStackTrace(
++      () => new NotFoundException('Cannot GET /unknown'),
++    );
++
++    expect(error).toBeInstanceOf(NotFoundException);
++    expect(error.stack).toBe('NotFoundException: Cannot GET /unknown');
++  });
++
++  it('should restore Error.stackTraceLimit', () => {
++    const { stackTraceLimit } = Error;
++
++    withoutStackTrace(() => new Error());
++
++    expect(Error.stackTraceLimit).toBe(stackTraceLimit);
++    expect(new Error().stack).toContain('\n    at ');
++  });
++
++  it('should restore Error.stackTraceLimit when creating the error throws', () => {
++    const { stackTraceLimit } = Error;
++
++    expect(() =>
++      withoutStackTrace(() => {
++        throw new TypeError('failed');
++      }),
++    ).toThrow('failed');
++    expect(Error.stackTraceLimit).toBe(stackTraceLimit);
++  });
++
++  it('should leave Error.stackTraceLimit alone when it is read-only', () => {
++    const descriptor = Object.getOwnPropertyDescriptor(
++      Error,
++      'stackTraceLimit',
++    )!;
++    Object.defineProperty(Error, 'stackTraceLimit', {
++      ...descriptor,
++      writable: false,
++    });
++    try {
++      const error = withoutStackTrace(() => new Error('read-only'));
++
++      expect(error.stack).toContain('\n    at ');
++    } finally {
++      Object.defineProperty(Error, 'stackTraceLimit', descriptor);
++    }
++  });
++});
+diff --git a/packages/core/test/router/router-explorer.spec.ts b/packages/core/test/router/router-explorer.spec.ts
+index 9b81fc193a7..c6c8f20ac5d 100644
+--- a/packages/core/test/router/router-explorer.spec.ts
++++ b/packages/core/test/router/router-explorer.spec.ts
+@@ -673,6 +673,9 @@ describe('RouterExplorer', () => {
+           error: 'Not Found',
+           statusCode: 404,
+         });
++        expect((error as NotFoundException).stack).toBe(
++          'NotFoundException: Cannot GET /host?a=1',
++        );
+         expect(handler).not.toHaveBeenCalled();
+       });
+ 
+diff --git a/packages/core/test/router/routes-resolver.spec.ts b/packages/core/test/router/routes-resolver.spec.ts
+index 519afc79893..988ad9e3240 100644
+--- a/packages/core/test/router/routes-resolver.spec.ts
++++ b/packages/core/test/router/routes-resolver.spec.ts
+@@ -1,4 +1,10 @@
+-import { Module, Post, RequestMethod, VersioningType } from '@nestjs/common';
++import {
++  Module,
++  NotFoundException,
++  Post,
++  RequestMethod,
++  VersioningType,
++} from '@nestjs/common';
+ import { MODULE_PATH } from '@nestjs/common/constants.js';
+ import { Controller } from '../../../common/decorators/core/controller.decorator.js';
+ import { Get } from '../../../common/decorators/http/request-mapping.decorator.js';
+@@ -329,6 +335,29 @@ describe('RoutesResolver', () => {
+       );
+     });
+ 
++    it('should throw the 404 without a stack trace', () => {
++      const createProxy = vi.spyOn(
++        untypedRoutesResolver.routerProxy,
++        'createProxy',
++      );
++      applicationRef.getRequestMethod = () => 'GET';
++      applicationRef.getRequestUrl = () => '/unknown';
++      routesResolver.registerNotFoundHandler();
++
++      const [callback] = createProxy.mock.calls[0] as [Function];
++      let error: unknown;
++      try {
++        callback({}, {});
++      } catch (e) {
++        error = e;
++      }
++
++      expect(error).toBeInstanceOf(NotFoundException);
++      expect((error as NotFoundException).stack).toBe(
++        'NotFoundException: Cannot GET /unknown',
++      );
++    });
++
+     it('should pass no excluded routes when the prefix has no options', () => {
+       routesResolver.registerNotFoundHandler();
+ 

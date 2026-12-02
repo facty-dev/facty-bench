@@ -1,0 +1,361 @@
+diff --git a/integration/http-adapters/e2e/inject.spec.ts b/integration/http-adapters/e2e/inject.spec.ts
+new file mode 100644
+index 00000000000..eca12e3e1e7
+--- /dev/null
++++ b/integration/http-adapters/e2e/inject.spec.ts
+@@ -0,0 +1,129 @@
++import type { INestApplication } from '@nestjs/common';
++import { type NestNodeApplication, NodeAdapter } from '@nestjs/platform-node';
++import { Test } from '@nestjs/testing';
++import { adapters, createApp } from '../src/adapters.js';
++import { InjectModule } from '../src/inject/inject.module.js';
++import { ResponsesModule } from '../src/responses/responses.module.js';
++
++describe.each(adapters('fastify', 'node'))('inject() (%s)', name => {
++  let app: INestApplication;
++  // Both adapters type inject() the same way
++  const inject: NestNodeApplication['inject'] = (...args: any[]) =>
++    (app as any).inject(...args);
++
++  beforeAll(async () => {
++    app = await createApp(name, InjectModule);
++  });
++
++  afterAll(async () => {
++    await app.close();
++  });
++
++  it('should pass params, query and headers to the handler', async () => {
++    const res = await inject({
++      method: 'GET',
++      url: '/inject/items/7?q=cats',
++      headers: { 'x-token': 'abc' },
++    });
++
++    expect(res.statusCode).toBe(200);
++    expect(res.json()).toEqual({ id: '7', q: 'cats', token: 'abc' });
++  });
++
++  it('should parse a JSON body', async () => {
++    const res = await inject({
++      method: 'POST',
++      url: '/inject/echo',
++      payload: { name: 'Tom' },
++    });
++
++    expect(res.statusCode).toBe(201);
++    expect(res.json()).toEqual({ name: 'Tom' });
++  });
++
++  it('should send a streamed body', async () => {
++    const res = await inject('/inject/stream');
++
++    expect(res.statusCode).toBe(200);
++    expect(res.headers['content-type']).toMatch(/^text\/plain/);
++    expect(res.body).toBe('one two three');
++  });
++
++  it('should answer with the exception the handler throws', async () => {
++    const res = await inject({ method: 'GET', url: '/inject/missing' });
++
++    expect(res.statusCode).toBe(404);
++    expect(res.json()).toEqual({
++      statusCode: 404,
++      error: 'Not Found',
++      message: 'No such item',
++    });
++  });
++
++  it('should answer a path with no route with 404', async () => {
++    const res = await inject({ method: 'GET', url: '/inject/nowhere' });
++
++    expect(res.statusCode).toBe(404);
++  });
++
++  it('should build a request with the chain API', async () => {
++    const res = await inject()
++      .post('/inject/echo')
++      .headers({ 'content-type': 'application/json' })
++      .payload(JSON.stringify([1, 2]))
++      .end();
++
++    expect(res.statusCode).toBe(201);
++    expect(res.json()).toEqual([1, 2]);
++  });
++});
++
++describe('inject() (node, not listening)', () => {
++  let app: NestNodeApplication;
++
++  beforeAll(async () => {
++    const moduleRef = await Test.createTestingModule({
++      imports: [InjectModule, ResponsesModule],
++    }).compile();
++    app = moduleRef.createNestApplication<NestNodeApplication>(
++      new NodeAdapter(),
++      { logger: false },
++    );
++    await app.init();
++  });
++
++  afterAll(async () => {
++    await app.close();
++  });
++
++  it('should answer without a listening server', async () => {
++    const res = await app.inject('/inject/items/1?q=x');
++
++    expect(app.getHttpServer().listening).toBe(false);
++    expect(res.json()).toEqual({ id: '1', q: 'x' });
++  });
++
++  it('should send a file and a range of it', async () => {
++    const file = await app.inject('/files/hello.txt');
++    const range = await app.inject({
++      method: 'GET',
++      url: '/files/hello.txt',
++      headers: { range: 'bytes=0-4' },
++    });
++
++    expect(file.statusCode).toBe(200);
++    expect(range.statusCode).toBe(206);
++    expect(range.body).toBe('hello');
++  });
++
++  it('should hand the errors of res.sendFile() to Nest', async () => {
++    const res = await app.inject('/files/folder');
++
++    expect(res.statusCode).toBe(404);
++    expect(res.json()).toEqual({
++      message: 'Cannot GET /files/folder',
++      error: 'Not Found',
++      statusCode: 404,
++    });
++  });
++});
+diff --git a/integration/http-adapters/src/inject/inject.module.ts b/integration/http-adapters/src/inject/inject.module.ts
+new file mode 100644
+index 00000000000..64161996fbc
+--- /dev/null
++++ b/integration/http-adapters/src/inject/inject.module.ts
+@@ -0,0 +1,45 @@
++import {
++  Body,
++  Controller,
++  Get,
++  Header,
++  Module,
++  NotFoundException,
++  Param,
++  Post,
++  Query,
++  Req,
++  StreamableFile,
++} from '@nestjs/common';
++import { Readable } from 'stream';
++
++@Controller('inject')
++export class InjectController {
++  @Get('items/:id')
++  find(
++    @Param('id') id: string,
++    @Query('q') q: string,
++    @Req() req: { headers: Record<string, string> },
++  ) {
++    return { id, q, token: req.headers['x-token'] };
++  }
++
++  @Post('echo')
++  echo(@Body() body: unknown) {
++    return body;
++  }
++
++  @Get('stream')
++  @Header('Content-Type', 'text/plain')
++  stream() {
++    return new StreamableFile(Readable.from(['one ', 'two ', 'three']));
++  }
++
++  @Get('missing')
++  missing() {
++    throw new NotFoundException('No such item');
++  }
++}
++
++@Module({ controllers: [InjectController] })
++export class InjectModule {}
+diff --git a/package-lock.json b/package-lock.json
+index 9e00bcdd9ac..c0d958fbf3e 100644
+--- a/package-lock.json
++++ b/package-lock.json
+@@ -22168,6 +22168,7 @@
+         "encodeurl": "2.0.1",
+         "fast-querystring": "1.1.2",
+         "find-my-way": "9.10.0",
++        "light-my-request": "6.8.0",
+         "mime-types": "3.0.2",
+         "multer": "2.5.0",
+         "on-finished": "2.4.2",
+diff --git a/packages/platform-node/adapters/node-adapter.ts b/packages/platform-node/adapters/node-adapter.ts
+index 29852fdb75c..daa5764c26e 100644
+--- a/packages/platform-node/adapters/node-adapter.ts
++++ b/packages/platform-node/adapters/node-adapter.ts
+@@ -23,6 +23,7 @@ import {
+   isObject,
+   isString,
+   isUndefined,
++  loadPackageSync,
+   stripEndSlash,
+ } from '@nestjs/common/internal';
+ import { AbstractHttpAdapter } from '@nestjs/core';
+@@ -31,6 +32,12 @@ import cors from 'cors';
+ import encodeUrl from 'encodeurl';
+ import * as http from 'http';
+ import * as https from 'https';
++import type {
++  Chain as LightMyRequestChain,
++  InjectOptions,
++  Response as LightMyRequestResponse,
++} from 'light-my-request';
++import { createRequire } from 'module';
+ import { pathToRegexp } from 'path-to-regexp';
+ import serveStatic from 'serve-static';
+ import { Duplex, finished, Writable } from 'stream';
+@@ -138,6 +145,8 @@ export class NodeAdapter extends AbstractHttpAdapter<
+   private readonly openConnections = new Set<Duplex>();
+   private readonly registeredPrefixes = new Set<string>();
+   private readonly views = new ViewRenderer();
++  // By prototype of a light-my-request request or response (see inject())
++  private readonly injectedPrototypes = new WeakMap<object, object>();
+   private isShuttingDown = false;
+   private onRequestHook?: (
+     req: NodeRequest,
+@@ -464,6 +473,40 @@ export class NodeAdapter extends AbstractHttpAdapter<
+     return this.httpServer.listen(port, ...args);
+   }
+ 
++  /**
++   * Injects a fake request into the application with light-my-request, as
++   * the FastifyAdapter does, so it is answered without a socket or a
++   * listening server (`app.init()` is enough).
++   */
++  public inject(): LightMyRequestChain;
++  public inject(opts: InjectOptions | string): Promise<LightMyRequestResponse>;
++  public inject(
++    opts?: InjectOptions | string,
++  ): LightMyRequestChain | Promise<LightMyRequestResponse> {
++    // Loaded on first use, as it mostly serves tests. Bundlers such as esbuild
++    // cannot follow createRequire(), so applications bundling a call to
++    // inject() have to mark light-my-request as external.
++    const lightMyRequest = loadPackageSync(
++      'light-my-request',
++      NodeAdapter.name,
++      () => createRequire(import.meta.url)('light-my-request'),
++    );
++    const dispatch = (req: http.IncomingMessage, res: http.ServerResponse) => {
++      // light-my-request overrides stream methods on the prototypes of its
++      // request and response, which the router would replace with those of
++      // NodeRequest and NodeResponse
++      this.setInjectedPrototype(req, this.requestClass.prototype);
++      this.setInjectedPrototype(res, NodeResponse.prototype);
++      const socket = req.socket as any;
++      // Where res.sendFile() finds the error handlers (see initHttpServer())
++      socket.server ??= this.httpServer;
++      // finalHandler() destroys the socket of a response it cannot finish
++      socket.destroy ??= (error?: Error) => res.destroy(error);
++      this.handleRequest(req as NodeRequest, res as NodeResponse);
++    };
++    return lightMyRequest(dispatch, opts);
++  }
++
+   public beforeClose() {
+     this.isShuttingDown = true;
+   }
+@@ -834,6 +877,18 @@ export class NodeAdapter extends AbstractHttpAdapter<
+     }
+   }
+ 
++  private setInjectedPrototype(target: object, base: object) {
++    const own = Object.getPrototypeOf(target);
++    let prototype = this.injectedPrototypes.get(own);
++    if (!prototype) {
++      const { constructor: _, ...methods } =
++        Object.getOwnPropertyDescriptors(own);
++      prototype = Object.create(base, methods) as object;
++      this.injectedPrototypes.set(own, prototype);
++    }
++    Object.setPrototypeOf(target, prototype);
++  }
++
+   private finalHandler(err: any, req: NodeRequest, res: NodeResponse) {
+     if (res.headersSent) {
+       req.socket.destroy();
+diff --git a/packages/platform-node/interfaces/nest-node-application.interface.ts b/packages/platform-node/interfaces/nest-node-application.interface.ts
+index 74337890c08..f027258afba 100644
+--- a/packages/platform-node/interfaces/nest-node-application.interface.ts
++++ b/packages/platform-node/interfaces/nest-node-application.interface.ts
+@@ -2,6 +2,11 @@ import type { HttpServer, INestApplication } from '@nestjs/common';
+ import type { CorsOptions, CorsOptionsDelegate } from '@nestjs/common/internal';
+ import type { Server as CoreHttpServer } from 'http';
+ import type { Server as CoreHttpsServer } from 'https';
++import type {
++  Chain as LightMyRequestChain,
++  InjectOptions,
++  Response as LightMyRequestResponse,
++} from 'light-my-request';
+ import type { NodeRequest, NodeResponse } from '../adapters/node-request.js';
+ import type { NodeRouter } from '../router/node-router.js';
+ import type {
+@@ -60,4 +65,12 @@ export interface NestNodeApplication<
+     parser: ParserType,
+     options?: NestNodeBodyParserOptionsFor<ParserType>,
+   ): this;
++
++  /**
++   * Injects a fake request with light-my-request, as `inject()` of the
++   * Fastify adapter does. The application has to be initialized, it does not
++   * have to listen.
++   */
++  inject(): LightMyRequestChain;
++  inject(opts: InjectOptions | string): Promise<LightMyRequestResponse>;
+ }
+diff --git a/packages/platform-node/package.json b/packages/platform-node/package.json
+index 0d6bdaf6aed..5b6cf498589 100644
+--- a/packages/platform-node/package.json
++++ b/packages/platform-node/package.json
+@@ -43,6 +43,7 @@
+     "encodeurl": "2.0.1",
+     "fast-querystring": "1.1.2",
+     "find-my-way": "9.10.0",
++    "light-my-request": "6.8.0",
+     "mime-types": "3.0.2",
+     "multer": "2.5.0",
+     "on-finished": "2.4.2",
+diff --git a/packages/platform-node/test/adapters/node-adapter.spec.ts b/packages/platform-node/test/adapters/node-adapter.spec.ts
+index e458051ca53..fcb9fe87e04 100644
+--- a/packages/platform-node/test/adapters/node-adapter.spec.ts
++++ b/packages/platform-node/test/adapters/node-adapter.spec.ts
+@@ -306,6 +306,23 @@ describe('NodeAdapter', () => {
+     });
+   });
+ 
++  describe('inject', () => {
++    it('should reset a response that fails once its headers are sent', async () => {
++      // No error handler answers it, so finalHandler() destroys the socket, as
++      // a client of a listening server sees the connection close
++      adapter.initHttpServer({});
++      adapter.get('/', (req: NodeRequest, res: NodeResponse, next: Next) => {
++        res.writeHead(200);
++        res.write('partial');
++        next(new Error('broken'));
++      });
++
++      await expect(adapter.inject('/')).rejects.toMatchObject({
++        code: 'LIGHT_ECONNRESET',
++      });
++    });
++  });
++
+   describe('trustProxy and querystringParser options', () => {
+     it('should give the requests of the server the behavior they set', async () => {
+       adapter = new NodeAdapter({
