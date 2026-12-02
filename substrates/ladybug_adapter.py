@@ -46,15 +46,25 @@ class LadybugStore(ArtifactStore):
 
     def write_facts(self, facts: list[dict]) -> float:
         t0 = time.perf_counter()
-        for f in facts:
-            self.conn.execute(
-                "CREATE (f:Fact {id: $id, subject: $subject, predicate: $predicate, "
-                "value_str: $vs, value_bool: $vb, value_num: $vn, "
-                "confidence: $conf, source: $src})",
-                {"id": f["id"], "subject": f["subject"], "predicate": f["predicate"],
-                 "vs": f.get("valueString"), "vb": f.get("valueBool"),
-                 "vn": f.get("valueNum"), "conf": f.get("confidence", 1.0),
-                 "src": f.get("source", "bakeoff")})
+        # bulk: multi-node CREATE per statement (Cypher allows comma-
+        # separated node creations), chunked so the parser stays happy
+        CH = 100
+        for i in range(0, len(facts), CH):
+            chunk = facts[i:i + CH]
+            stmt = "CREATE " + ", ".join(
+                "(:Fact {id: $id%d, subject: $s%d, predicate: $p%d, "
+                "value_str: $vs%d, value_bool: $vb%d, value_num: $vn%d, "
+                "confidence: $c%d, source: $src%d})"
+                % ((j,) * 8 if False else (j, j, j, j, j, j, j, j))
+                for j in range(len(chunk)))
+            params = {}
+            for j, f in enumerate(chunk):
+                params.update({
+                    f"id{j}": f["id"], f"s{j}": f["subject"], f"p{j}": f["predicate"],
+                    f"vs{j}": f.get("valueString"), f"vb{j}": f.get("valueBool"),
+                    f"vn{j}": f.get("valueNum"), f"c{j}": f.get("confidence", 1.0),
+                    f"src{j}": f.get("source", "bakeoff")})
+            self.conn.execute(stmt, params)
         return time.perf_counter() - t0
 
     def match(self, conditions: list[dict]) -> list[dict]:

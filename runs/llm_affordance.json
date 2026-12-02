@@ -1,0 +1,87 @@
+{
+ "cypher": {
+  "correct": 1,
+  "n": 5
+ },
+ "woql": {
+  "correct": 0,
+  "n": 5
+ },
+ "detail": [
+  {
+   "q": "List every fact whose subject is 'policy' (return the fact ids).",
+   "lang": "cypher",
+   "ok": true,
+   "got_n": 3,
+   "truth_n": 3,
+   "answer": "MATCH (f:Fact {subject: 'policy'}) RETURN f.id"
+  },
+  {
+   "q": "List every fact whose subject is 'policy' (return the fact ids).",
+   "lang": "woql",
+   "ok": false,
+   "got_n": 3,
+   "truth_n": 3,
+   "answer": "{\"@type\": \"Select\", \"variables\": [{\"@type\": \"Value\", \"variable\": \"F\"}], \"query\": {\"@type\": \"Triple\", \"subject\": {\"@type\": \"NodeValue\", \"variable\": \"F\"}, \"predicate\": {\"@type\": \"NodeValue\", \"node\": \"subject\"}, \"object\": {\"@type\": \"Value\", \"data\": {\"@type\": \"xsd:string\", \"@value\": \"policy\"}}}}"
+  },
+  {
+   "q": "Which facts were derived by a rule, i.e. their source starts with 'rule:' (return the fact ids)?",
+   "lang": "cypher",
+   "ok": false,
+   "got_n": 4,
+   "truth_n": 0,
+   "answer": "MATCH (f:Fact) WHERE f.source STARTS WITH 'rule:' RETURN f.id"
+  },
+  {
+   "q": "Which facts were derived by a rule, i.e. their source starts with 'rule:' (return the fact ids)?",
+   "lang": "woql",
+   "ok": false,
+   "error": "terminusdb woql failed: HTTP 400: {\"@type\":\"api:WoqlErrorResponse\",\"api:error\": {\"@type\":\"vio:WOQLSyntaxError\",\"vio:path\": [\"and\", 2 ],\"vio:query\": {\"@type\":\"Gr",
+   "answer": "{\n  \"@type\": \"Select\",\n  \"variables\": [\n    {\"@type\": \"Value\", \"variable\": \"Fid\"}\n  ],\n  \"query\": {\n    \"@type\": \"And\",\n    \"and\": [\n      {\n        \"@type\": \"Triple\",\n        \"subject\": {\"@type\": \"NodeValue\", \"variable\": \"F\"},\n        \"predicate\": {\"@type\": \"NodeValue\", \"node\": \"source\"},\n        \""
+  },
+  {
+   "q": "Which facts does rule 'r-epli-covered' derive from \u2014 the via list of its derivation for fact d3 (return the fact ids)?",
+   "lang": "cypher",
+   "ok": false,
+   "error": "Parser exception: mismatched input '```cypher\\nMATCH (d:Derivation {rule: 'r-epli-covered'})-[:Derives]->(:Fact {id: 'd3'})\\nMATCH (f:Fact)-[:Via]->(d)\\nRETURN ",
+   "answer": "```cypher\nMATCH (d:Derivation {rule: 'r-epli-covered'})-[:Derives]->(:Fact {id: 'd3'})\nMATCH (f:Fact)-[:Via]->(d)\nRETURN f.id\n```"
+  },
+  {
+   "q": "Which facts does rule 'r-epli-covered' derive from \u2014 the via list of its derivation for fact d3 (return the fact ids)?",
+   "lang": "woql",
+   "ok": false,
+   "error": "Expecting value: line 1 column 1 (char 0)",
+   "answer": "```json\n{\n  \"@type\": \"Select\",\n  \"variables\": [\n    {\n      \"@type\": \"Value\",\n      \"variable\": \"V\"\n    }\n  ],\n  \"query\": {\n    \"@type\": \"And\",\n    \"and\": [\n      {\n        \"@type\": \"Triple\",\n        \"subject\": {\n          \"@type\": \"NodeValue\",\n          \"variable\": \"D\"\n        },\n        \"predicate"
+  },
+  {
+   "q": "Find every fact with confidence below 0.9 (return the fact ids).",
+   "lang": "cypher",
+   "ok": false,
+   "got_n": 0,
+   "truth_n": 0,
+   "answer": "MATCH (f:Fact) WHERE f.confidence < 0.9 RETURN f.id"
+  },
+  {
+   "q": "Find every fact with confidence below 0.9 (return the fact ids).",
+   "lang": "woql",
+   "ok": false,
+   "error": "Expecting value: line 1 column 1 (char 0)",
+   "answer": "```json\n{\n  \"@type\": \"Select\",\n  \"variables\": [{\"@type\": \"Value\", \"variable\": \"F\"}],\n  \"query\": {\n    \"@type\": \"And\",\n    \"and\": [\n      {\n        \"@type\": \"Triple\",\n        \"subject\": {\"@type\": \"NodeValue\", \"variable\": \"F\"},\n        \"predicate\": {\"@type\": \"NodeValue\", \"node\": \"confidence\"},\n       "
+  },
+  {
+   "q": "Which subjects have at least one fact with predicate 'exclusionMatchesDenial' whose value is false (return the subjects)?",
+   "lang": "cypher",
+   "ok": false,
+   "got_n": 1,
+   "truth_n": 1,
+   "answer": "MATCH (f:Fact {predicate: 'exclusionMatchesDenial', value_bool: false}) RETURN DISTINCT f.subject"
+  },
+  {
+   "q": "Which subjects have at least one fact with predicate 'exclusionMatchesDenial' whose value is false (return the subjects)?",
+   "lang": "woql",
+   "ok": false,
+   "error": "Expecting value: line 1 column 1 (char 0)",
+   "answer": "```json\n{\n  \"@type\": \"Select\",\n  \"variables\": [{\"@type\": \"Value\", \"variable\": \"S\"}],\n  \"query\": {\n    \"@type\": \"And\",\n    \"and\": [\n      {\n        \"@type\": \"Triple\",\n        \"subject\": {\"@type\": \"NodeValue\", \"variable\": \"F\"},\n        \"predicate\": {\"@type\": \"NodeValue\", \"node\": \"predicate\"},\n        "
+  }
+ ]
+}

@@ -1,0 +1,14 @@
+[
+ {
+  "arm": "D: LadybugDB (embedded)",
+  "facts": 10000,
+  "bulk_load_s": 7.6,
+  "note": "10k facts bulk-loaded in ~8s, embedded, batched multi-node CREATE (100-node chunks)"
+ },
+ {
+  "arm": "A: TerminusDB (server, HTTP)",
+  "facts": 10000,
+  "bulk_load_s": null,
+  "note": "the production-shape single-call insert of 10k facts did not complete in 35 minutes (killed). The same load: LadybugDB ~8s. Caveat: a chunked-insert optimization may narrow this; the path (HTTP + server processing per bulk) does not change."
+ }
+]

@@ -42,14 +42,15 @@ class TerminusDBStore(ArtifactStore):
             c.create_db("facty bakeoff")
         c.ref = "main"
         from facty.schema import SCHEMA  # schema-as-ontology, installed once
-        if c.ref == "main":
-            try:
-                c.install_schema(SCHEMA)
-            except Exception:
-                pass  # already installed on a re-run
+        try:
+            c.install_schema(SCHEMA)
+        except Exception:
+            pass  # already installed on a re-run
+        try:
+            c.delete_branch(f"case-{case_id}")  # idempotent re-runs
+        except Exception:
+            pass
         c.branch(f"case-{case_id}", origin="main")
-        # branch() created it; re-branching on an existing branch is fine
-        # for the pilot (delete first for a clean run)
         self._client()
 
     def write_facts(self, facts: list[dict]) -> float:
