@@ -14,6 +14,10 @@ that no human annotator and no model ever voted on.
 Same model in both reviewers (GLM 5.3). The only difference is the
 scaffolding — so the numbers measure the architecture, not the model.
 
+*(The tables below were measured with `zai-glm-5-3` and keep that id. New
+runs default to `deepseek-v4-1-flash-1017` with `reasoning_effort: max`, per
+the PO directive of 2026-12-09.)*
+
 ## The headline (November 2026)
 
 On held-out pull requests from three real repositories:

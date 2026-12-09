@@ -28,11 +28,12 @@ class _ThinkingBudget(Exception):
     def __init__(self, usage: dict):
         super().__init__(str(usage))
         self.usage = usage
-DEFAULT_MODEL = os.environ.get("BENCH_MODEL", "zai-glm-5-3")
-# Sensing model: GLM 5.3. The v16 experiment measured mistral-large-4-0
-# sensing as strictly worse (-13% recall, +38% cost) — recorded in
-# runs/E1v16_structural. The adjudication never changes.
-SENSING_MODEL = os.environ.get("BENCH_SENSING_MODEL", "zai-glm-5-3")
+# PO directive (2026-12-09): DeepSeek V4.1 Flash on max thinking for every
+# surface. Recorded rows keep the model id they ran with (zai-glm-5-3); new
+# runs default here. The v16 note stands: mistral-large-4-0 sensing measured
+# strictly worse (-13% recall, +38% cost) than GLM 5.3 — runs/E1v16_structural.
+DEFAULT_MODEL = os.environ.get("BENCH_MODEL", "deepseek-v4-1-flash-1017")
+SENSING_MODEL = os.environ.get("BENCH_SENSING_MODEL", "deepseek-v4-1-flash-1017")
 
 
 def available() -> bool:
@@ -64,6 +65,10 @@ def chat(prompt: str, system: str = "", temperature: float = 0.0, timeout: int =
                     "messages": messages,
                     "temperature": temperature,
                     "max_tokens": budget,
+                    # Mistral chat API: the field pydantic-ai exposes as
+                    # `thinking` is `reasoning_effort` on the wire (sending
+                    # `thinking` here is 422 extra_forbidden, live 2026-12-09).
+                    "reasoning_effort": "max",
                 }
             ).encode()
             with urllib.request.urlopen(req, timeout=timeout) as resp:
