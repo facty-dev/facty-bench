@@ -139,3 +139,26 @@ P-exempt   192     no src change (docs / build / release)
 P-disputed  29     src changed, no test — needs adjudication
 skip        76     tests-only
 ```
+
+## The Rust harness (cleanroom port)
+
+`rust/` is the Rust port of this harness (`bench-rs`). It runs the system
+under test as a subprocess — `facty-rs gate <case> --ontology <file>
+--mechanical-only` — and scores the same metrics: accuracy and confusion,
+blocked precision/recall with the over-block rate, reason-name accuracy.
+
+```bash
+cd rust && cargo build --release
+./target/release/bench-rs run --repo expressjs-express --arm gate \
+  --facty-rs ../../facty/rust/target/release/facty-rs --mechanical \
+  --out runs/rs-mechanical-express.jsonl
+./target/release/bench-rs score --repo expressjs-express \
+  --results runs/rs-mechanical-express.jsonl
+```
+
+Mechanical mode is the keyless rung: it measures the deterministic layer
+alone (R9, the exemption, R1) and abstains elsewhere — on express it reports
+6/30 correct with 24 abstentions and 10 missed blocks, which is the honest
+ceiling without sensed claims. The sensed gate arm (the full F_rs/`F_engine`
+comparison) and the model adversary arms land with the sensing port; until
+then the Python arms remain the recorded adversaries.
