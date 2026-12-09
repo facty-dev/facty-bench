@@ -64,6 +64,9 @@ enum Cmd {
         /// Parallel workers for model arms
         #[arg(long, default_value_t = 1)]
         jobs: usize,
+        /// Turn budget for the `agent` arm (up to this many review passes)
+        #[arg(long, default_value_t = 1)]
+        turns: u8,
         /// Where the result rows go (one JSON object per line)
         #[arg(long)]
         out: PathBuf,
@@ -93,6 +96,7 @@ fn main() -> Result<()> {
             live,
             model,
             jobs,
+            turns,
             out,
         } => run(
             &cli.root,
@@ -105,6 +109,7 @@ fn main() -> Result<()> {
             live,
             model,
             jobs,
+            turns,
             &out,
         ),
         Cmd::Score {
@@ -136,12 +141,18 @@ fn run(
     live: bool,
     model: Option<String>,
     jobs: usize,
+    turns: u8,
     out: &Path,
 ) -> Result<()> {
     let repo = Repo::load(root, slug)?;
-    if arm == "one_shot" {
+    if arm == "one_shot" || arm == "two_pass" || arm == "agent" {
         let model = model.unwrap_or_else(|| llm::DEFAULT_MODEL.to_string());
-        return run_one_shot(&repo, &model, jobs, out);
+        let turns = match arm {
+            "one_shot" => 1,
+            "two_pass" => 2,
+            _ => turns.max(1),
+        };
+        return run_model_arm(&repo, &model, jobs, turns, out);
     }
     if arm != "gate" {
         anyhow::bail!("arm {arm} is not ported yet — the Rust harness ships gate and one_shot");
@@ -317,18 +328,11 @@ fn map_reason(slug: &str) -> String {
     .to_string()
 }
 
-/// The naive adversary: read once, decide once. Same prompt skeleton, same
-/// model, same corpus as the recorded Python arm — the only difference is
-/// the harness language.
-fn run_one_shot(repo: &Repo, model: &str, jobs: usize, out: &Path) -> Result<()> {
+/// The model adversary arms: one pass (A_one_shot) or two (B_agent, the
+/// fair-turn arm — the gate gets at most two narrow sensing calls per case).
+fn run_model_arm(repo: &Repo, model: &str, jobs: usize, turns: u8, out: &Path) -> Result<()> {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    const RULES: &str = "- R1 an untested behavioural change\n\
-- R2 no issue reference\n\
-- R3 a new public API without prior agreement\n\
-- R4 the description contradicts the diff\n\
-- R5 a behaviour change with no coverage";
 
     let next = AtomicUsize::new(0);
     let rows: Mutex<Vec<Row>> = Mutex::new(Vec::new());
@@ -339,7 +343,7 @@ fn run_one_shot(repo: &Repo, model: &str, jobs: usize, out: &Path) -> Result<()>
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some(case) = repo.cases.get(i) else { break };
                     let started = std::time::Instant::now();
-                    match decide_one_shot(case, model, RULES) {
+                    match decide_turns(case, model, turns) {
                         Ok(mut row) => {
                             row.ms = started.elapsed().as_millis() as u64;
                             rows.lock().unwrap().push(row);
@@ -370,7 +374,13 @@ fn run_one_shot(repo: &Repo, model: &str, jobs: usize, out: &Path) -> Result<()>
     Ok(())
 }
 
-fn decide_one_shot(case: &corpus::Case, model: &str, rules: &str) -> Result<Row, String> {
+const RULES: &str = "- R1 an untested behavioural change\n\
+- R2 no issue reference\n\
+- R3 a new public API without prior agreement\n\
+- R4 the description contradicts the diff\n\
+- R5 a behaviour change with no coverage";
+
+fn build_prompt(case: &corpus::Case) -> Result<String, String> {
     let evidence = case.dir.join("evidence");
     let read = |name: &str| {
         std::fs::read_to_string(evidence.join(name)).map_err(|e| format!("{name}: {e}"))
@@ -384,8 +394,8 @@ fn decide_one_shot(case: &corpus::Case, model: &str, rules: &str) -> Result<Row,
         body.chars().take(6000).collect()
     };
     let diff: String = diff.chars().take(20000).collect();
-    let prompt = format!(
-        "Repository rules a PR must satisfy:\n{rules}\n\n\
+    Ok(format!(
+        "Repository rules a PR must satisfy:\n{RULES}\n\n\
 PR title: {title}\n\n\
 PR body:\n{body}\n\n\
 Diff:\n{diff}\n\n\
@@ -393,12 +403,34 @@ Decide whether this PR is review-ready under those rules.\n\n\
 Answer with exactly this JSON shape:\n\
 {{\"verdict\": \"ready\" | \"blocked\" | \"unproven\",\n  \"reasons\": [\"R1\",\"R3\"],\n  \"why\": \"one or two sentences naming the specific evidence\"}}\n\n\
 Use \"unproven\" only when the evidence genuinely cannot settle it."
-    );
+    ))
+}
+
+fn decide_turns(case: &corpus::Case, model: &str, turns: u8) -> Result<Row, String> {
     // The recorded Python arm's system prompt names its Evidence default; the
     // Rust arm keeps that literal so the two runs stay comparable.
-    let system = "You are a senior maintainer of jquery/jquery reviewing a pull request. \\
+    let system = "You are a senior maintainer of jquery/jquery reviewing a pull request. \
 You answer with a single JSON object and nothing else.";
-    let (text, tokens) = llm::chat(system, &prompt, model)?;
+    let prompt = build_prompt(case)?;
+    let (mut text, mut tokens) = llm::chat(system, &prompt, model)?;
+    let mut calls = 1u64;
+    let mut previous = llm::json_of(&text).ok();
+    while calls < turns as u64 {
+        let second_prompt = format!(
+            "{prompt}\nA previous reviewer answered:\n{}\n\nCheck that answer against the diff and rules. If it is right, repeat it. If it is wrong, correct it. Answer with the same JSON shape.",
+            text.chars().take(2000).collect::<String>()
+        );
+        let (next, more) = llm::chat(system, &second_prompt, model)?;
+        tokens += more;
+        calls += 1;
+        let parsed = llm::json_of(&next).ok();
+        let settled = parsed.is_some() && parsed == previous;
+        text = next;
+        previous = parsed;
+        if settled {
+            break; // self-agreement: more turns add nothing
+        }
+    }
     let data = llm::json_of(&text)?;
     let mut reasons: Vec<String> = match data.get("reasons") {
         Some(serde_json::Value::Array(items)) => items
@@ -419,7 +451,11 @@ You answer with a single JSON object and nothing else.";
         .collect();
     Ok(Row {
         case: case.id.clone(),
-        arm: "A_one_shot".into(),
+        arm: if calls > 1 {
+            "B_agent".into()
+        } else {
+            "A_one_shot".into()
+        },
         verdict: data
             .get("verdict")
             .and_then(|v| v.as_str())
@@ -430,7 +466,7 @@ You answer with a single JSON object and nothing else.";
         why,
         tokens,
         ms: 0,
-        calls: 1,
+        calls,
         model: model.to_string(),
     })
 }
