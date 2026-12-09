@@ -275,7 +275,7 @@ fn gate_case(
         why: why.chars().take(900).collect(),
         tokens: 0,
         ms: started.elapsed().as_millis() as u64,
-        calls: 1,
+        calls: decision.get("calls").and_then(Value::as_u64).unwrap_or(1),
         model: "none".into(),
     })
 }

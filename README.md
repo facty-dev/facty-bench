@@ -214,6 +214,7 @@ same harness's `one_shot` arm on the same model and corpus:
 | Arm (Rust) | Correct | False blocks | Over-block | Reason exact | Tokens | Avg ms |
 |---|---|---|---|---|---|---|
 | **F_rs blind** (induced ontology, 34 narrow calls) | **29/30** | **1** | **0.091** | **10/10** | narrow calls; replay 0 | 5,227* |
+| F_rs + evidence ladder (quote → corroborate) | 29/30 | 1 | 0.091 | 10/10 | 1.17 calls/case | 19 (replay) |
 | A_one_shot (naive judge, 1 turn) | 15/30 | 15 | 0.600 | 2/10 | 151,779 | 20,398 |
 | B_agent (up to 8 turns, settles naturally) | 16/30 | 14 | 0.583 | 2/10 | 291,206 | 38,072 |
 
@@ -223,6 +224,11 @@ the committed cache in tens of milliseconds.
 The fair-turn arm gets the same per-case budget as the gate's sensing (up to
 eight review passes, stopping when the answer settles). It settled in 2–3
 turns on every case — the extra turns added cost, not accuracy.
+
+The evidence ladder makes a block quote the description and survive a second
+corroboration call. It shrinks the unverifiable class; the one remaining
+false block is a confident wrong quote that corroborated, which is the
+human-review lane.
 
 The single false block is a sensed R4 on a merged PR — a model-read error,
 which is why claims are cached and verdicts replay rather than trusted. And
