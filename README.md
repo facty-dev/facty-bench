@@ -202,3 +202,29 @@ The distinguishing axis is not only accuracy but repeatability: a replayed
 gate verdict is byte-identical without a model call, while the adversary's
 answers vary run to run. That is the claim the author arm exists to test,
 not assert.
+
+## Blind cold start, measured (2026-12-09)
+
+Target: a fresh clone of express (`43fca52`), no ontology file anywhere.
+The Rust harness induces the ontology from the tree (`{lib/**,index.js}`,
+`test/**` — zero model calls), senses live in Rust at
+`deepseek-v4-1-flash-1017` (max thinking), and the naive adversary is the
+same harness's `one_shot` arm on the same model and corpus:
+
+| Arm (Rust) | Correct | False blocks | Over-block | Reason exact | Tokens | Avg ms |
+|---|---|---|---|---|---|---|
+| **F_rs blind** (induced ontology, 34 narrow calls) | **29/30** | **1** | **0.091** | **10/10** | narrow calls; replay 0 | 5,227* |
+| A_one_shot (naive judge) | 15/30 | 15 | 0.600 | 2/10 | 151,779 | 20,398 |
+
+*one case needed a 64k reasoning-budget retry (155 s); the rest replay from
+the committed cache in tens of milliseconds.
+
+The single false block is a sensed R4 on a merged PR — a model-read error,
+which is why claims are cached and verdicts replay rather than trusted. And
+sensing is not byte-stable across calls: ex-2237 flipped from blocked (4k
+budget) to ready (64k retry) on the same prompt. The cache is what makes a
+verdict reproducible; the model remains the sensor, never the judge.
+
+Reproduce: `bench-rs run --repo expressjs-express --arm gate --facty-rs
+<path> --ontology <induced> --cache <dir> --live --jobs 4` and
+`bench-rs run --repo expressjs-express --arm one_shot --jobs 4`.
