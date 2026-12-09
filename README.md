@@ -173,3 +173,28 @@ One mapping fix is in this harness: the gate's `description-mismatch` slug is
 R4 in the rule vocabulary (the Python arm's map said R5). The model adversary
 arms still run through the Python harness; their recorded rows are scored
 here on the same cases until the Rust adversary arms land.
+
+
+## The author arm (planned): blind initialization, same harness
+
+The product bar is cold start: install, point at your repo, no pre-written
+ruleset. The author arm measures that directly. `bench-rs` gains an arm that
+bootstraps a pack for a repo it has never seen — sense the repo (tree, tests,
+config, CONTRIBUTING, history) into an ontology, seed rules from the quoted
+conventions, build the corpus from the repo's merged PRs plus
+construction-true mutants, and run `facty-rs author loop` until the engine
+accepts (zero false rejections).
+
+The fair adversary is the same model with the same corpus access and standard
+tools, given the same per-case budget — no symbolic layer, no replayable
+verdict. Scored on the same cases and axes as the gate arms, with one extra
+pair of numbers reported separately:
+
+- **bootstrap cost** — calls and tokens to build the pack (paid once per repo)
+- **steady-state cost** — calls per case afterwards (the gate: at most two
+  narrow claims; the adversary: one large call on every case, every time)
+
+The distinguishing axis is not only accuracy but repeatability: a replayed
+gate verdict is byte-identical without a model call, while the adversary's
+answers vary run to run. That is the claim the author arm exists to test,
+not assert.
