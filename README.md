@@ -156,9 +156,20 @@ cd rust && cargo build --release
   --results runs/rs-mechanical-express.jsonl
 ```
 
-Mechanical mode is the keyless rung: it measures the deterministic layer
-alone (R9, the exemption, R1) and abstains elsewhere — on express it reports
-6/30 correct with 24 abstentions and 10 missed blocks, which is the honest
-ceiling without sensed claims. The sensed gate arm (the full F_rs/`F_engine`
-comparison) and the model adversary arms land with the sensing port; until
-then the Python arms remain the recorded adversaries.
+Mechanical mode (`--mechanical`) is the keyless rung: it measures the
+deterministic layer alone (R9, the exemption, R1) and abstains elsewhere.
+
+The full arm replays the sensed claims from the facty cache
+(`--cache ../../facty/.cache/sensing`), so it decides with no model call.
+First head-to-head on express (30 cases, same labels, adversary's own model
+`zai-glm-5-3`):
+
+| Arm | Correct | False blocks | Catch | Reason exact | Avg ms | Tokens |
+|---|---|---|---|---|---|---|
+| **F_rs (full gate, replayed)** | **30/30** | **0** | 10/10 | **10/10** | **13** | 0 (≤2 narrow calls live) |
+| A_one_shot (naive judge) | 16/30 | 14 (over-block 0.583) | 10/10 | 3/10 | 45,212 | 203,094 |
+
+One mapping fix is in this harness: the gate's `description-mismatch` slug is
+R4 in the rule vocabulary (the Python arm's map said R5). The model adversary
+arms still run through the Python harness; their recorded rows are scored
+here on the same cases until the Rust adversary arms land.

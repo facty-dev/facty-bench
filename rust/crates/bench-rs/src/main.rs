@@ -48,6 +48,9 @@ enum Cmd {
         /// Mechanical-only gate (keyless, deterministic replay)
         #[arg(long)]
         mechanical: bool,
+        /// Sensing cache directory for the full gate (keyless replay)
+        #[arg(long)]
+        cache: Option<PathBuf>,
         /// Where the result rows go (one JSON object per line)
         #[arg(long)]
         out: PathBuf,
@@ -72,6 +75,7 @@ fn main() -> Result<()> {
             arm,
             facty_rs,
             mechanical,
+            cache,
             out,
         } => run(
             &cli.root,
@@ -79,6 +83,7 @@ fn main() -> Result<()> {
             &arm,
             facty_rs.as_deref(),
             mechanical,
+            cache.as_deref(),
             &out,
         ),
         Cmd::Score {
@@ -105,13 +110,17 @@ fn run(
     arm: &str,
     facty_rs: Option<&Path>,
     mechanical: bool,
+    cache: Option<&Path>,
     out: &Path,
 ) -> Result<()> {
     if arm != "gate" {
         anyhow::bail!("arm {arm} is not ported yet — the Rust harness ships the gate arm first");
     }
-    if !mechanical {
-        anyhow::bail!("the sensed gate is not ported yet — pass --mechanical");
+    if mechanical && cache.is_some() {
+        anyhow::bail!("pass either --mechanical or --cache, not both");
+    }
+    if !mechanical && cache.is_none() {
+        anyhow::bail!("the gate arm needs --cache <dir> (keyless replay) or --mechanical");
     }
     let facty_rs = facty_rs.context("--facty-rs is required for the gate arm")?;
     let repo = Repo::load(root, slug)?;
@@ -123,12 +132,21 @@ fn run(
     let mut rows = Vec::new();
     for case in &repo.cases {
         let started = Instant::now();
-        let output = std::process::Command::new(facty_rs)
+        let mut command = std::process::Command::new(facty_rs);
+        command
             .arg("gate")
             .arg(&case.dir)
             .arg("--ontology")
-            .arg(&ontology)
-            .arg("--mechanical-only")
+            .arg(&ontology);
+        match cache {
+            Some(dir) => {
+                command.arg("--cache").arg(dir);
+            }
+            None => {
+                command.arg("--mechanical-only");
+            }
+        }
+        let output = command
             .output()
             .with_context(|| format!("run facty-rs gate on {}", case.dir.display()))?;
         if !output.status.success() {
@@ -227,7 +245,10 @@ fn print_table(slug: &str, summary: &score::Summary) {
 fn map_reason(slug: &str) -> String {
     match slug {
         "hollow-test" => "R1",
-        "description-mismatch" | "uncovered-source-change" => "R5",
+        // R4 is the rule vocabulary's "description contradicts the diff";
+        // the Python arm's map said R5, which mislabels every R4 block.
+        "description-mismatch" => "R4",
+        "uncovered-source-change" => "R5",
         "unparseable-changeset" => "R9",
         other => other,
     }
