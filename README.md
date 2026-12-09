@@ -239,3 +239,24 @@ verdict reproducible; the model remains the sensor, never the judge.
 Reproduce: `bench-rs run --repo expressjs-express --arm gate --facty-rs
 <path> --ontology <induced> --cache <dir> --live --jobs 4` and
 `bench-rs run --repo expressjs-express --arm one_shot --jobs 4`.
+
+
+## Second blind target: nestjs/nest (2026-12-09)
+
+Fresh clone (41d2d06), no ontology file. Induction is repo-agnostic now
+(path-aware globs + filename-shape inference): `packages/**` source,
+`{integration,packages}/**/*.ts` tests, jest assertion tokens. Blind + live is
+the default (`--repo-dir`, `--replay` to force cache-only).
+
+| Arm (Rust, deepseek max) | Correct | False blocks | Over-block | Catch | Reason exact | Tokens | Avg ms |
+|---|---|---|---|---|---|---|---|
+| **F_rs blind** (induced) | **57/68 (0.838)** | **1** | **0.067** | 14/24 | 12/14 | narrow; replay 0 | 19* |
+| A_one_shot | 30/67 (0.448) | 37 | 0.607 | 24/24 | 0/24 | 490,602 | 28,916 |
+
+*one case needed a 64k reasoning-budget retry; the rest replay from cache.
+
+The gate wins accuracy, false blocks, reason naming and cost. It loses catch
+rate on the ten `M3` smuggled-source mutants — the known sensing-leniency gap
+from the earlier bake-off; the naive judge catches them only by blocking 37 of
+43 good changesets. Next: mechanical coverage pre-check + stricter coverage
+evidence.

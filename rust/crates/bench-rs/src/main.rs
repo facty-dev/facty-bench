@@ -55,9 +55,15 @@ enum Cmd {
         /// Ontology override (blind cold-start runs use the induced file)
         #[arg(long)]
         ontology: Option<PathBuf>,
-        /// Live sensing for the gate arm (fetch cache misses from the model)
+        /// Replay cached claims only (default: fetch cache misses live)
         #[arg(long)]
-        live: bool,
+        replay: bool,
+        /// Induce the ontology from a repo checkout at run time (blind default)
+        #[arg(long)]
+        repo_dir: Option<PathBuf>,
+        /// Only the first N cases (a bounded slice of the corpus)
+        #[arg(long)]
+        limit: Option<usize>,
         /// Model id for the model arms (default: deepseek-v4-1-flash-1017)
         #[arg(long)]
         model: Option<String>,
@@ -93,7 +99,9 @@ fn main() -> Result<()> {
             mechanical,
             cache,
             ontology,
-            live,
+            replay,
+            repo_dir,
+            limit,
             model,
             jobs,
             turns,
@@ -106,7 +114,9 @@ fn main() -> Result<()> {
             mechanical,
             cache.as_deref(),
             ontology.as_deref(),
-            live,
+            replay,
+            repo_dir.as_deref(),
+            limit,
             model,
             jobs,
             turns,
@@ -138,13 +148,18 @@ fn run(
     mechanical: bool,
     cache: Option<&Path>,
     ontology_override: Option<&Path>,
-    live: bool,
+    replay: bool,
+    repo_dir: Option<&Path>,
+    limit: Option<usize>,
     model: Option<String>,
     jobs: usize,
     turns: u8,
     out: &Path,
 ) -> Result<()> {
-    let repo = Repo::load(root, slug)?;
+    let mut repo = Repo::load(root, slug)?;
+    if let Some(n) = limit {
+        repo.cases.truncate(n);
+    }
     if arm == "one_shot" || arm == "two_pass" || arm == "agent" {
         let model = model.unwrap_or_else(|| llm::DEFAULT_MODEL.to_string());
         let turns = match arm {
@@ -164,9 +179,31 @@ fn run(
         anyhow::bail!("the gate arm needs --cache <dir> (keyless replay) or --mechanical");
     }
     let facty_rs = facty_rs.context("--facty-rs is required for the gate arm")?;
-    let ontology = match ontology_override {
-        Some(path) => path.to_path_buf(),
-        None => repo.ontology()?,
+    // Blind is the default: induce from the repo checkout when one is given;
+    // otherwise use the committed ontology (re-checked by drift at run time
+    // when a checkout is available).
+    let ontology = match repo_dir {
+        Some(dir) => {
+            let bin = facty_rs;
+            let path = out.with_extension("ontology.json");
+            let status = std::process::Command::new(bin)
+                .arg("ontology")
+                .arg("induce")
+                .arg("--repo")
+                .arg(dir)
+                .arg("--out")
+                .arg(&path)
+                .status()
+                .with_context(|| format!("induce ontology from {}", dir.display()))?;
+            if !status.success() {
+                anyhow::bail!("facty-rs ontology induce failed for {}", dir.display());
+            }
+            path
+        }
+        None => match ontology_override {
+            Some(path) => path.to_path_buf(),
+            None => repo.ontology()?,
+        },
     };
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent)?;
@@ -179,7 +216,7 @@ fn run(
                 loop {
                     let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     let Some(case) = repo.cases.get(i) else { break };
-                    match gate_case(case, facty_rs, &ontology, cache, live, mechanical) {
+                    match gate_case(case, facty_rs, &ontology, cache, !replay, mechanical) {
                         Ok(row) => row_set.lock().unwrap().push(row),
                         Err(error) => eprintln!("fail {}: {error:#}", case.id),
                     }
