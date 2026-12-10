@@ -154,7 +154,7 @@ blocked precision/recall with the over-block rate, reason-name accuracy.
 ```bash
 cd rust && cargo build --release
 ./target/release/bench-rs run --repo expressjs-express --arm gate \
-  --facty-rs ../../facty/rust/target/release/facty-rs --mechanical \
+  --facty-rs ../../facty/rust/target/release/facty --mechanical \
   --out runs/rs-mechanical-express.jsonl
 ./target/release/bench-rs score --repo expressjs-express \
   --results runs/rs-mechanical-express.jsonl
@@ -284,6 +284,12 @@ check is `unexplained-file`; a description that names the file withdraws it.
 |---|---|---|---|---|---|---|
 | **F_rs blind v5** | **68/69 (0.986)** | **1** | **0.040** | **24/24** | 23/24 | 1.62 |
 | A_one_shot | 30/67 (0.448) | 37 | 0.607 | 24/24 | 0/24 | — |
+
+A note on the `calls` column: the gate now counts **paid** model calls only, so
+a replay from a pinned cache reports 0. The rows above were produced before
+that correction and counted claims evaluated (on a cold cache the two numbers
+are close; on a warm one they are not). Verdicts, false blocks and catch rates
+are unaffected.
 
 `facty-rs calibrate` measures the rule without any model call: 12/12 `M3`
 caught, 0 flags on the 30 clean and 15 exempt cases. On express (source
