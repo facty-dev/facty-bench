@@ -258,5 +258,12 @@ the default (`--repo-dir`, `--replay` to force cache-only).
 The gate wins accuracy, false blocks, reason naming and cost. It loses catch
 rate on the ten `M3` smuggled-source mutants — the known sensing-leniency gap
 from the earlier bake-off; the naive judge catches them only by blocking 37 of
-43 good changesets. Next: mechanical coverage pre-check + stricter coverage
-evidence.
+43 good changesets.
+
+**The targeted coverage question did not work** (`runs/rs-blind-nest-v2.jsonl`).
+Asking "does the description say this file's change is part of the PR?" per
+uncovered file, with a quote required on yes, left catch unchanged at 14/24
+(the model answered `described: true` anyway), raised sensing calls per case
+from 1.22 to 1.79, and added one false block (ne-17667). Reverted. The next
+candidate is mechanical (source changed, no changed test, path absent from the
+description) and must be calibrated on merged PRs before it can block.
