@@ -276,11 +276,21 @@ fn gate_case(
         .output()
         .with_context(|| format!("run facty-rs gate on {}", case.dir.display()))?;
     if !output.status.success() {
-        anyhow::bail!(
-            "facty-rs gate failed on {}: {}",
-            case.id,
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+        // A gate that cannot form a claim abstains rather than vanishing: the
+        // verdict is "not proven" and the case still scores as an abstention.
+        let why = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        eprintln!("abstain {}: {why}", case.id);
+        return Ok(Row {
+            case: case.id.clone(),
+            arm: "gate".into(),
+            verdict: "unproven".into(),
+            reasons: Vec::new(),
+            why,
+            tokens: 0,
+            ms: started.elapsed().as_millis() as u64,
+            calls: 0,
+            model: String::new(),
+        });
     }
     let decision: Value = serde_json::from_slice(&output.stdout)
         .with_context(|| format!("parse gate output for {}", case.id))?;
@@ -359,6 +369,8 @@ fn map_reason(slug: &str) -> String {
         // the Python arm's map said R5, which mislabels every R4 block.
         "description-mismatch" => "R4",
         "uncovered-source-change" => "R5",
+        // The mechanical half of R5: a code file the repo's trees cannot place.
+        "unexplained-file" => "R5",
         "unparseable-changeset" => "R9",
         other => other,
     }

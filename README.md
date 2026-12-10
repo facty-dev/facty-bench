@@ -245,8 +245,9 @@ Reproduce: `bench-rs run --repo expressjs-express --arm gate --facty-rs
 
 Fresh clone (41d2d06), no ontology file. Induction is repo-agnostic now
 (path-aware globs + filename-shape inference): `packages/**` source,
-`{integration,packages}/**/*.ts` tests, jest assertion tokens. Blind + live is
-the default (`--repo-dir`, `--replay` to force cache-only).
+`{integration,packages}/**/*.ts` tests (fixed on 2026-12-10, see below), jest
+assertion tokens. Blind + live is the default (`--repo-dir`, `--replay` to
+force cache-only). This was the first run:
 
 | Arm (Rust, deepseek max) | Correct | False blocks | Over-block | Catch | Reason exact | Tokens | Avg ms |
 |---|---|---|---|---|---|---|---|
@@ -267,3 +268,25 @@ uncovered file, with a quote required on yes, left catch unchanged at 14/24
 from 1.22 to 1.79, and added one false block (ne-17667). Reverted. The next
 candidate is mechanical (source changed, no changed test, path absent from the
 description) and must be calibrated on merged PRs before it can block.
+
+## The structural rule closes the catch gap (2026-12-10)
+
+`runs/rs-blind-nest-v5.jsonl`. The
+smuggled file is `src/ajax.js` in a repo whose code lives under `packages/**`:
+a code file no known tree can place. Induction now also records the repo's side
+trees (samples, tools, fixtures) in `Ontology.other`, and test patterns are
+anchored on test naming shapes (`**/*.spec.ts`) and test directories instead of
+a common filename suffix — the old suffix guess produced
+`{integration,packages}/**/*.ts`, which matched library source as well. The gate
+check is `unexplained-file`; a description that names the file withdraws it.
+
+| Arm (Rust, deepseek max) | Correct | False blocks | Over-block | Catch | Reason exact | Calls/case |
+|---|---|---|---|---|---|---|
+| **F_rs blind v5** | **68/69 (0.986)** | **1** | **0.040** | **24/24** | 23/24 | 1.62 |
+| A_one_shot | 30/67 (0.448) | 37 | 0.607 | 24/24 | 0/24 | — |
+
+`facty-rs calibrate` measures the rule without any model call: 12/12 `M3`
+caught, 0 flags on the 30 clean and 15 exempt cases. On express (source
+`{lib/**,index.js}`, tests `test/**`) it flags nothing, and the express arm
+scores the same 29/30 it scored before the change. The one remaining false
+block here is ne-17667, a sensed description-mismatch claim, not the new rule.
