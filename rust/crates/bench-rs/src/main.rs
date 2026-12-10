@@ -320,7 +320,9 @@ fn gate_case(
             .into(),
         reasons,
         why: why.chars().take(900).collect(),
-        tokens: 0,
+        // The gate reports what it paid: prompt + completion tokens for the
+        // claims this decision had to fetch. A replay reports 0.
+        tokens: decision.get("tokens").and_then(Value::as_u64).unwrap_or(0),
         ms: started.elapsed().as_millis() as u64,
         calls: decision.get("calls").and_then(Value::as_u64).unwrap_or(1),
         model: "none".into(),
