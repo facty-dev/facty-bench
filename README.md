@@ -285,6 +285,12 @@ check is `unexplained-file`; a description that names the file withdraws it.
 | **F_rs blind v5** | **68/69 (0.986)** | **1** | **0.040** | **24/24** | 23/24 | 1.62 |
 | A_one_shot | 30/67 (0.448) | 37 | 0.607 | 24/24 | 0/24 | — |
 
+**Token cost, measured (`runs/rs-blind-express-tokens.jsonl`).** The gate reports
+what it pays now, so the cost column is comparable: express, 30 blind cases,
+253,096 tokens (8.4k per case, median 2.3k) over 44 calls; the one-shot judge
+used 151,779 (5.1k per case). Facty spends more tokens for far fewer false
+blocks, and a replay from the pinned cache is zero. Induction costs nothing.
+
 A note on the `calls` column: the gate now counts **paid** model calls only, so
 a replay from a pinned cache reports 0. The rows above were produced before
 that correction and counted claims evaluated (on a cold cache the two numbers
